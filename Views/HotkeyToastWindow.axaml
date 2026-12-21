@@ -61,7 +61,7 @@
             <Setter Property="MaxLines" Value="2"/>
         </Style>
 
-        <!-- 状态徽标：圆点 + 文案，颜色随状态切换 -->
+        <!-- 状态胶囊：圆点 + 文案；颜色走主色调（Accent*），只有「已关闭」在下面压灰 -->
         <Style Selector="Border.TPill">
             <Setter Property="CornerRadius" Value="9"/>
             <Setter Property="Padding" Value="7,2.5"/>
@@ -99,20 +99,23 @@
             <Setter Property="Cursor" Value="Hand"/>
         </Style>
         <!-- 直接压住模板里的 ContentPresenter：FluentTheme 默认会在 hover/pressed 时把底色
-             换成浅色（深色主题下看起来就是闪一下白），这里全部接管，只留很淡的白色覆层 -->
+             换成浅色（深色主题下看起来就是闪一下白），这里全部接管，只留很淡的主色覆层 -->
         <Style Selector="Button.TClose /template/ ContentPresenter">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="CornerRadius" Value="11"/>
         </Style>
         <Style Selector="Button.TClose:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}"/>
         </Style>
         <Style Selector="Button.TClose:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#1FFFFFFF"/>
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        </Style>
+        <Style Selector="Button.TClose:pressed">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
         </Style>
         <Style Selector="Button.TClose:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="#33FFFFFF"/>
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
         </Style>
 
         <!-- 一键清空：一叠两条以上才露出来，点一下屏幕上的提示全收掉 -->
@@ -134,13 +137,16 @@
             <Setter Property="CornerRadius" Value="11"/>
         </Style>
         <Style Selector="Button.TClear:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}"/>
         </Style>
         <Style Selector="Button.TClear:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#1FFFFFFF"/>
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+        </Style>
+        <Style Selector="Button.TClear:pressed">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
         </Style>
         <Style Selector="Button.TClear:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="#33FFFFFF"/>
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
         </Style>
 
         <!-- 底部进度条：提示停留倒计时，用 ScaleX 从右往左收；只有会自动消失的卡才有 -->
@@ -157,7 +163,14 @@
             <Setter Property="RenderTransformOrigin" Value="0%,50%"/>
         </Style>
 
-        <!-- 开机态：绿灯 + 绿光晕 -->
+        <!-- 卡片上的颜色分两类：
+             · 状态图标（TIc 底色 / 图标描边）保留语义色——绿=开、灰=关、琥珀=告警、红=失败，一眼看出结果；
+             · 进度条、「点击查看 / 已开启…」状态胶囊与 × / 全部关闭按钮不写死语义色，统一用
+               AccentBrush / Accent2Brush / AccentSoftBrush，跟着设置页「主色调」走（AccentStore 整体重算）。
+               用的是 DynamicResource，换主色时屏幕上已经开着的卡会即时换色。
+             只有「已关闭」把胶囊和进度条一起压灰，不参与主色调——关了就别亮。 -->
+
+        <!-- 开机态：绿灯 + 绿光晕（图标） -->
         <Style Selector="Border.TCard.on Border.TIc">
             <Setter Property="Background" Value="{DynamicResource GreenSoftBrush}"/>
             <Setter Property="BoxShadow" Value="0 0 14 0 #336BE894"/>
@@ -165,20 +178,8 @@
         <Style Selector="Border.TCard.on Path.TIc">
             <Setter Property="Stroke" Value="{DynamicResource GreenBrush}"/>
         </Style>
-        <Style Selector="Border.TCard.on Border.TPill">
-            <Setter Property="Background" Value="{DynamicResource GreenSoftBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.on Border.TDot">
-            <Setter Property="Background" Value="{DynamicResource GreenBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.on TextBlock.TState">
-            <Setter Property="Foreground" Value="{DynamicResource GreenBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.on Border.TProgFill">
-            <Setter Property="Background" Value="{DynamicResource GreenBrush}"/>
-        </Style>
 
-        <!-- 关闭态：整体压暗 -->
+        <!-- 关闭态：图标与胶囊整体压暗，进度条也不跟主色 -->
         <Style Selector="Border.TCard.off Border.TIc">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}"/>
         </Style>
@@ -198,7 +199,7 @@
             <Setter Property="Background" Value="{DynamicResource Text3Brush}"/>
         </Style>
 
-        <!-- 摄像头告警：琥珀色，状态胶囊直接写「点击查看」，提示这条能打开画面 -->
+        <!-- 摄像头告警：琥珀图标（无截图时显示），状态胶囊「点击查看」走主色调 -->
         <Style Selector="Border.TCard.alert Border.TIc">
             <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}"/>
             <Setter Property="BoxShadow" Value="0 0 14 0 #33F2B45C"/>
@@ -206,57 +207,21 @@
         <Style Selector="Border.TCard.alert Path.TIc">
             <Setter Property="Stroke" Value="{DynamicResource AmberBrush}"/>
         </Style>
-        <Style Selector="Border.TCard.alert Border.TPill">
-            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.alert Border.TDot">
-            <Setter Property="Background" Value="{DynamicResource AmberBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.alert TextBlock.TState">
-            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.alert Border.TProgFill">
-            <Setter Property="Background" Value="{DynamicResource AmberBrush}"/>
-        </Style>
 
-        <!-- 部分完成：琥珀色 -->
+        <!-- 部分完成：琥珀图标 -->
         <Style Selector="Border.TCard.warn Border.TIc">
             <Setter Property="Background" Value="{DynamicResource ToastWarnSoftBrush}"/>
         </Style>
         <Style Selector="Border.TCard.warn Path.TIc">
             <Setter Property="Stroke" Value="{DynamicResource ToastWarnBrush}"/>
         </Style>
-        <Style Selector="Border.TCard.warn Border.TPill">
-            <Setter Property="Background" Value="{DynamicResource ToastWarnSoftBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.warn Border.TDot">
-            <Setter Property="Background" Value="{DynamicResource ToastWarnBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.warn TextBlock.TState">
-            <Setter Property="Foreground" Value="{DynamicResource ToastWarnBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.warn Border.TProgFill">
-            <Setter Property="Background" Value="{DynamicResource ToastWarnBrush}"/>
-        </Style>
 
-        <!-- 未执行 / 失败：红 -->
+        <!-- 未执行 / 失败：红图标 -->
         <Style Selector="Border.TCard.failed Border.TIc">
             <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
         </Style>
         <Style Selector="Border.TCard.failed Path.TIc">
             <Setter Property="Stroke" Value="{DynamicResource DangerBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.failed Border.TPill">
-            <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.failed Border.TDot">
-            <Setter Property="Background" Value="{DynamicResource DangerBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.failed TextBlock.TState">
-            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
-        </Style>
-        <Style Selector="Border.TCard.failed Border.TProgFill">
-            <Setter Property="Background" Value="{DynamicResource DangerBrush}"/>
         </Style>
     </Window.Styles>
 
