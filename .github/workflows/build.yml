@@ -94,9 +94,11 @@ jobs:
           $v = "${{ steps.ver.outputs.version }}"
           $ch = "${{ steps.ver.outputs.channel }}"
           $expires = if ($ch -eq "test") { 30 } else { 0 }
-          $extra = @()
-          if ($ch -eq "test") { $extra += @("-TestNo", "${{ github.run_number }}") }
-          & .\scripts\package-setup.ps1 -Rid "${{ matrix.rid }}" -Version $v -SkipMainPublish -Channel $ch -ExpiresDays $expires @extra
+          if ($ch -eq "test") {
+            & .\scripts\package-setup.ps1 -Rid "${{ matrix.rid }}" -Version $v -SkipMainPublish -Channel $ch -ExpiresDays $expires -TestNo "${{ github.run_number }}"
+          } else {
+            & .\scripts\package-setup.ps1 -Rid "${{ matrix.rid }}" -Version $v -SkipMainPublish -Channel $ch -ExpiresDays $expires
+          }
           if ($LASTEXITCODE -ne 0) { throw "package-setup.ps1 failed" }
 
       - name: Collect artifacts + SHA256
