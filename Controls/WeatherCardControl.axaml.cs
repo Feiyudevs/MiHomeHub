@@ -14,7 +14,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Styling;
-using Avalonia.Threading;
 using MiHomeHub.Services.Weather;
 using Path = Avalonia.Controls.Shapes.Path;
 
@@ -121,8 +120,10 @@ public partial class WeatherCardControl : UserControl
     private int _lastNowHour;
 
     // 紧凑版（首页看板）：曲线占满上半区，下面的小字（刻度 + 八项指标）平时收起，
-    // 鼠标压在卡上才展开；_metricsHeight 是那排小字的自然高度。
-    private double _metricsHeight = 46;
+    // 鼠标压在卡上才展开。展开 / 收起只动 MaxHeight（上限比任何排法算出来的自然高度都宽），
+    // 真实高度交给 Grid 自己按内容算：以前先量一个固定高度再写进 Height，字体回退 / 200% 缩放下
+    // 量出来的值比实际排版矮一截，最后一排指标（降水 / 云量）就被裁掉半行。
+    private const double MetricsExpandCap = 120;
     private bool _hover;
     private bool _metricsTransitionsOn;
 
@@ -158,17 +159,6 @@ public partial class WeatherCardControl : UserControl
         InitializeComponent();
         BuildListRows();
         BuildTodayChart();
-
-        // 先按自然高度量一遍指标区：紧凑版收起 / 展开就是在这两个高度之间走过渡。
-        // 量完把高度还原成自动：大卡里指标区必须按实际内容占位，写死高度会把最后一行挤出卡面。
-        if (MetricsGrid is not null)
-        {
-            MetricsGrid.Height = double.NaN;
-            MetricsGrid.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            var h = MetricsGrid.DesiredSize.Height;
-            if (h > 1) _metricsHeight = Math.Ceiling(h);
-            MetricsGrid.Height = double.NaN;
-        }
 
         // 悬停判定挂在真正吃鼠标的那层：RootCard 有透明底，:pointerover 本来就走它
         if (RootCard is not null)
@@ -249,7 +239,7 @@ public partial class WeatherCardControl : UserControl
                 if (Compact) ApplyMetricsState(_hover);
                 else
                 {
-                    MetricsGrid.Height = double.NaN;
+                    MetricsGrid.MaxHeight = double.PositiveInfinity;
                     MetricsGrid.Opacity = 1;
                 }
             }
@@ -298,26 +288,15 @@ public partial class WeatherCardControl : UserControl
             Grid.SetColumn(cell, i % perRow);
         }
 
-        // 行数变了，_metricsHeight（紧凑版悬停展开的目标高度）跟着变；
-        // 量尺寸放到下一拍，避免在布局过程里再触发一次测量。
-        if (MetricsGrid.IsVisible)
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (MetricsGrid is null || _metricsNarrow != narrow || !MetricsGrid.IsVisible) return;
-                var width = MetricsGrid.Bounds.Width > 1 ? MetricsGrid.Bounds.Width : double.PositiveInfinity;
-                var height = MetricsGrid.Height;
-                MetricsGrid.Height = double.NaN;
-                MetricsGrid.Measure(new Size(width, double.PositiveInfinity));
-                if (MetricsGrid.DesiredSize.Height > 1)
-                    _metricsHeight = Math.Ceiling(MetricsGrid.DesiredSize.Height);
-                MetricsGrid.Height = height;
-                if (Compact) ApplyMetricsState(_hover);
-            });
-        }
+        // 不再在这里补量高度：行数变了 Grid 自己会按新内容量，紧凑版展开的上限
+        // （MetricsExpandCap）本来就比两列四行更高，不需要跟着重算。
     }
 
-    /// <summary>高度 / 透明度的过渡只挂一次：先落到收起态再挂，避免第一次从自动高度插值。</summary>
+    /// <summary>
+    /// 展开上限 / 透明度的过渡只挂一次：先落到收起态再挂，避免第一次从自动高度插值。
+    /// 动画的是 MaxHeight 而不是 Height：Height 始终是自动，真实高度由 Grid 按内容排；
+    /// 上限只是「最多露多高」（比自然高度宽），所以不管字体回退、DPI 怎么放大都不会把最后一行裁掉。
+    /// </summary>
     private void EnsureMetricsTransitions()
     {
         if (_metricsTransitionsOn || MetricsGrid is null) return;
@@ -326,7 +305,7 @@ public partial class WeatherCardControl : UserControl
         {
             new DoubleTransition
             {
-                Property = HeightProperty,
+                Property = MaxHeightProperty,
                 Duration = TimeSpan.FromSeconds(0.22),
                 Easing = new CubicEaseOut(),
             },
@@ -342,7 +321,9 @@ public partial class WeatherCardControl : UserControl
     private void ApplyMetricsState(bool show)
     {
         if (MetricsGrid is null) return;
-        MetricsGrid.Height = show ? _metricsHeight : 0;
+        // 只设上限：0 = 整块收起（内容被 ClipToBounds 裁掉并随上限一起滑出），
+        // 展开时上限高于自然高度，实际高度等于内容自然高度，绝不截字。
+        MetricsGrid.MaxHeight = show ? MetricsExpandCap : 0;
         MetricsGrid.Opacity = show ? 1 : 0;
     }
 
@@ -382,7 +363,7 @@ public partial class WeatherCardControl : UserControl
         if (HourCanvas is not null) HourCanvas.Height = double.NaN;
         if (MetricsGrid is not null && !compact)
         {
-            MetricsGrid.Height = double.NaN;
+            MetricsGrid.MaxHeight = double.PositiveInfinity;
             MetricsGrid.Opacity = 1;
             MetricsGrid.Transitions = null;
             _metricsTransitionsOn = false;
