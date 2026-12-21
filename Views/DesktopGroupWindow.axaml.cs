@@ -148,6 +148,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // 卡面之外的透明投影边也算这块组件的空白：右键同样开分区菜单。
         // 卡面内部由 DesktopGroupView.OnBodyPressed 先吃掉，不会重复弹。
         AddHandler(PointerPressedEvent, OnWindowRightClick, RoutingStrategies.Bubble);
+        AddHandler(PointerPressedEvent, OnWindowAnyPressed, RoutingStrategies.Tunnel, true);
 
         vm.PropertyChanged += OnVmPropertyChanged;
         if (_group != null)
@@ -573,6 +574,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _frame.ApplyChrome();
     }
 
+    /// <summary>磨砂底板窗口句柄（没有宿主时为零）。</summary>
+    public nint HostHandle => _frame.HostHandle;
+
+    /// <summary>把玻璃宿主与投影重新钉回全部卡片之下：其它卡片新上桌或改序后由宿主统一调用。</summary>
+    public void RepinGlass() => _frame.RepinBehindOwner();
+
     /// <summary>
     /// 自定义前景色：写到本窗 Resources 的三支 DskText* 键上，组件里所有
     /// <c>DynamicResource DskText*Brush</c> 自动跟着换；跟随主题时摘掉这三支键回落主题色。
@@ -591,6 +598,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             ?? ThemeBrush("DskCardBrush", variant);
         Resources["DskSwitchBrush"] = DesktopPalette.PaperSwitchBrush(look)
             ?? ThemeBrush("DskSwitchBrush", variant);
+        Resources["DskPillBrush"] = DesktopPalette.PaperPillBrush(look)
+            ?? ThemeBrush("DskPillBrush", variant);
 
         static IBrush ThemeBrush(string key, ThemeVariant variant)
         {
@@ -867,6 +876,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     }
 
     /// <summary>窗口透明投影边上的右键：开当前这块分区的菜单；按在控件上仍交给控件。</summary>
+    private void OnWindowAnyPressed(object? sender, PointerPressedEventArgs e)
+    {
+        // 被点中的分区就是当前焦点卡，必须在最上面
+        if (!_dragging) DesktopHost.BringCardToTop(this);
+    }
+
     private void OnWindowRightClick(object? sender, PointerPressedEventArgs e)
     {
         if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.RightButtonPressed) return;
@@ -1010,6 +1025,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         var request = ++_heightRequest;
         var expanding = !_vm.Collapsed;
+        // 展开这一拍就抬到全部组件之上：动画从折叠高度开始长，不能被旁边的分区压住
+        if (expanding) DesktopHost.BringCardToTop(this);
 
         // 展开：起点就是刚锁定的折叠高度（不读 Bounds —— 内容挂上后它可能已被撑到全高，
         // 那样动画会从全高走到全高，看着仍像瞬间弹开）。
@@ -1114,10 +1131,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
                 Height = double.NaN;
             }
 
-            // 展开落定后再调层级：这时候窗口已经是全高，能准确找出和自己叠在一起的组件，
-            // 把它们按到自己下面，展开出来的内容不会被旁边的分区压住。
+            // 展开落定后再确认一次层级（动画期间可能又被别的卡片点中抬上去过）
             if (!_vm.IsTopmost)
-                Dispatcher.UIThread.Post(() => DesktopHost.RaiseAboveOverlaps(this), DispatcherPriority.Render);
+                Dispatcher.UIThread.Post(() => DesktopHost.BringCardToTop(this), DispatcherPriority.Render);
         }
 
         // 动画期间没逐帧重打的圆角 / 磨砂，在这里一次补回来（只付一次 DWM 重采的代价）
@@ -1225,6 +1241,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
+        EnsureWndProc();
+        // 拖动中的卡片必须在所有组件最上面：否则被别的卡片压住半边、还会跟着闪
+        DesktopHost.BringCardToTop(this);
         DesktopAlignGuide.BeginDrag(this);
         // Win10 上先摘掉磨砂/投影，拖动期间只有分区窗跟手（松手在 EndDrag 补回来）
         _frame.BeginDragLite();

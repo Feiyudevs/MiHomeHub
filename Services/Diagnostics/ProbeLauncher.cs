@@ -18,7 +18,7 @@ internal static class ProbeLauncher
     /// <summary>命中任一探针就执行完返回 true（调用方直接结束进程）；没命中返回 false。</summary>
     public static bool RunIfRequested(string[] args)
     {
-        // 水电燃气逐日用电探针（只读）：按月回查南网逐日接口，确认最多能查到哪几个月。
+// 水电燃气逐日用电探针（只读）：按月回查南网逐日接口，确认最多能查到哪几个月。
         if (args.Any(a => string.Equals(a, "--utility-daily-probe", StringComparison.OrdinalIgnoreCase)))
         {
             Services.Utilities.UtilityDailyProbe.RunAsync(args).GetAwaiter().GetResult();
@@ -30,6 +30,54 @@ internal static class ProbeLauncher
         {
             Services.LightProbe.RunAsync(args).GetAwaiter().GetResult();
             return true;
+        }
+
+        // 第三方平台探针：--probe gree [--host=IP] [--seconds=3]
+        // 只读（扫描 / 绑定 / 读一次状态，不下发写指令），产物落 artifacts\probe\gree.json
+        var probe = Array.FindIndex(args, a => a.Equals("--probe", StringComparison.OrdinalIgnoreCase));
+        if (probe >= 0 && probe + 1 < args.Length)
+        {
+            var brand = args[probe + 1].Trim();
+            if (brand.Equals("gree", StringComparison.OrdinalIgnoreCase))
+            {
+                var hostArg = Array.Find(args, a => a.StartsWith("--host=", StringComparison.OrdinalIgnoreCase));
+                var host = hostArg?["--host=".Length..];
+                var secArg = Array.Find(args, a => a.StartsWith("--seconds=", StringComparison.OrdinalIgnoreCase));
+                var seconds = int.TryParse(secArg?["--seconds=".Length..], out var s) ? Math.Clamp(s, 1, 30) : 3;
+                GreeProbe.RunAsync(host, seconds).GetAwaiter().GetResult();
+                return true;
+            }
+
+            // --probe midea [--host=IP] [--seconds=3] [--power=on|off]：默认只读，产物 artifacts\probe\midea.json
+            if (brand.Equals("midea", StringComparison.OrdinalIgnoreCase))
+            {
+                var hostArg = Array.Find(args, a => a.StartsWith("--host=", StringComparison.OrdinalIgnoreCase));
+                var host = hostArg?["--host=".Length..];
+                var secArg = Array.Find(args, a => a.StartsWith("--seconds=", StringComparison.OrdinalIgnoreCase));
+                var seconds = int.TryParse(secArg?["--seconds=".Length..], out var s) ? Math.Clamp(s, 1, 30) : 3;
+                var powerArg = Array.Find(args, a => a.StartsWith("--power=", StringComparison.OrdinalIgnoreCase));
+                var power = powerArg?["--power=".Length..];
+                MideaProbe.RunAsync(host, seconds, power).GetAwaiter().GetResult();
+                return true;
+            }
+
+            // --probe roborock-cloud：用已保存的 token 拉家庭与设备原始回包，只读
+            if (brand.Equals("roborock-cloud", StringComparison.OrdinalIgnoreCase))
+            {
+                RoborockProbe.RunCloudAsync().GetAwaiter().GetResult();
+                return true;
+            }
+
+            // --probe roborock [--host=IP] [--seconds=3]：只读，产物 artifacts\probe\roborock.json
+            if (brand.Equals("roborock", StringComparison.OrdinalIgnoreCase))
+            {
+                var hostArg = Array.Find(args, a => a.StartsWith("--host=", StringComparison.OrdinalIgnoreCase));
+                var host = hostArg?["--host=".Length..];
+                var secArg = Array.Find(args, a => a.StartsWith("--seconds=", StringComparison.OrdinalIgnoreCase));
+                var seconds = int.TryParse(secArg?["--seconds=".Length..], out var s) ? Math.Clamp(s, 1, 30) : 3;
+                RoborockProbe.RunAsync(host, seconds).GetAwaiter().GetResult();
+                return true;
+            }
         }
 
         // 多路同时解码自检（只读）：三路一起解，看哪一路黑屏 / 闪黑。

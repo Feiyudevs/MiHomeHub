@@ -117,6 +117,32 @@ public static class DesktopHost
     }
 
     /// <summary>
+    /// 「卡片带」里 Z 序最深的一扇窗：顶层窗口从上往下扫，最后一张属于本程序桌面卡窗或磨砂底板。
+    /// 投影宿主锚在它正下方（= 全部卡片与底板之下），上面卡片的投影才不会压到下面卡片的内容上；
+    /// 磨砂宿主不参与，它必须紧跟自己卡片正下方才能实时模糊被压住的组件。
+    /// </summary>
+    internal static nint DeepestCardLayerHandle()
+    {
+        if (!OperatingSystem.IsWindows() || Windows.Count == 0) return nint.Zero;
+        var members = new HashSet<nint>();
+        foreach (var w in Windows.Values)
+        {
+            var h = w.Handle;
+            if (h != nint.Zero && DesktopNative.IsWindow(h)) members.Add(h);
+            var host = w.HostHandle;
+            if (host != nint.Zero && DesktopNative.IsWindow(host)) members.Add(host);
+        }
+        if (members.Count == 0) return nint.Zero;
+        nint deepest = nint.Zero;
+        for (var w = DesktopNative.GetTopWindow(nint.Zero); w != nint.Zero;
+             w = DesktopNative.GetWindow(w, DesktopNative.GW_HWNDNEXT))
+        {
+            if (members.Contains(w)) deepest = w;
+        }
+        return deepest;
+    }
+
+    /// <summary>
     /// 桌面数据卡增删 / 显隐变化：设置页摘要和「数据看板」编辑弹窗据此把开关回写成当前状态。
     /// 只在这些真正改变数据卡在不在桌面的入口触发，尺寸、位置、外观变化不发。
     /// </summary>
@@ -669,6 +695,8 @@ public static class DesktopHost
             counted = true;
             Interlocked.Increment(ref _visibleWindowCount);
             DesktopLog.Write($"[data-card] open ok id={vm.Model.Id} hwnd=0x{win.Handle:X}");
+            // 新卡贴到 Z 序最底时，已有卡片的宿主 / 投影还留在它上面：全部重新沉到全部卡片之下
+            Dispatcher.UIThread.Post(RepinAllGlass, DispatcherPriority.Render);
             // 有卡片上桌了才开始核对「显示桌面」有没有把桌面盖到卡片上来
             WatchDesktopLayer();
         }
@@ -2445,6 +2473,16 @@ public static class DesktopHost
         DesktopGroupStore.Save(_layout);
     }
 
+    /// <summary>让所有桌面卡片的玻璃宿主与投影重新沉到全部卡片之下（卡片增删 / 改序后调用）。</summary>
+    private static void RepinAllGlass()
+    {
+        foreach (var w in Windows.Values.ToList())
+        {
+            try { w.RepinGlass(); }
+            catch { /* 单张卡重钉失败不影响其它卡片；后续 Sync 会再对账 */ }
+        }
+    }
+
     /// <summary>把清单里还开着的媒体 / 空调 / 主监控分区的落位记进配置，供隐藏后重新打开时复原。</summary>
     private static void CaptureZoneSpots()
     {
@@ -2545,6 +2583,10 @@ public static class DesktopHost
     {
         if (Windows.Count == 0) return;
         var wins = Windows.Values.ToList();
+        // 正在拖动 / 缩放 / 展开的分区由各自窗口逻辑管着 Z 序：巡检这时插一手会把整组卡片沉底，
+        // 卡片与磨砂底板被拆开重钉、整屏重采背景，拖起来就会不停闪
+        foreach (var w in wins)
+            if (w.IsManipulating) return;
 
         var handles = new List<nint>(wins.Count);
         foreach (var win in wins)
@@ -2596,32 +2638,53 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 展开分区时把它抬到桌面上其它组件之上：不改变整体层级（仍在桌面层、不进 topmost），
-    /// 只把与它相交的组件依次按到它下面 —— 否则相邻分区先占住了那块位置，展开出来会被压掉一角。
+    /// 把一张桌面卡片抬到全部桌面卡片之上（只在桌面层内部改序，不进 topmost）：
+    /// 被拖拽的卡片、正在展开或处于焦点的卡片必须盖住其它组件，不能钻到别人下面。
+    /// 只挪卡窗本身，随后让它的磨砂底板紧跟回卡片正下方，投影保持沉底。
     /// </summary>
-    public static void RaiseAboveOverlaps(IDesktopWindow win)
+    public static void BringCardToTop(IDesktopWindow win)
     {
-        // 这一段全是 Win32（user32 的 IsWindow / GetWindowRect / SetWindowPos），
-        // macOS / Linux 上句柄不是 HWND，调进去就是 DllNotFoundException，直接跳过。
         if (!OperatingSystem.IsWindows()) return;
-
         var h = win.Handle;
         if (h == nint.Zero || !DesktopNative.IsWindow(h)) return;
-        if (!DesktopNative.GetWindowRect(h, out var mine)) return;
+        // 自己就是置顶卡：本来就在最上面
+        if (((uint)DesktopNative.GetWindowLongPtr(h, DesktopNative.GWL_EXSTYLE) & DesktopNative.WS_EX_TOPMOST) != 0) return;
 
-        foreach (var other in Windows.Values)
+        var others = new HashSet<nint>();
+        foreach (var w in Windows.Values)
         {
-            if (ReferenceEquals(other, win)) continue;
-            var oh = other.Handle;
-            if (oh == nint.Zero || !DesktopNative.IsWindow(oh)) continue;
-            // 用户自己钉了置顶的组件不动它（topmost 不能压到普通层里）
-            if (((uint)DesktopNative.GetWindowLongPtr(oh, DesktopNative.GWL_EXSTYLE)
-                 & DesktopNative.WS_EX_TOPMOST) != 0) continue;
-            if (!DesktopNative.GetWindowRect(oh, out var r)) continue;
-            // 只处理屏幕上真的叠在一起的，其余窗口顺序不动
-            if (r.Right <= mine.Left || r.Left >= mine.Right || r.Bottom <= mine.Top || r.Top >= mine.Bottom) continue;
-            DesktopEmbed.PlaceBelow(oh, h);
+            if (ReferenceEquals(w, win)) continue;
+            var oh = w.Handle;
+            if (oh != nint.Zero && DesktopNative.IsWindow(oh)) others.Add(oh);
         }
+        if (others.Count == 0) return;
+
+        // 从上往下找第一张其它卡片 = 当前压在最上面的那张
+        nint topOther = nint.Zero;
+        for (var w = DesktopNative.GetTopWindow(nint.Zero); w != nint.Zero;
+             w = DesktopNative.GetWindow(w, DesktopNative.GW_HWNDNEXT))
+        {
+            if (others.Contains(w)) { topOther = w; break; }
+        }
+        if (topOther == nint.Zero) return;
+
+        // 已经紧贴在它上面：无需再改 Z（重复写会逼 DWM 重采一次背景）
+        if (DesktopNative.GetWindow(topOther, DesktopNative.GW_HWNDPREV) != h)
+        {
+            var prev = DesktopNative.GetWindow(topOther, DesktopNative.GW_HWNDPREV);
+            // 上方是 topmost 窗（或已到 Z 序头）：用 HWND_TOP 排普通层最上，别把普通卡片插进置顶带
+            var insertAfter = prev != nint.Zero
+                              && ((uint)DesktopNative.GetWindowLongPtr(prev, DesktopNative.GWL_EXSTYLE) & DesktopNative.WS_EX_TOPMOST) == 0
+                ? prev
+                : nint.Zero;
+            using (DesktopEmbed.AllowZOrderChange())
+                DesktopNative.SetWindowPos(h, insertAfter, 0, 0, 0, 0,
+                    DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOACTIVATE
+                    | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOSENDCHANGING);
+        }
+
+        // 卡片挪到了最上面，底板要跟着回到它正下方（投影锚点会自动保持沉底）
+        win.RepinGlass();
     }
 
     /// <summary>分区位置/尺寸变化后落盘（拖动、缩放结束时调用）。</summary>

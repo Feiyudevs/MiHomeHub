@@ -101,7 +101,7 @@ public static class HotkeyToast
     /// <paramref name="dismissSecondsOverride"/> 非空时覆盖全局消失方式（摄像头告警有自己的独立设置）：
     /// 0 = 常驻到点 ×，&gt;0 = 几秒后自动消失。</paramref>
     /// <paramref name="thumbnail"/> 可选缩略图（摄像头告警的事件截图）。</paramref>
-    /// <paramref name="bypassFullscreenPause"/> 摄像头告警有自己的「全屏时也提醒」开关，走自己的判断，不套普通的「全屏游戏时不提示」。</paramref>
+    /// <paramref name="bypassFullscreenPause"/> 摄像头告警照常投递，全屏拦不拦由告警自己的「全屏时不提醒」判断，不套普通的「全屏游戏时不提示」。</paramref>
     public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done,
         HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt, Action? onClick = null, int? dismissSecondsOverride = null,
         Bitmap? thumbnail = null, bool bypassFullscreenPause = false)

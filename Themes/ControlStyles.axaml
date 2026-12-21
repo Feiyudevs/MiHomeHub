@@ -1,4 +1,4 @@
-﻿<Styles
+<Styles
     xmlns="https://github.com/avaloniaui"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ani="clr-namespace:Avalonia.Animation.Easings;assembly=Avalonia.Base"
@@ -861,6 +861,25 @@
                                           Data="M6.77,6.77 A7.4,7.4 0 0 0 6.77,17.23 M17.23,6.77 A7.4,7.4 0 0 1 17.23,17.23" />
                                 </Panel>
                             </Viewbox>
+                            <!-- 灯具：换成灯泡图标（和侧栏房间那枚「灯还亮着」的灯泡同一只：圆灯身 + 两道灯口）。
+                                 关=灰色空心描线，开=灯身填暖黄、外圈透暖光晕，见下方 .lamp:checked -->
+                            <Viewbox Name="BulbIcons" Width="26" Height="26" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="False">
+                                <Panel Width="24" Height="24">
+                                    <!-- 光晕中心对准灯身圆心（24 网格里在 y=9.6，比面板中心略高） -->
+                                    <Ellipse Name="BulbGlow" Width="22" Height="22"
+                                             Fill="{DynamicResource LampGlowBrush}"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                                             Margin="0,0,0,5" IsVisible="False" />
+                                    <Path Name="BulbGlass"
+                                          Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                                          StrokeJoin="Round" Data="{StaticResource GeoBulbGlass}" />
+                                    <Path Name="BulbBase"
+                                          Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                                          StrokeLineCap="Round" Data="{StaticResource GeoBulbBase}" />
+                                </Panel>
+                            </Viewbox>
                         </Panel>
                     </Border>
                 </ControlTemplate>
@@ -896,6 +915,13 @@
         <Style Selector="ctl|DevicePowerButton.Power.key /template/ Viewbox#KeyIcons">
             <Setter Property="IsVisible" Value="True"/>
         </Style>
+        <!-- 灯具：换成灯泡图标（真灯、灯组、被标成灯的插座 / 开关都算） -->
+        <Style Selector="ctl|DevicePowerButton.Power.lamp /template/ Path#PowerIcon">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.lamp /template/ Viewbox#BulbIcons">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
         <Style Selector="ctl|DevicePowerButton.Power /template/ Border#Disc">
             <Setter Property="Transitions">
                 <Transitions>
@@ -925,6 +951,20 @@
         <Style Selector="ctl|DevicePowerButton.Power.key:checked">
             <Setter Property="Background" Value="{DynamicResource TrackBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+        </Style>
+        <!-- 灯具开着：紫色主色换成一层暖黄柔光，灯泡点成暖黄并透出光晕，一眼认出哪盏灯还亮着 -->
+        <Style Selector="ctl|DevicePowerButton.Power.lamp:checked">
+            <Setter Property="Background" Value="{DynamicResource LampPowerOnBrush}"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.lamp:checked /template/ Ellipse#BulbGlow">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.lamp:checked /template/ Path#BulbGlass">
+            <Setter Property="Fill" Value="{DynamicResource LampBulbBrush}"/>
+            <Setter Property="Stroke" Value="{DynamicResource LampBulbBrush}"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.lamp:checked /template/ Path#BulbBase">
+            <Setter Property="Stroke" Value="{DynamicResource LampBulbBaseBrush}"/>
         </Style>
         <Style Selector="ctl|DevicePowerButton.Power:disabled">
             <Setter Property="Opacity" Value="0.4"/>
@@ -1016,6 +1056,11 @@
                                             </Panel>
                                         </Viewbox>
                                     </Panel>
+                                    <!-- 开发者入口角标：默认隐藏，导航行挂 .dev 类时显示（如「第三方」） -->
+                                    <ContentControl Name="Dev" Grid.Column="2" Classes="DevBadge"
+                                                    Margin="6,0,0,0" VerticalAlignment="Center"
+                                                    HorizontalAlignment="Right"
+                                                    IsVisible="False" IsHitTestVisible="False" />
                                 </Grid>
                             </Border>
                             <!-- 拖拽抓手：六点两列三行，挪到行左缘——和选中竖条共用同一条槽位
@@ -1097,6 +1142,9 @@
         </Style>
         <!-- 这个房间还有灯开着：点亮行内那枚小灯泡（「全部」永远不会挂这个类） -->
         <Style Selector="Button.NavRow.lighton /template/ Panel#Lamp">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="Button.NavRow.dev /template/ ContentControl#Dev">
             <Setter Property="IsVisible" Value="True"/>
         </Style>
         <!-- 拖拽抓手：所有导航行默认透明、不参与命中（上面三行不参与排序，永远看不见）；
@@ -2176,16 +2224,16 @@
             <Setter Property="IsVisible" Value="{Binding IsOpen, RelativeSource={RelativeSource Self}}"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Grid>
+                    <ctl:DialogLayer Name="DialogLayer">
                         <!-- 遮罩：跨满宿主容器，点击即关闭（模板里挂 Mask 类，由控件识别）。
                              圆角默认 0；铺满整块客户区的独立弹窗窗体会按宿主卡片的圆角写上，
                              免得遮罩方角压到圆角卡片外面。 -->
                         <Border Classes="Mask" Background="{DynamicResource MaskBrush}"
                                 CornerRadius="{TemplateBinding MaskCornerRadius}"/>
+                        <!-- 高度上限交给 DialogLayer：卡片自己不能挂 MaxHeight，否则量出来仍会被上限撑满 -->
                         <Border Name="DialogCard" Classes="DialogCard" HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Width="{TemplateBinding CardWidthApplied}"
-                                Height="{TemplateBinding CardHeight}"
-                                MaxHeight="{TemplateBinding CardMaxHeight}">
+                                Height="{TemplateBinding CardHeight}">
                             <!-- 正文再长也只在卡片内滚：这层裁切接管原 DialogCard 上的 ClipToBounds，
                                  超出一行的内容不会再画到卡片圆角外面，同时不挡卡片的投影 -->
                             <Grid RowDefinitions="Auto,Auto,*,Auto" ClipToBounds="True">
@@ -2252,7 +2300,7 @@
                                                   IsVisible="{TemplateBinding IsOverlayOpen}"/>
                             </Grid>
                         </Border>
-                    </Grid>
+                    </ctl:DialogLayer>
                 </ControlTemplate>
             </Setter>
         </Style>
@@ -2938,6 +2986,25 @@
                 <Transitions>
                     <DoubleTransition Property="Opacity" Duration="0:0:0.16"/>
                 </Transitions>
+            </Setter>
+        </Style>
+<!-- 开发模式专属功能标记：低调的一枚小图标，挂在仅开发模式可见的入口上跟着入口一起显隐 -->
+        <Style Selector="ContentControl.DevBadge">
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Width="18" Height="18" CornerRadius="6"
+                            Background="{DynamicResource AccentSoftBrush}"
+                            ToolTip.Tip="开发模式专属">
+                        <!-- 尖括号间距拉开：15px 版本的两枚括号圆头几乎碰在一起，会糊成一个 O -->
+                        <Viewbox Width="12" Height="12" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Path Width="24" Height="24"
+                                  Data="M8.5,6 L4,12 L8.5,18 M15.5,6 L20,12 L15.5,18"
+                                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.3"
+                                  StrokeLineCap="Round" StrokeJoin="Round" />
+                        </Viewbox>
+                    </Border>
+                </ControlTemplate>
             </Setter>
         </Style>
 </Styles>

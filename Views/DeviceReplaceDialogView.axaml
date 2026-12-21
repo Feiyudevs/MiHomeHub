@@ -5,6 +5,89 @@
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              x:Class="MiHomeHub.Views.DeviceReplaceDialogView"
              x:DataType="vm:MainViewModel">
+    <UserControl.Styles>
+        <!-- 替换 / 不替换 选择胶囊：选中的是品牌实心 + 白勾白字，未选只剩细描边空心圈 + 灰字，
+             一眼能分清这一条到底换不换；原来固定写「替换」只有底色深浅之差，看不出来。 -->
+        <Style Selector="ToggleButton.PickChip">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="MinWidth" Value="92"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="CornerRadius" Value="16"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <StackPanel Orientation="Horizontal" Spacing="6"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="14" Height="14" VerticalAlignment="Center">
+                                <Ellipse Name="Ring" Width="13" Height="13"
+                                         Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1.4"/>
+                                <Path Name="Check" Width="11" Height="9" Stretch="Uniform"
+                                      IsVisible="False"
+                                      Data="M1,4.5 L4,7.5 L10,1.5"
+                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.9"
+                                      StrokeLineCap="Round" StrokeJoin="Round"/>
+                            </Panel>
+                            <TextBlock Name="Lb" Text="{TemplateBinding Content}"
+                                       FontSize="{TemplateBinding FontSize}"
+                                       FontWeight="{TemplateBinding FontWeight}"
+                                       Foreground="{TemplateBinding Foreground}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource RaisedBtnHoverBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource RaisedBtnHoverLineBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:checked /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SelBgBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:checked /template/ Ellipse#Ring">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:checked /template/ Path#Check">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:checked">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:checked:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SelBgBrush}"/>
+            <Setter Property="Opacity" Value="0.92"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:checked:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:disabled /template/ Border#Bd">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+            <Setter Property="Opacity" Value="0.55"/>
+        </Style>
+        <Style Selector="ToggleButton.PickChip:disabled">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}"/>
+            <Setter Property="Cursor" Value="Arrow"/>
+        </Style>
+    </UserControl.Styles>
     <!-- 替换设备：设备坏了买新的，把自动化里对旧设备的引用一次性换成新设备。
          先出预览清单，勾选后再写云端；每次替换都在数据目录留一份原报文，可一键撤销。 -->
     <ctl:DialogPopup CardWidth="720" CardMaxHeight="700"
@@ -82,7 +165,8 @@
                             <DataTemplate x:DataType="m:SceneReplaceResult">
                                 <Border Classes="Card" Padding="12,10" Margin="0,0,0,6">
                                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                                        <ToggleButton Classes="Chip" Content="替换" VerticalAlignment="Center"
+                                        <ToggleButton Classes="PickChip" Content="{Binding ToggleText}"
+                                                      VerticalAlignment="Center"
                                                       IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                                       IsEnabled="{Binding CanApply}" />
                                         <StackPanel Grid.Column="1" Spacing="2">
@@ -122,7 +206,8 @@
                             <DataTemplate x:DataType="m:LocalReplaceItem">
                                 <Border Classes="Card" Padding="12,10" Margin="0,0,0,6">
                                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                                        <ToggleButton Classes="Chip" Content="一起换" VerticalAlignment="Center"
+                                        <ToggleButton Classes="PickChip" Content="{Binding ToggleText}"
+                                                      VerticalAlignment="Center"
                                                       IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                                       IsEnabled="{Binding CanApply}" />
                                         <StackPanel Grid.Column="1" Spacing="2">

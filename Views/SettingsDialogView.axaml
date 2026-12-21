@@ -1,9 +1,9 @@
-﻿<UserControl xmlns="https://github.com/avaloniaui"
+<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
-             xmlns:svc="clr-namespace:MiHomeHub.Services"
+xmlns:svc="clr-namespace:MiHomeHub.Services"
              x:Class="MiHomeHub.Views.SettingsDialogView"
              x:DataType="vm:MainViewModel">
     <UserControl.Resources>
@@ -36,323 +36,6 @@
                 </Panel>
             </Button>
         </DataTemplate>
-    <DataTemplate x:Key="UtilityAccountDetailTemplate" x:DataType="vm:MainViewModel">
-            <Border Classes="CompTile" Padding="0" Margin="0,4,0,0" ClipToBounds="True"
-                    IsVisible="{Binding HasSelectedUtilityDetail}">
-                <StackPanel>
-                    <Border Padding="14,12" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <StackPanel Spacing="3">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.Title}" FontSize="14" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                                    <Border Classes="UtilityPill"
-                                            Classes.ok="{Binding SelectedUtilityDetail.StatusOk}"
-                                            Classes.warn="{Binding SelectedUtilityDetail.StatusWarn}"
-                                            Classes.danger="{Binding SelectedUtilityDetail.StatusDanger}">
-                                        <TextBlock Text="{Binding SelectedUtilityDetail.Status}" />
-                                    </Border>
-                                </StackPanel>
-                                <TextBlock Text="{Binding SelectedUtilityDetail.Updated}" Classes="Hint Sub" />
-                            </StackPanel>
-                            <TextBlock Grid.Column="1" Text="{Binding SelectedUtilityDetail.AccountLine}"
-                                       Classes="Hint Sub" VerticalAlignment="Center" />
-                        </Grid>
-                    </Border>
-
-                    <StackPanel Spacing="10" Margin="14,12">
-                        <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="8">
-                            <Border Classes="CompTile" Padding="10,8">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.CurrentBillLabel}" Classes="Hint Sub" />
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.CurrentBillText}" FontSize="15" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="1" Classes="CompTile" Padding="10,8">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="账户余额" Classes="Hint Sub" />
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.BalanceText}" FontSize="15" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="2" Classes="CompTile" Padding="10,8">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="当前欠费" Classes="Hint Sub" />
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.ArrearsText}" FontSize="15" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="3" Classes="CompTile" Padding="10,8">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="今年用电" Classes="Hint Sub" />
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.YearUsageText}" FontSize="15" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                </StackPanel>
-                            </Border>
-                        </Grid>
-
-                        <Border Background="{DynamicResource DangerSoftBrush}" CornerRadius="10" Padding="12,8"
-                                IsVisible="{Binding SelectedUtilityDetail.HasHint}">
-                            <TextBlock Text="{Binding SelectedUtilityDetail.Hint}" FontSize="12" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource DangerBrush}" />
-                        </Border>
-
-                        <Border Classes="TabBar">
-                            <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding UtilityDetailTab}" Spacing="4">
-                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
-                                        Tag="0" Click="OnUtilityDetailClick" Content="基本信息" />
-                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
-                                        Tag="1" Click="OnUtilityDetailClick" Content="逐日用电" />
-                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=2}"
-                                        Tag="2" Click="OnUtilityDetailClick" Content="月度账单" />
-                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=3}"
-                                        Tag="3" Click="OnUtilityDetailClick" Content="缴费记录" />
-                            </ctl:SlidingTabPanel>
-                        </Border>
-
-                        <!-- 基本信息 -->
-                        <Grid ColumnDefinitions="84,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="10"
-                              IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=0}">
-                            <TextBlock Text="户号" Classes="Hint Sub" />
-                            <TextBlock Grid.Column="1" Text="{Binding SelectedUtilityDetail.AccountLine}" FontSize="12.5"
-                                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
-                            <TextBlock Grid.Row="1" Text="地址" Classes="Hint Sub" />
-                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedUtilityDetail.Region}" FontSize="12.5"
-                                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
-                            <TextBlock Grid.Row="2" Text="到期日" Classes="Hint Sub" />
-                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedUtilityDetail.DueDateText}" FontSize="12.5"
-                                       Foreground="{DynamicResource TextBrush}" />
-                            <TextBlock Grid.Row="3" Text="最近缴费" Classes="Hint Sub" />
-                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedUtilityDetail.LastPaymentText}" FontSize="12.5"
-                                       Foreground="{DynamicResource TextBrush}" />
-                            <TextBlock Grid.Row="4" Text="数据来源" Classes="Hint Sub" />
-                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SelectedUtilityDetail.SourceText}" FontSize="12.5"
-                                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
-                        </Grid>
-
-                        <!-- 逐日用电：月历视图，按电量渐变上色，可翻月 -->
-                        <StackPanel Spacing="10"
-                                    IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=1}">
-                            <!-- 翻月：上一月 / 当前月份（加载时转圈） / 下一月 -->
-                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                                <Button Classes="BtnGhost" Width="34" Height="32" Padding="0"
-                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                        Tag="-1" Click="OnUtilityCalendarMonthClick" ToolTip.Tip="上一月"
-                                        IsEnabled="{Binding CanGoPrevUtilityMonth}">
-                                    <Viewbox Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Path Data="M 14 4 L 6 12 L 14 20" Stroke="{DynamicResource Text2Brush}"
-                                              StrokeThickness="2.4" StrokeLineCap="Round" StrokeJoin="Round" />
-                                    </Viewbox>
-                                </Button>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
-                                            HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.CalendarMonthText}"
-                                               FontSize="13.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}"
-                                               VerticalAlignment="Center" />
-                                    <Path Classes="Spinner" Classes.run="{Binding UtilityCalendarLoading}"
-                                          IsVisible="{Binding UtilityCalendarLoading}"
-                                          Width="15" Height="15" Data="{StaticResource GeoSpinner}"
-                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
-                                          StrokeLineCap="Round" VerticalAlignment="Center" />
-                                </StackPanel>
-                                <Button Grid.Column="2" Classes="BtnGhost" Width="34" Height="32" Padding="0"
-                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                        Tag="1" Click="OnUtilityCalendarMonthClick" ToolTip.Tip="下一月"
-                                        IsEnabled="{Binding CanGoNextUtilityMonth}">
-                                    <Viewbox Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Path Data="M 10 4 L 18 12 L 10 20" Stroke="{DynamicResource Text2Brush}"
-                                              StrokeThickness="2.4" StrokeLineCap="Round" StrokeJoin="Round" />
-                                    </Viewbox>
-                                </Button>
-                            </Grid>
-                            <TextBlock Text="{Binding SelectedUtilityDetail.DailySummary}" FontSize="12"
-                                       Foreground="{DynamicResource Text2Brush}"
-                                       IsVisible="{Binding !UtilityCalendarLoading}" />
-                            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding UtilityCalendarLoading}">
-                                <Path Classes="Spinner" Classes.run="{Binding UtilityCalendarLoading}"
-                                      Width="14" Height="14" Data="{StaticResource GeoSpinner}"
-                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
-                                      StrokeLineCap="Round" VerticalAlignment="Center" />
-                                <TextBlock Text="正在加载该月逐日用电…" FontSize="12" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource Text2Brush}" />
-                            </StackPanel>
-
-                            <!-- 电价与阶梯计费 -->
-                            <Border Classes="CompTile" Padding="12,10"
-                                    IsVisible="{Binding SelectedUtilityDetail.HasTariff}">
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="电价与阶梯计费" FontSize="12.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.TariffItems}">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <WrapPanel />
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:UtilityTariffItemVm">
-                                                <Border Classes="CompTile" Padding="10,7" Margin="0,0,8,8" MinWidth="118">
-                                                    <StackPanel Spacing="2">
-                                                        <TextBlock Text="{Binding Label}" Classes="Hint Sub" FontSize="10.5" />
-                                                        <TextBlock Text="{Binding Value}" FontSize="13" FontWeight="SemiBold"
-                                                                   Foreground="{DynamicResource TextBrush}" />
-                                                    </StackPanel>
-                                                </Border>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </StackPanel>
-                            </Border>
-
-                            <Grid ColumnDefinitions="*,*,*,*,*,*,*" ColumnSpacing="6">
-                                <TextBlock Text="一" Classes="Hint Sub" HorizontalAlignment="Center" />
-                                <TextBlock Grid.Column="1" Text="二" Classes="Hint Sub" HorizontalAlignment="Center" />
-                                <TextBlock Grid.Column="2" Text="三" Classes="Hint Sub" HorizontalAlignment="Center" />
-                                <TextBlock Grid.Column="3" Text="四" Classes="Hint Sub" HorizontalAlignment="Center" />
-                                <TextBlock Grid.Column="4" Text="五" Classes="Hint Sub" HorizontalAlignment="Center" />
-                                <TextBlock Grid.Column="5" Text="六" Classes="Hint Sub" HorizontalAlignment="Center" />
-                                <TextBlock Grid.Column="6" Text="日" Classes="Hint Sub" HorizontalAlignment="Center" />
-                            </Grid>
-                            <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.CalendarCells}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <UniformGrid Columns="7" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:UtilityCalendarCellVm">
-                                        <Border Classes="UtilityCalDay" Height="66" Margin="0,0,6,6"
-                                                Classes.today="{Binding IsToday}" Classes.blank="{Binding IsBlank}"
-                                                ToolTip.ServiceEnabled="{Binding HasTooltip}" ToolTip.Tip="{Binding ToolTipText}">
-                                            <Grid>
-                                                <Border Background="{Binding Background}" />
-                                                <StackPanel Margin="4,5" Spacing="1" IsVisible="{Binding !IsBlank}">
-                                                    <TextBlock Text="{Binding DayText}" FontSize="13" FontWeight="SemiBold"
-                                                               HorizontalAlignment="Center"
-                                                               Foreground="{Binding Foreground}" />
-                                                    <TextBlock Text="{Binding ValueText}" FontSize="10.5"
-                                                               HorizontalAlignment="Center"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               Foreground="{Binding Foreground}" />
-                                                    <TextBlock Text="{Binding TempText}" FontSize="9.5"
-                                                               HorizontalAlignment="Center"
-                                                               Foreground="{Binding Foreground}" Opacity="0.75"
-                                                               IsVisible="{Binding TempText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                                </StackPanel>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-
-                            <!-- 日用电量图例：绿 → 黄绿 → 黄 → 橙 → 橙红 → 红 -->
-                            <StackPanel Spacing="4">
-                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                                    <TextBlock Text="日用电量图例" Classes="Hint Sub" VerticalAlignment="Center" />
-                                    <Border Grid.Column="1" Height="10" CornerRadius="5" ClipToBounds="True" VerticalAlignment="Center">
-                                        <Border.Background>
-                                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
-                                                <GradientStop Offset="0" Color="#05E75F" />
-                                                <GradientStop Offset="0.2" Color="#CBEB5C" />
-                                                <GradientStop Offset="0.4" Color="#FFE421" />
-                                                <GradientStop Offset="0.6" Color="#FFB701" />
-                                                <GradientStop Offset="0.8" Color="#FF4900" />
-                                                <GradientStop Offset="1" Color="#E10135" />
-                                            </LinearGradientBrush>
-                                        </Border.Background>
-                                    </Border>
-                                </Grid>
-                                <Grid ColumnDefinitions="*,*,*,*,*,*">
-                                    <TextBlock Text="{Binding SelectedUtilityDetail.LegendTick0}" FontSize="10.5"
-                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Left" />
-                                    <TextBlock Grid.Column="1" Text="{Binding SelectedUtilityDetail.LegendTick1}" FontSize="10.5"
-                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
-                                    <TextBlock Grid.Column="2" Text="{Binding SelectedUtilityDetail.LegendTick2}" FontSize="10.5"
-                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
-                                    <TextBlock Grid.Column="3" Text="{Binding SelectedUtilityDetail.LegendTick3}" FontSize="10.5"
-                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
-                                    <TextBlock Grid.Column="4" Text="{Binding SelectedUtilityDetail.LegendTick4}" FontSize="10.5"
-                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
-                                    <TextBlock Grid.Column="5" Text="{Binding SelectedUtilityDetail.LegendTick5}" FontSize="10.5"
-                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Right" />
-                                </Grid>
-                                <TextBlock Text="颜色按 5 等分档取色：越低越绿、越高越红，灰色为暂无数据（单位：千瓦时 / 度）"
-                                           Classes="Hint Sub" FontSize="10.5" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <TextBlock Text="该月暂无逐日用电数据" Classes="Hint Sub"
-                                       IsVisible="{Binding SelectedUtilityDetail.ShowNoDaily}" />
-                        </StackPanel>
-
-                        <!-- 月度账单：网格 -->
-                        <StackPanel Spacing="8"
-                                    IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=2}">
-                            <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.Bills}"
-                                          IsVisible="{Binding SelectedUtilityDetail.HasBills}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <UniformGrid Columns="3" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:UtilityDetailBillVm">
-                                        <Border Classes="CompTile" Margin="0,0,8,8" Padding="12,10">
-                                            <StackPanel Spacing="6">
-                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                                                    <TextBlock Text="{Binding PeriodText}" FontSize="12.5" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource TextBrush}" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding AmountText}" FontSize="13"
-                                                               FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
-                                                </Grid>
-                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                                                    <TextBlock Text="{Binding UsageText}" Classes="Hint Sub"
-                                                               TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="Hint Sub" />
-                                                </Grid>
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock Text="接口暂未返回月度账单" Classes="Hint Sub"
-                                       IsVisible="{Binding SelectedUtilityDetail.ShowNoBills}" />
-                        </StackPanel>
-
-                        <!-- 缴费记录：网格 -->
-                        <StackPanel Spacing="8"
-                                    IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=3}">
-                            <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.Payments}"
-                                          IsVisible="{Binding SelectedUtilityDetail.HasPayments}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <UniformGrid Columns="3" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:UtilityDetailPaymentVm">
-                                        <Border Classes="CompTile" Margin="0,0,8,8" Padding="12,10">
-                                            <StackPanel Spacing="6">
-                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                                                    <TextBlock Text="{Binding DateText}" FontSize="12.5" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource TextBrush}" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding AmountText}" FontSize="13"
-                                                               FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
-                                                </Grid>
-                                                <TextBlock Text="{Binding NoteText}" Classes="Hint Sub"
-                                                           TextTrimming="CharacterEllipsis" />
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock Text="暂无缴费记录" Classes="Hint Sub"
-                                       IsVisible="{Binding SelectedUtilityDetail.ShowNoPayments}" />
-                        </StackPanel>
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-        </DataTemplate>
         <DataTemplate x:Key="UtilityAccountChipTemplate" x:DataType="vm:UtilityAccountItemVm">
             <Button Classes="Chip" Classes.on="{Binding IsSelected}" Margin="0,0,6,6"
                     Tag="{Binding Id}" Click="OnSelectUtilityAccountClick" Content="{Binding Title}" />
@@ -371,6 +54,11 @@
         <Style Selector="Border.CompTile.selected">
             <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
         </Style>
+        <!-- 直接摆在页面上的方卡（分区、桌面交互）跟同页的 Card 用同一底色和描边，不再一块深一块浅 -->
+        <Style Selector="Grid.SetTiles Border.CompTile">
+            <Setter Property="Background" Value="{DynamicResource CardSoftBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
         <!-- 总开关关掉时下面几张分区卡整体压灰、点不动 -->
         <Style Selector="Grid.ZoneTiles:disabled">
             <Setter Property="Opacity" Value="0.45" />
@@ -378,51 +66,6 @@
         <!-- 开关自己也有 :disabled 压暗，避免和整组叠加后几乎看不见 -->
         <Style Selector="Grid.ZoneTiles:disabled ToggleButton.Switch">
             <Setter Property="Opacity" Value="1" />
-        </Style>
-        <!-- 水电燃气账户的状态小胶囊：按实时 / 提醒 / 异常三档上色 -->
-        <Style Selector="Border.UtilityPill">
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Padding" Value="8,2" />
-            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
-        <Style Selector="Border.UtilityPill TextBlock">
-            <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
-        </Style>
-        <Style Selector="Border.UtilityPill.ok">
-            <Setter Property="Background" Value="{DynamicResource GreenSoftBrush}" />
-        </Style>
-        <Style Selector="Border.UtilityPill.ok TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource GreenBrush}" />
-        </Style>
-        <Style Selector="Border.UtilityPill.warn">
-            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
-        </Style>
-        <Style Selector="Border.UtilityPill.warn TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
-        </Style>
-        <Style Selector="Border.UtilityPill.danger">
-            <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
-        </Style>
-        <Style Selector="Border.UtilityPill.danger TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
-        </Style>
-        <!-- 逐日用电日历格：有数据的格子用主色深浅表示用电高低，今天描边强调 -->
-        <Style Selector="Border.UtilityCalDay">
-            <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="ClipToBounds" Value="True" />
-            <Setter Property="Background" Value="{DynamicResource PickCardBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-        </Style>
-        <Style Selector="Border.UtilityCalDay.today">
-            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
-            <Setter Property="BorderThickness" Value="1.5" />
-        </Style>
-        <Style Selector="Border.UtilityCalDay.blank">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
         </Style>
         <!-- 关于页版本号：无底无边，看着仍是普通小字，连点 5 次切换开发模式 -->
         <Style Selector="Button.VersionTap">
@@ -507,7 +150,7 @@
                      ContentMargin="28,18,6,26">
         <!-- 顶部分栏挂在标题「设置」右边，不跟正文一起滚：正文从下面滚过时在顶部渐隐过渡。
              分栏按「改的是什么」分，不按「出现在哪个页面」分
-             通用 = 行为与文件落点 / 设备 = 设备表与语音 / 摄像头 = 观看、告警与落点 / 外观 = 长相 / 桌面组件 = 桌面上有什么、怎么排怎么点 / AI = 小爱管家（开发模式） / 第三方 = 外部账号与电网接入 / 关于 = 身份、版本、更新与隐私 -->
+             通用 = 行为与文件落点 / 设备 = 设备表与语音 / 摄像头 = 观看、告警与落点 / 外观 = 长相 / 桌面组件 = 桌面上有什么、怎么排怎么点 / AI = 小爱管家（开发模式） / 关于 = 身份、版本、更新与隐私 -->
         <ctl:DialogPopup.TitleAccessory>
             <Border Classes="TabBar">
                 <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding SettingsTabVisualIndex}" Spacing="4">
@@ -518,15 +161,18 @@
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=2}"
                             Tag="2" Click="OnTabClick" Content="摄像头" />
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=3}"
-                            Tag="3" Click="OnTabClick" Content="外观" />
+Tag="3" Click="OnTabClick" Content="外观" />
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=4}"
                             Tag="4" Click="OnTabClick" Content="桌面组件" />
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=5}"
-                            Tag="5" Click="OnTabClick" Content="AI" IsVisible="{Binding DeveloperEntriesVisible}" />
+                            Tag="5" Click="OnTabClick" IsVisible="{Binding DeveloperEntriesVisible}">
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <TextBlock Text="AI" VerticalAlignment="Center" />
+                            <ContentControl Classes="DevBadge" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=6}"
-                            Tag="6" Click="OnTabClick" Content="第三方" IsVisible="{Binding DeveloperEntriesVisible}" />
-                    <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=7}"
-                            Tag="7" Click="OnTabClick" Content="关于" />
+                            Tag="6" Click="OnTabClick" Content="关于" />
                 </ctl:SlidingTabPanel>
             </Border>
         </ctl:DialogPopup.TitleAccessory>
@@ -687,6 +333,76 @@
                     </StackPanel>
                 </Border>
 
+                <!-- 消息：右下角提示怎么消失、叠几条、全屏游戏时别打扰 -->
+                <Border Classes="Card">
+                    <StackPanel Spacing="20">
+                        <TextBlock Text="消息" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+
+                        <!-- 右下角提示的消失方式：几档预设秒数、自定义，或一直留着手动关闭 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoClock}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="提示消失方式" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="右下角提示几秒后自动消失，或一直留着直到点 × 关闭"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
+                                              Options="{Binding ToastDismissOptions}"
+                                              SelectedValue="{Binding ToastDismissSeconds}" />
+                            <ctl:NumberStepper Grid.Column="3" VerticalAlignment="Center" Margin="8,0,0,0"
+                                               IsVisible="{Binding IsToastDismissCustom}"
+                                               Minimum="1" Maximum="3600" Step="5" Unit="秒" ValueWidth="44"
+                                               Value="{Binding ToastDismissCustomSeconds, Mode=TwoWay}" />
+                        </Grid>
+                        <!-- 提示最多同时叠几条：超出的先收掉最旧的一条 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoLog}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="提示条数上限" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="同时最多叠几条，超出先收最旧的"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
+                                              Options="{Binding ToastStackOptions}"
+                                              SelectedValue="{Binding ToastStackLimit}" />
+                        </Grid>
+                        <!-- 全屏游戏时不弹普通消息提示：参考摄像头告警那个开关，默认开 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto"
+                              ToolTip.Tip="打开后玩游戏、看全屏视频时先不弹提示；关掉就在全屏里也弹">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoMax}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="全屏游戏时不提示" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="玩游戏、看全屏视频时先不弹"
+                                           Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
+                                          IsChecked="{Binding ToastPauseFullscreen, Mode=TwoWay}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
             </StackPanel>
 
             <!-- 设备：怎么刷新、哪些设备不显示、语音落到哪台音箱 -->
@@ -786,6 +502,24 @@
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding SplitSwitchKeys}" />
+                        </Grid>
+                        <!-- 启动时提醒掉线设备：加载完发现有离线就弹一条，点开离线清单 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoWifi}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="启动时提醒离线设备" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="只在有新设备掉线时弹，提示常驻，点 × 关闭"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
+                                          IsChecked="{Binding OfflineReminderOnStart}" />
                         </Grid>
                         <!-- 传感器告警：水浸 / 烟雾 / 燃气报警时弹提示 -->
                         <Grid ColumnDefinitions="Auto,*,Auto"
@@ -924,226 +658,276 @@
                             </StackPanel>
                         </Grid>
 
-                        <!-- 告警：来不来、弹什么、什么时候别弹、哪几台、多久查一次 -->
+                        <!-- 告警：来不来、弹什么、什么时候别弹、哪几台、多久查一次；同类两项并排一行，中间细线隔开 -->
                         <StackPanel Spacing="12">
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="云端有人移动、门铃等告警来了弹提示，带事件截图；点一下跳到那一段云回看，依赖云存储">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoCamera}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="告警提醒" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="有人移动、门铃响时弹提示"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
-                                            Content="测试提醒" Click="OnTestCameraAlert" />
-                                    <ToggleButton Classes="Switch" VerticalAlignment="Center"
-                                                  IsChecked="{Binding CameraEventAlerts}" />
-                                </StackPanel>
+                            <!-- 告警提醒 ‖ 告警提示音 -->
+                            <Grid ColumnDefinitions="*,Auto,*">
+                                <Grid ColumnDefinitions="Auto,*,Auto"
+                                      ToolTip.Tip="云端有人移动、门铃等告警来了弹提示，带事件截图；点一下跳到那一段云回看，依赖云存储">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoCamera}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警提醒" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="有人移动、门铃响时弹提示"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                                Content="测试提醒" Click="OnTestCameraAlert" />
+                                        <ToggleButton Classes="Switch" VerticalAlignment="Center"
+                                                      IsChecked="{Binding CameraEventAlerts}" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Grid.Column="1" Width="1" Margin="14,4" Background="{DynamicResource LineBrush}" />
+
+                                <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto"
+                                      ToolTip.Tip="告警来了播一声提示音，音量跟随系统">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoVolume}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警提示音" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="告警来了播一声提示"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                                Content="试听" Click="OnPreviewCameraAlertSound" />
+                                        <ToggleButton Classes="Switch" VerticalAlignment="Center"
+                                                      IsChecked="{Binding CameraAlertSound, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Grid>
                             </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="告警来了播一声提示音，音量跟随系统">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoVolume}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="告警提示音" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="告警来了播一声提示"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
-                                            Content="试听" Click="OnPreviewCameraAlertSound" />
-                                    <ToggleButton Classes="Switch" VerticalAlignment="Center"
-                                                  IsChecked="{Binding CameraAlertSound, Mode=TwoWay}" />
-                                </StackPanel>
+                            <!-- 告警弹出方式 ‖ 全屏时不提醒 -->
+                            <Grid ColumnDefinitions="*,Auto,*">
+                                <Grid ColumnDefinitions="Auto,*,Auto"
+                                      ToolTip.Tip="消息提示弹一张带截图的卡；视频小窗直接出这台的画面，只留事件信息和查看详情">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoPlay}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警弹出方式" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="弹消息卡，或直接开这台画面"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="130"
+                                                      Options="{Binding CameraAlertViewOptions}"
+                                                      SelectedValue="{Binding CameraAlertView, Mode=TwoWay}" />
+                                </Grid>
+
+                                <Border Grid.Column="1" Width="1" Margin="14,4" Background="{DynamicResource LineBrush}" />
+
+                                <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto"
+                                      ToolTip.Tip="打开后玩游戏、看全屏视频时先不弹告警；关掉就在全屏里也弹">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoMax}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="全屏时不提醒" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="玩游戏、看全屏视频时先不弹"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
+                                                  IsChecked="{Binding CameraAlertPauseFullscreen, Mode=TwoWay}" />
+                                </Grid>
                             </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="消息提示弹一张带截图的卡；视频小窗直接出这台的画面，只留事件信息和查看详情">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoPlay}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="告警弹出方式" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="弹消息卡，或直接开这台画面"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="130"
-                                                  Options="{Binding CameraAlertViewOptions}"
-                                                  SelectedValue="{Binding CameraAlertView, Mode=TwoWay}" />
+                            <!-- 告警摄像头 ‖ 告警事件类型（没有摄像头时只留事件类型铺满一行） -->
+                            <Grid ColumnDefinitions="*,Auto,*">
+                                <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasCameraAlertPick}"
+                                      ToolTip.Tip="勾选哪几台摄像头的事件弹提示，不勾就是全部；一台都不勾就不再弹">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoGrid}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警摄像头" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="只弹勾选的，不勾就是全部"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
+                                                      Multi="True" AllLabel="全部摄像头" MultiSummary="提醒 {0} 台"
+                                                      NoneLabel="都不提醒" MultiNoneValue="none"
+                                                      ToolTip.Tip="勾选要弹提示的摄像头，不勾就是全部"
+                                                      Options="{Binding CameraAlertPickOptions}"
+                                                      SelectedValue="{Binding CameraAlertDids, Mode=TwoWay}" />
+                                </Grid>
+
+                                <Border Grid.Column="1" Width="1" Margin="14,4" Background="{DynamicResource LineBrush}"
+                                        IsVisible="{Binding HasCameraAlertPick}" />
+
+                                <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto"
+                                      IsVisible="{Binding HasCameraAlertPick}"
+                                      ToolTip.Tip="勾选哪几类事件弹提示，不勾就是全部类型；一类都不勾就不再弹">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoGrid}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警事件类型" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="只弹勾选的，不勾就是全部"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
+                                                      Multi="True" AllLabel="全部类型" MultiSummary="提醒 {0} 类"
+                                                      NoneLabel="都不提醒" MultiNoneValue="none"
+                                                      ToolTip.Tip="勾选要弹提示的事件类型，不勾就是全部"
+                                                      Options="{Binding CameraAlertEventTypeOptions}"
+                                                      SelectedValue="{Binding CameraAlertEventTypes, Mode=TwoWay}" />
+                                </Grid>
+
+                                <!-- 没有摄像头时：事件类型单独铺满整行 -->
+                                <Grid Grid.ColumnSpan="3" ColumnDefinitions="Auto,*,Auto"
+                                      IsVisible="{Binding HasNoCameraAlertPick}"
+                                      ToolTip.Tip="勾选哪几类事件弹提示，不勾就是全部类型；一类都不勾就不再弹">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoGrid}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警事件类型" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="只弹勾选的，不勾就是全部"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
+                                                      Multi="True" AllLabel="全部类型" MultiSummary="提醒 {0} 类"
+                                                      NoneLabel="都不提醒" MultiNoneValue="none"
+                                                      ToolTip.Tip="勾选要弹提示的事件类型，不勾就是全部"
+                                                      Options="{Binding CameraAlertEventTypeOptions}"
+                                                      SelectedValue="{Binding CameraAlertEventTypes, Mode=TwoWay}" />
+                                </Grid>
                             </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="打开后玩游戏、看全屏视频时也弹告警；关掉就在全屏里不打扰">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoMax}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="全屏时也提醒" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="玩游戏、看全屏视频时也弹"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
-                                              IsChecked="{Binding CameraAlertDuringFullscreen, Mode=TwoWay}" />
-                            </Grid>
+                            <!-- 告警检查间隔 ‖ 告警提示消失方式（消失方式：消息卡和视频小窗共用，独立于外观页的通用设置） -->
+                            <Grid ColumnDefinitions="*,Auto,*">
+                                <Grid ColumnDefinitions="Auto,*,Auto"
+                                      ToolTip.Tip="多久查一次云端告警；调快更及时，云端请求也更多">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoRefresh}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警检查间隔" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="查云端的频率，调快更及时"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="110"
+                                                      Options="{Binding CameraAlertPollOptions}"
+                                                      SelectedValue="{Binding CameraAlertPollSeconds, Mode=TwoWay}" />
+                                </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasCameraAlertPick}"
-                                  ToolTip.Tip="勾选哪几台摄像头的事件弹提示，不勾就是全部；一台都不勾就不再弹">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoGrid}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="告警摄像头" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="只弹勾选的，不勾就是全部"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
-                                                  Multi="True" AllLabel="全部摄像头" MultiSummary="提醒 {0} 台"
-                                                  NoneLabel="都不提醒" MultiNoneValue="none"
-                                                  ToolTip.Tip="勾选要弹提示的摄像头，不勾就是全部"
-                                                  Options="{Binding CameraAlertPickOptions}"
-                                                  SelectedValue="{Binding CameraAlertDids, Mode=TwoWay}" />
-                            </Grid>
+                                <Border Grid.Column="1" Width="1" Margin="14,4" Background="{DynamicResource LineBrush}" />
 
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="勾选哪几类事件弹提示，不勾就是全部类型；一类都不勾就不再弹">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoGrid}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="告警事件类型" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="只弹勾选的，不勾就是全部"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
-                                                  Multi="True" AllLabel="全部类型" MultiSummary="提醒 {0} 类"
-                                                  NoneLabel="都不提醒" MultiNoneValue="none"
-                                                  ToolTip.Tip="勾选要弹提示的事件类型，不勾就是全部"
-                                                  Options="{Binding CameraAlertEventTypeOptions}"
-                                                  SelectedValue="{Binding CameraAlertEventTypes, Mode=TwoWay}" />
-                            </Grid>
-
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="多久查一次云端告警；调快更及时，云端请求也更多">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoRefresh}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="告警检查间隔" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="查云端的频率，调快更及时"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="110"
-                                                  Options="{Binding CameraAlertPollOptions}"
-                                                  SelectedValue="{Binding CameraAlertPollSeconds, Mode=TwoWay}" />
-                            </Grid>
-
-                            <!-- 告警的消失方式：消息卡和视频小窗共用这一套，独立于外观页的通用设置 -->
-                            <Grid ColumnDefinitions="Auto,*,Auto,Auto"
-                                  ToolTip.Tip="摄像头告警可以单独选，也可以跟随外观页的通用提示设置；消息卡和视频小窗共用；电池摄像头选「手动关闭」时也会 15 秒后自动关闭">
-                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoClock}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="告警提示消失方式" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="消息卡与小窗共用"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
-                                                  Options="{Binding CameraAlertDismissOptions}"
-                                                  SelectedValue="{Binding CameraAlertDismiss}" />
-                                <ctl:NumberStepper Grid.Column="3" VerticalAlignment="Center" Margin="8,0,0,0"
-                                                   IsVisible="{Binding IsCameraAlertDismissCustom}"
-                                                   Minimum="1" Maximum="3600" Step="5" Unit="秒" ValueWidth="44"
-                                                   Value="{Binding CameraAlertDismissCustomSeconds, Mode=TwoWay}" />
+                                <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto,Auto"
+                                      ToolTip.Tip="摄像头告警可以单独选，也可以跟随外观页的通用提示设置；消息卡和视频小窗共用；电池摄像头选「手动关闭」时也会 15 秒后自动关闭">
+                                    <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoClock}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="告警提示消失方式" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="消息卡与小窗共用"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
+                                                      Options="{Binding CameraAlertDismissOptions}"
+                                                      SelectedValue="{Binding CameraAlertDismiss}" />
+                                    <ctl:NumberStepper Grid.Column="3" VerticalAlignment="Center" Margin="8,0,0,0"
+                                                       IsVisible="{Binding IsCameraAlertDismissCustom}"
+                                                       Minimum="1" Maximum="3600" Step="5" Unit="秒" ValueWidth="44"
+                                                       Value="{Binding CameraAlertDismissCustomSeconds, Mode=TwoWay}" />
+                                </Grid>
                             </Grid>
                         </StackPanel>
 
-                        <!-- 提示位置：消息卡和视频小窗共用同一份落点，两者只差内容，位置完全一致 -->
+                        <!-- 提示位置：消息卡和视频小窗共用同一份落点，两者只差内容，位置完全一致；屏幕与角落并排 -->
                         <StackPanel Spacing="12">
                             <TextBlock Text="提示位置" FontSize="13" FontWeight="Normal"
                                        Foreground="{DynamicResource Text2Brush}" Margin="0,2,0,0" />
 
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                                <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoMax}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="提示屏幕" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="弹在哪块显示器上"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="180"
-                                                  Options="{Binding CameraAlertScreenOptions}"
-                                                  SelectedValue="{Binding CameraAlertScreen, Mode=TwoWay}" />
-                            </Grid>
+                            <Grid ColumnDefinitions="*,Auto,*">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoMax}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="提示屏幕" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="弹在哪块显示器上"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="180"
+                                                      Options="{Binding CameraAlertScreenOptions}"
+                                                      SelectedValue="{Binding CameraAlertScreen, Mode=TwoWay}" />
+                                </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                                <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoGrid}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="提示角落" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="贴在所选屏幕的哪个角"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="130"
-                                                  Options="{Binding CameraAlertCornerOptions}"
-                                                  SelectedValue="{Binding CameraAlertCorner, Mode=TwoWay}" />
+                                <Border Grid.Column="1" Width="1" Margin="14,4" Background="{DynamicResource LineBrush}" />
+
+                                <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoGrid}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="提示角落" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="贴在所选屏幕的哪个角"
+                                                   Classes="Hint Sub" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="130"
+                                                      Options="{Binding CameraAlertCornerOptions}"
+                                                      SelectedValue="{Binding CameraAlertCorner, Mode=TwoWay}" />
+                                </Grid>
                             </Grid>
 
                             <Grid ColumnDefinitions="Auto,*,Auto"
@@ -1222,85 +1006,6 @@
                             <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
                                               Options="{Binding ThemeOptions}"
                                               SelectedValue="{Binding ThemeMode}" />
-                        </Grid>
-                        <!-- 右下角提示的消失方式：几档预设秒数、自定义，或一直留着手动关闭 -->
-                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoClock}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="提示消失方式" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="右下角提示几秒后自动消失，或一直留着直到点 × 关闭"
-                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
-                                              Options="{Binding ToastDismissOptions}"
-                                              SelectedValue="{Binding ToastDismissSeconds}" />
-                            <ctl:NumberStepper Grid.Column="3" VerticalAlignment="Center" Margin="8,0,0,0"
-                                               IsVisible="{Binding IsToastDismissCustom}"
-                                               Minimum="1" Maximum="3600" Step="5" Unit="秒" ValueWidth="44"
-                                               Value="{Binding ToastDismissCustomSeconds, Mode=TwoWay}" />
-                        </Grid>
-                        <!-- 提示最多同时叠几条：超出的先收掉最旧的一条 -->
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoLog}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="提示条数上限" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="同时最多叠几条，超出先收最旧的"
-                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
-                                              Options="{Binding ToastStackOptions}"
-                                              SelectedValue="{Binding ToastStackLimit}" />
-                        </Grid>
-                        <!-- 全屏游戏时不弹普通消息提示：参考摄像头告警那个开关，默认开 -->
-                        <Grid ColumnDefinitions="Auto,*,Auto"
-                              ToolTip.Tip="打开后玩游戏、看全屏视频时先不弹提示；关掉就在全屏里也弹">
-                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoMax}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="全屏游戏时不提示" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="玩游戏、看全屏视频时先不弹"
-                                           Classes="Hint Sub" Margin="0,2,0,0" />
-                            </StackPanel>
-                            <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
-                                          IsChecked="{Binding ToastPauseFullscreen, Mode=TwoWay}" />
-                        </Grid>
-                        <!-- 启动时提醒掉线设备：加载完发现有离线就弹一条，点开离线清单 -->
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoWifi}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="启动时提醒离线设备" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="只在有新设备掉线时弹，提示常驻，点 × 关闭"
-                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
-                                          IsChecked="{Binding OfflineReminderOnStart}" />
                         </Grid>
                         <!-- 主色调：预设几支常用色，末尾那颗圆点进调色盘挑任意颜色；
                              选中后强调色、选中底、软背景、渐变一起换 -->
@@ -1481,7 +1186,7 @@
                         <TextBlock Grid.Column="1" Classes="Hint" Margin="0,0,14,0" VerticalAlignment="Center"
                                    Text="设备卡悬停点「＋」即可添加入口" />
                     </Grid>
-                    <Grid Classes="ZoneTiles" ColumnDefinitions="*,12,*" RowDefinitions="Auto,12,Auto,12,Auto"
+                    <Grid Classes="ZoneTiles SetTiles" ColumnDefinitions="*,12,*" RowDefinitions="Auto,12,Auto,12,Auto"
                           IsEnabled="{Binding DesktopWidgetsEnabled}">
                         <!-- 媒体分区 -->
                         <Border Classes="CompTile" Grid.Row="0" Grid.Column="0">
@@ -1638,7 +1343,7 @@
                 <!-- 桌面交互：管的是鼠标怎么用桌面组件，和上面的分区显隐分开成一节 -->
                 <StackPanel Spacing="10">
                     <TextBlock Classes="SecTitle" Margin="2,4,0,0" Text="桌面交互" />
-                    <Grid ColumnDefinitions="*,12,*">
+                    <Grid Classes="SetTiles" ColumnDefinitions="*,12,*">
                         <!-- 双击桌面：只有 Windows 有这套全局鼠标钩子（macOS 没有等价手势），默认开 -->
                         <Border Classes="CompTile" Grid.Column="0"
                                 IsVisible="{Binding SupportsDoubleClickDesktop}">
@@ -2156,182 +1861,8 @@
             </StackPanel>
 
 
-            <!-- 第三方：国网 / 南网这类外部账号接入，和米家账号分开 -->
-            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=6}">
-                <!-- 水电燃气：费用 / 缴费日期 / 欠费。账本只记本机并随数据与备份迁移；登录态单独加密，不写进账本也不回传 -->
-                <Border Classes="Card">
-                    <StackPanel Spacing="12">
-                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="12">
-                            <TextBlock Text="水电燃气" FontSize="14.5" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                            <Border Grid.Column="1" Classes="TabBar" VerticalAlignment="Center">
-                                <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding UtilityPanelTab}" Spacing="4">
-                                    <Button Classes="Tab" Classes.on="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
-                                            Tag="0" Click="OnUtilityPanelClick" Content="南方电网" />
-                                    <Button Classes="Tab" Classes.on="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
-                                            Tag="1" Click="OnUtilityPanelClick" Content="国家电网" />
-                                </ctl:SlidingTabPanel>
-                            </Border>
-                            <Button Grid.Column="3" Classes="BtnGhost" Height="32" Content="刷新全部"
-                                    VerticalAlignment="Center" Command="{Binding RefreshUtilitiesCommand}" />
-                        </Grid>
-
-                        <!-- 国家电网 -->
-                        <StackPanel Spacing="12"
-                                    IsVisible="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=1}">
-                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                                <Border Classes="SetIc" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource Accent2Brush}" Data="{StaticResource GeoBolt}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <TextBlock Grid.Column="1" Text="国家电网 · 95598" FontSize="13.5" FontWeight="Medium"
-                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                                <Border Grid.Column="2" Classes="CompTile" Padding="10,6" IsVisible="{Binding SgccLoggedIn}"
-                                        VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock Text="已经登录，可以退出登录" FontSize="12.5" FontWeight="Medium"
-                                                       Foreground="{DynamicResource TextBrush}" />
-                                            <TextBlock Text="{Binding SgccLoginSummary}" Classes="Hint Sub" />
-                                        </StackPanel>
-                                        <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12"
-                                                Content="{Binding SgccAddButtonText}" Command="{Binding ToggleSgccAddAccountCommand}" />
-                                        <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12" Content="退出登录"
-                                                Command="{Binding LogoutSgccCommand}" />
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
-                            <StackPanel Spacing="12" IsVisible="{Binding ShowSgccLoginForm}">
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-                                    <StackPanel Spacing="6">
-                                        <TextBlock Text="95598 账号 / 手机号" Classes="Hint Sub" />
-                                        <TextBox Height="36" FontSize="12.5" Watermark="输入账号或手机号"
-                                                 Text="{Binding SgccAccount}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6">
-                                        <TextBlock Text="密码" Classes="Hint Sub" />
-                                        <TextBox Height="36" FontSize="12.5" PasswordChar="●" Watermark="输入登录密码"
-                                                 Text="{Binding SgccPassword}" />
-                                    </StackPanel>
-                                </Grid>
-                                <TextBlock Text="{Binding SgccLoginStatus}" Classes="Hint Sub" TextWrapping="Wrap"
-                                           IsVisible="{Binding SgccLoginStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                                    <TextBlock Text="只查询本人或已授权户号；凭据加密保存在本机，不随备份迁移、不上传"
-                                               Classes="Hint Sub" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    <Button Grid.Column="1" Classes="BtnPrimary" Height="36" MinWidth="112" Content="登录并添加"
-                                            IsEnabled="{Binding !SgccBusy}"
-                                            Command="{Binding LoginSgccCommand}" />
-                                </Grid>
-                            </StackPanel>
-                            <StackPanel Spacing="8" IsVisible="{Binding HasSgccAccounts}">
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                                    <StackPanel Spacing="5">
-                                        <TextBlock Text="登录账号" Classes="Hint Sub" />
-                                        <ctl:OptionPicker Classes="wide"
-                                                          Options="{Binding SgccLoginAccountOptions}"
-                                                          SelectedValue="{Binding SelectedSgccLoginKey, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="5">
-                                        <TextBlock Text="缴费户号" Classes="Hint Sub" />
-                                        <ctl:OptionPicker Classes="wide"
-                                                          Options="{Binding SgccUtilityAccounts}"
-                                                          SelectedValue="{Binding SelectedSgccAccountKey, Mode=TwoWay}" />
-                                    </StackPanel>
-                                </Grid>
-                                <ContentControl Content="{Binding}"
-                                                ContentTemplate="{StaticResource UtilityAccountDetailTemplate}"
-                                                IsVisible="{Binding HasSelectedSgccDetail}" />
-                            </StackPanel>
-                        </StackPanel>
-
-                        <!-- 南方电网 -->
-                        <StackPanel Spacing="12"
-                                    IsVisible="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=0}">
-                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                                <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}" VerticalAlignment="Center">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoBolt}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <TextBlock Grid.Column="1" Text="南方电网" FontSize="13.5" FontWeight="Medium"
-                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                                <Border Grid.Column="2" Classes="CompTile" Padding="10,6" IsVisible="{Binding CsgLoggedIn}"
-                                        VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock Text="已经登录，可以退出登录" FontSize="12.5" FontWeight="Medium"
-                                                       Foreground="{DynamicResource TextBrush}" />
-                                            <TextBlock Text="{Binding CsgLoginSummary}" Classes="Hint Sub" />
-                                        </StackPanel>
-                                        <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12"
-                                                Content="{Binding CsgAddButtonText}" Command="{Binding ToggleCsgAddAccountCommand}" />
-                                        <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12" Content="退出登录"
-                                                Command="{Binding LogoutCsgCommand}" />
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
-                            <StackPanel Spacing="10" IsVisible="{Binding ShowCsgLoginForm}">
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-                                    <StackPanel Spacing="6">
-                                        <TextBlock Text="手机号" Classes="Hint Sub" />
-                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                            <TextBox Height="36" FontSize="12.5" Watermark="输入手机号"
-                                                     Text="{Binding CsgPhone}" />
-                                            <Button Grid.Column="1" Classes="BtnGhost" Height="36" MinWidth="104"
-                                                    Content="{Binding CsgSmsButtonText}" IsEnabled="{Binding CsgSmsCanSend}"
-                                                    Command="{Binding SendCsgLoginCodeCommand}" />
-                                        </Grid>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6">
-                                        <TextBlock Text="短信验证码" Classes="Hint Sub" />
-                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                            <TextBox Height="36" FontSize="12.5" Watermark="输入短信验证码"
-                                                     Text="{Binding CsgSmsCode}" />
-                                            <Button Grid.Column="1" Classes="BtnPrimary" Height="36" MinWidth="104" Content="登录并添加"
-                                                    Command="{Binding LoginCsgCommand}" />
-                                        </Grid>
-                                    </StackPanel>
-                                </Grid>
-                                <TextBlock Text="{Binding CsgSmsStatus}" FontSize="12" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource Text2Brush}"
-                                           IsVisible="{Binding CsgSmsStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                            </StackPanel>
-                            <StackPanel Spacing="8" IsVisible="{Binding HasCsgAccounts}">
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                                    <StackPanel Spacing="5">
-                                        <TextBlock Text="登录账号" Classes="Hint Sub" />
-                                        <ctl:OptionPicker Classes="wide"
-                                                          Options="{Binding CsgLoginAccountOptions}"
-                                                          SelectedValue="{Binding SelectedCsgLoginKey, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="5">
-                                        <TextBlock Text="缴费户号" Classes="Hint Sub" />
-                                        <ctl:OptionPicker Classes="wide"
-                                                          Options="{Binding CsgUtilityAccounts}"
-                                                          SelectedValue="{Binding SelectedCsgAccountKey, Mode=TwoWay}" />
-                                    </StackPanel>
-                                </Grid>
-                                <ContentControl Content="{Binding}"
-                                                ContentTemplate="{StaticResource UtilityAccountDetailTemplate}"
-                                                IsVisible="{Binding HasSelectedCsgDetail}" />
-                            </StackPanel>
-                        </StackPanel>
-
-                        <TextBlock Text="{Binding UtilityNotice}" Classes="Hint Sub" TextWrapping="Wrap"
-                                   IsVisible="{Binding UtilityNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                    </StackPanel>
-                </Border>
-            </StackPanel>
-
-
             <!-- 关于：身份、版本、更新、隐私都收在这一栏 -->
-            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=7}">
+            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=6}">
                 <Border Classes="Card">
                     <StackPanel Spacing="20">
                         <TextBlock Text="关于" FontSize="14.5" FontWeight="SemiBold"
@@ -2486,99 +2017,99 @@
                                    Foreground="{DynamicResource TextBrush}" />
                         <Grid ColumnDefinitions="*,12,*" RowDefinitions="Auto,12,Auto">
                             <Border Classes="CompTile" Grid.Row="0" Grid.Column="0">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <Border Classes="SetIc" Background="{DynamicResource AccentSoftBrush}">
+                                <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="11" RowSpacing="2">
+                                    <Border Grid.RowSpan="2" Classes="SetIc" VerticalAlignment="Center" Background="{DynamicResource AccentSoftBrush}">
                                         <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <Panel Width="24" Height="24">
                                                 <Path Stroke="{DynamicResource Accent2Brush}" Data="{StaticResource GeoFolder}" />
                                             </Panel>
                                         </Viewbox>
                                     </Border>
-                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
-                                        <TextBlock Text="数据目录" FontSize="13.5" FontWeight="Normal"
+                                    <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="数据目录" FontSize="13.5" FontWeight="Normal" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextBrush}" />
-                                        <TextBlock Text="{x:Static svc:AppPaths.DataDir}" Classes="Hint Sub" Margin="0,2,0,0"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip.Tip="{x:Static svc:AppPaths.DataDir}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="复制" Tag="data" Click="OnCopyAppDir" />
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="打开" Tag="data" Click="OnOpenAppDir" />
-                                    </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="复制" Tag="data" Click="OnCopyAppDir" />
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="打开" Tag="data" Click="OnOpenAppDir" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <ctl:PathText Grid.Row="1" Grid.Column="1" Text="{x:Static svc:AppPaths.DataDir}"
+                                                  Foreground="{DynamicResource Text3Brush}"
+                                                  ToolTip.Tip="{x:Static svc:AppPaths.DataDir}" />
                                 </Grid>
                             </Border>
                             <Border Classes="CompTile" Grid.Row="0" Grid.Column="2">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="11" RowSpacing="2">
+                                    <Border Grid.RowSpan="2" Classes="SetIc" VerticalAlignment="Center" Background="{DynamicResource PurpleSoftBrush}">
                                         <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <Panel Width="24" Height="24">
                                                 <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoSliders}" />
                                             </Panel>
                                         </Viewbox>
                                     </Border>
-                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
-                                        <TextBlock Text="配置目录" FontSize="13.5" FontWeight="Normal"
+                                    <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="配置目录" FontSize="13.5" FontWeight="Normal" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextBrush}" />
-                                        <TextBlock Text="{x:Static svc:AppPaths.ConfigDir}" Classes="Hint Sub" Margin="0,2,0,0"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip.Tip="{x:Static svc:AppPaths.ConfigDir}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="复制" Tag="config" Click="OnCopyAppDir" />
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="打开" Tag="config" Click="OnOpenAppDir" />
-                                    </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="复制" Tag="config" Click="OnCopyAppDir" />
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="打开" Tag="config" Click="OnOpenAppDir" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <ctl:PathText Grid.Row="1" Grid.Column="1" Text="{x:Static svc:AppPaths.ConfigDir}"
+                                                  Foreground="{DynamicResource Text3Brush}"
+                                                  ToolTip.Tip="{x:Static svc:AppPaths.ConfigDir}" />
                                 </Grid>
                             </Border>
                             <Border Classes="CompTile" Grid.Row="2" Grid.Column="0">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="11" RowSpacing="2">
+                                    <Border Grid.RowSpan="2" Classes="SetIc" VerticalAlignment="Center" Background="{DynamicResource BlueSoftBrush}">
                                         <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <Panel Width="24" Height="24">
                                                 <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoLog}" />
                                             </Panel>
                                         </Viewbox>
                                     </Border>
-                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
-                                        <TextBlock Text="日志目录" FontSize="13.5" FontWeight="Normal"
+                                    <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="日志目录" FontSize="13.5" FontWeight="Normal" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextBrush}" />
-                                        <TextBlock Text="{x:Static svc:AppPaths.LogsDir}" Classes="Hint Sub" Margin="0,2,0,0"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip.Tip="{x:Static svc:AppPaths.LogsDir}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="复制" Tag="logs" Click="OnCopyAppDir" />
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="打开" Tag="logs" Click="OnOpenAppDir" />
-                                    </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="复制" Tag="logs" Click="OnCopyAppDir" />
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="打开" Tag="logs" Click="OnOpenAppDir" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <ctl:PathText Grid.Row="1" Grid.Column="1" Text="{x:Static svc:AppPaths.LogsDir}"
+                                                  Foreground="{DynamicResource Text3Brush}"
+                                                  ToolTip.Tip="{x:Static svc:AppPaths.LogsDir}" />
                                 </Grid>
                             </Border>
                             <Border Classes="CompTile" Grid.Row="2" Grid.Column="2">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="11" RowSpacing="2">
+                                    <Border Grid.RowSpan="2" Classes="SetIc" VerticalAlignment="Center" Background="{DynamicResource GreenSoftBrush}">
                                         <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <Panel Width="24" Height="24">
                                                 <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoGear}" />
                                             </Panel>
                                         </Viewbox>
                                     </Border>
-                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
-                                        <TextBlock Text="诊断目录" FontSize="13.5" FontWeight="Normal"
+                                    <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="诊断目录" FontSize="13.5" FontWeight="Normal" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextBrush}" />
-                                        <TextBlock Text="{x:Static svc:AppPaths.DiagnosticsDir}" Classes="Hint Sub" Margin="0,2,0,0"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTip.Tip="{x:Static svc:AppPaths.DiagnosticsDir}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="复制" Tag="diagnostics" Click="OnCopyAppDir" />
-                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
-                                                Content="打开" Tag="diagnostics" Click="OnOpenAppDir" />
-                                    </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="复制" Tag="diagnostics" Click="OnCopyAppDir" />
+                                            <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                    Content="打开" Tag="diagnostics" Click="OnOpenAppDir" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <ctl:PathText Grid.Row="1" Grid.Column="1" Text="{x:Static svc:AppPaths.DiagnosticsDir}"
+                                                  Foreground="{DynamicResource Text3Brush}"
+                                                  ToolTip.Tip="{x:Static svc:AppPaths.DiagnosticsDir}" />
                                 </Grid>
                             </Border>
                         </Grid>
@@ -2605,30 +2136,6 @@
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding TelemetryEnabled}" />
-                        </Grid>
-                    </StackPanel>
-                </Border>
-
-                <!-- 开发模式：关于页版本号连点 5 次开启后才出现，关掉即隐藏入口 -->
-                <Border Classes="Card" IsVisible="{Binding ShowDeveloperCard}">
-                    <StackPanel Spacing="16">
-                        <TextBlock Text="开发者" FontSize="14.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoGear}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="开发模式" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="显示第三方、3D Home 与 AI 小爱管家入口" Classes="Hint Sub" Margin="0,2,0,0" />
-                            </StackPanel>
-                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
-                                          IsChecked="{Binding DeveloperMode}" />
                         </Grid>
                     </StackPanel>
                 </Border>

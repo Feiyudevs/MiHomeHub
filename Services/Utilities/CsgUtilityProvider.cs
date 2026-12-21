@@ -376,13 +376,19 @@ public sealed class CsgApiClient
         }
     }
 
+    private const string StaNoLogin = "04";
+    /// <summary>南网官方状态码：账号下还没有绑定任何用电户号（网页端 STA.NO_BINDS）。</summary>
+    private const string StaNoBinds = "0500";
+    private const string NoBindsMessage = "该账号还没有绑定用电户号，请先到南方电网官网（95598.csg.cn）登录后绑定户号（南网在线小程序里绑定可能不生效）后再试";
+
     private static void EnsureSuccess(JsonElement root)
     {
         var sta = JsonAccess.Text(JsonAccess.Get(root, "sta")) ?? "";
         if (sta == "00") return;
         var message = JsonAccess.Text(JsonAccess.Get(root, "message"));
-        if (sta == "04") throw new UtilityAuthException(message is { Length: > 0 } ? message : "南网登录态已失效，请重新登录");
-        throw new UtilitySchemaException($"南网接口返回错误（sta={sta}）：{message ?? "未知错误"}");
+        if (sta == StaNoLogin) throw new UtilityAuthException(message is { Length: > 0 } ? message : "南网登录态已失效，请重新登录");
+        if (sta == StaNoBinds) throw new UtilityAuthException(NoBindsMessage);
+        throw new UtilitySchemaException(FormatError(sta, message));
     }
 
     private static string? ErrorMessage(JsonElement root)
@@ -390,8 +396,13 @@ public sealed class CsgApiClient
         var sta = JsonAccess.Text(JsonAccess.Get(root, "sta")) ?? "";
         if (sta == "00") return null;
         var message = JsonAccess.Text(JsonAccess.Get(root, "message"));
-        return string.IsNullOrWhiteSpace(message) ? $"南网接口返回错误（sta={sta}）" : message;
+        if (sta == StaNoBinds) return NoBindsMessage;
+        return FormatError(sta, message);
     }
+
+    /// <summary>官方给了文字原因就直接展示（如「验证码校验失败!」），没有才补状态码兜底。</summary>
+    private static string FormatError(string sta, string? message)
+        => string.IsNullOrWhiteSpace(message) ? $"南网接口返回错误（sta={sta}）：未知错误" : message.Trim();
 
     internal static JsonElement DataOf(JsonElement root)
     {

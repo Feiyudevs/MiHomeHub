@@ -135,8 +135,9 @@ public sealed partial class StatRoomTab : ObservableObject
 
 /// <summary>一次「换图标」请求：房间按名称、场景按 scene_id、设备按 did，Label 用作弹窗标题。</summary>
 /// <param name="FromEditor">true = 从场景编辑弹窗里发起；独立场景窗要用自己的窗口当宿主，主窗口据此让路。</param>
+/// <param name="CurrentIcon">对象当前显示的图标（没有自定义图标时用来铺弹窗预览，不再只显示占位图）。</param>
 public sealed record CustomIconTarget(string Scope, string Key, string Label, bool FromEditor = false,
-    string? Description = null)
+    string? Description = null, IImage? CurrentIcon = null)
 {
     public bool IsRoom => Scope == CustomIconStore.RoomScope;
     public bool IsDevice => Scope == CustomIconStore.DeviceScope;
@@ -239,6 +240,12 @@ public sealed partial class OptionItem : ObservableObject, IPickOption
 
     /// <summary>被点行身选中作为大数字当前值来源的那一项。</summary>
     [ObservableProperty] private bool _isPrimary;
+
+    /// <summary>选项自带的图形图标（异步取回来后更新，图标网格的格子会跟着换）。</summary>
+    [ObservableProperty] private Bitmap? _icon;
+
+    /// <summary>选项自带的线性图标（没有图形图标时才画）。</summary>
+    [ObservableProperty] private Geometry? _iconGeometry;
 }
 
 /// <summary>首页按房间分组的设备区块。</summary>
@@ -366,6 +373,12 @@ public sealed partial class SceneCardItem : ObservableObject
 
     /// <summary>米家设置里显式关掉「显示在全屋页」：首页快捷场景不再列出（场景页仍能看到）。</summary>
     public bool HiddenFromHomeQuick { get; init; }
+
+    /// <summary>米家设置里「显示在房间页」勾选的房间 id：房间页按它列出这条场景。</summary>
+    public IReadOnlyList<string> RoomIds { get; init; } = Array.Empty<string>();
+
+    /// <summary>米家设置里「执行结果通知」：开着时在本软件执行后弹桌面结果提示。</summary>
+    public bool EnablePush { get; init; } = true;
 
     public bool HasCustomIcon => CustomIcon is not null;
 
@@ -598,6 +611,8 @@ var settings = scene.Raw is { } raw ? SceneDraftFactory.ReadManualSettings(raw) 
             CustomIcon = CustomIconStore.Get(CustomIconStore.SceneScope, scene.SceneId),
             Aliases = settings?.Aliases ?? Array.Empty<string>(),
             HiddenFromHomeQuick = hiddenFromHome,
+            RoomIds = settings?.RoomIds ?? Array.Empty<string>(),
+            EnablePush = settings?.EnablePush ?? true,
             GlowBrush = glow,
             IconBgBrush = new SolidColorBrush(Alpha(color, 0x26)),
             IconFgBrush = new SolidColorBrush(color)

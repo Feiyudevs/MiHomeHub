@@ -167,9 +167,10 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
                     if (pixels[i] != 0 || pixels[i + 1] != 0 || pixels[i + 2] != 0) pixels[i + 3] = 255;
             }
 
-            const int cx = 24, cy = 8;
-            const int outerR2 = 7 * 7;
-            const int innerR2 = 30;
+            // 红点贴托盘图标右上角，别压在图案上
+            const int cx = 27, cy = 5;
+            const int outerR2 = 42;
+            const int innerR2 = 26;
             for (var y = 0; y < size; y++)
             for (var x = 0; x < size; x++)
             {

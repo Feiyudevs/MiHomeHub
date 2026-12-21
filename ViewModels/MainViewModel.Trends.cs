@@ -1998,13 +1998,33 @@ public partial class MainViewModel
         EnvTrendCaption = "近 24 小时 · 每 5 分钟采样";
     }
 
-    /// <summary>温度演示：曲线按一天里真实的冷暖节奏走（15 点最高、凌晨最低）。</summary>
+    /// <summary>演示数据的示例房间：每间一个固定的温湿度偏置与起伏幅度，叠起来像多台温湿度计。</summary>
+    private static readonly (string Name, double TempOffset, double TempAmp, double HumOffset, double HumAmp)[] DemoEnvRooms =
+    {
+        ("客厅", 0.0, 3.2, 0.0, 8.0),
+        ("主卧", 0.6, 2.7, 3.0, 7.0),
+        ("次卧", 0.2, 2.4, 1.0, 6.5),
+        ("书房", 1.1, 3.0, -4.0, 7.5),
+        ("餐厅", -0.3, 3.3, 2.0, 8.5),
+        ("厨房", 1.7, 3.8, -6.0, 9.0),
+        ("卫生间", 1.2, 2.2, 12.0, 6.0),
+        ("阳台", -2.3, 4.6, 6.0, 10.0),
+    };
+
+    /// <summary>温度演示：每间房一条自己的曲线（按一天里真实的冷暖节奏走），本机设备不够时也能看到多台叠加的样子。</summary>
     private void ApplyTempPreview(DateTime now)
     {
         var count = (int)(TrendWindow.TotalMinutes / TrendStepMinutes) + 1;
-        var temps = DemoCurve(now, count, 21.4, 3.2, 15, 0.45);
+        var lines = new List<TrendSeries>(DemoEnvRooms.Length);
+        for (var i = 0; i < DemoEnvRooms.Length; i++)
+        {
+            var room = DemoEnvRooms[i];
+            var values = DemoCurve(now, count, 21.4 + room.TempOffset, room.TempAmp, 15, 0.35 + i * 0.05);
+            lines.Add(new TrendSeries(room.Name, values, TrendSeriesPalette.Brush(i, ThemeStore.IsLight), i));
+        }
+        var temps = lines[0].Values;
         TempTrendSeries = temps;
-        TempTrendLines = new[] { new TrendSeries("室内", temps, TrendSeriesPalette.Brush(0, ThemeStore.IsLight)) };
+        TempTrendLines = lines;
         TempTrendPlaceholder = "";
         ShowTempChart = true;
 
@@ -2013,19 +2033,26 @@ public partial class MainViewModel
         var tNow = temps[^1];
         TempTrendValue = $"{tNow:0.#}";
         TempTrendNote = TempComfortOf(tNow);
-        TempTrendLow = MinText(temps, "℃");
-        TempTrendHigh = MaxText(temps, "℃");
+        TempTrendLow = MinText(lines, "℃");
+        TempTrendHigh = MaxText(lines, "℃");
         TempTrendDelta = $"较昨日 {tNow - temps[0]:+0.0;-0.0;0.0}℃";
         HasTempDelta = true;
     }
 
-    /// <summary>湿度演示：和温度反过来，凌晨最潮、午后最干。</summary>
+    /// <summary>湿度演示：和温度反过来，凌晨最潮、午后最干；同样每间房一条曲线。</summary>
     private void ApplyHumPreview(DateTime now)
     {
         var count = (int)(TrendWindow.TotalMinutes / TrendStepMinutes) + 1;
-        var hums = DemoCurve(now, count, 52, 8, 3, 2.6);
+        var lines = new List<TrendSeries>(DemoEnvRooms.Length);
+        for (var i = 0; i < DemoEnvRooms.Length; i++)
+        {
+            var room = DemoEnvRooms[i];
+            var values = DemoCurve(now, count, 52 + room.HumOffset, room.HumAmp, 3, 2.2 + i * 0.15);
+            lines.Add(new TrendSeries(room.Name, values, TrendSeriesPalette.Brush(i, ThemeStore.IsLight), i));
+        }
+        var hums = lines[0].Values;
         HumTrendSeries = hums;
-        HumTrendLines = new[] { new TrendSeries("室内", hums, TrendSeriesPalette.Brush(0, ThemeStore.IsLight)) };
+        HumTrendLines = lines;
         HumTrendPlaceholder = "";
         ShowHumChart = true;
 
@@ -2034,8 +2061,8 @@ public partial class MainViewModel
         var hNow = hums[^1];
         HumTrendValue = $"{hNow:0}";
         HumTrendNote = HumComfortOf(hNow);
-        HumTrendLow = MinText(hums, "%");
-        HumTrendHigh = MaxText(hums, "%");
+        HumTrendLow = MinText(lines, "%");
+        HumTrendHigh = MaxText(lines, "%");
         HumTrendDelta = $"较昨日 {hNow - hums[0]:+0;-0;0}%";
         HasHumDelta = true;
     }

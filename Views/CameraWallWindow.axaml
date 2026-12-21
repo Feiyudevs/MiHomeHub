@@ -235,7 +235,7 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,Auto,*" Background="{DynamicResource PopupBgBrush}">
+    <Grid RowDefinitions="Auto,Auto,*" Background="{DynamicResource MediaWindowBgBrush}">
         <!-- 顶栏：身份 + 台数，右侧是窗口键（macOS 亮自绘红绿灯，右上角三键藏掉） -->
         <!-- 顶栏不再单独挂拖动：整扇窗都走 WindowDragSurface，空白处按下能拖；画面格本身只负责放大后的平移 -->
         <Grid x:Name="TitleRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="20,14,12,10"

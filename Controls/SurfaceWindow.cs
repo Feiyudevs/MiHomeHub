@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MiHomeHub.Services;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Controls;
 
@@ -148,6 +149,36 @@ public class SurfaceWindow : CustomWindow
         // 关闭毛玻璃时 UseGlassBackdrop 可能已经先置回 false，这里必须照样摘掉覆盖层，否则会残留玻璃画刷
         GlassBrushScope.Apply(this, active && UseGlassBackdrop);
         ApplyShellBrushes();
+    }
+
+    /// <summary>
+    /// 独立窗跟随毛玻璃主题：构造时按当前主题预置玻璃画刷并挂上原生实时磨砂（第一帧就是玻璃底），
+    /// 切换主题时实时开关；窗关闭自动退订。
+    /// </summary>
+    protected void FollowGlassTheme()
+    {
+        UseGlassBackdrop = ThemeStore.Glass;
+        // 宿主窗要等 OnOpened 才挂原生磨砂，先把玻璃画刷套上，晚一步第一帧会先按实色深底画出来
+        if (UseGlassBackdrop && DesktopEmbed.SystemEffectsEnabled)
+        {
+            GlassBrushScope.Apply(this, true);
+            ApplyShellBrushes();
+        }
+
+        void OnThemeChanged()
+        {
+            if (!ThemeStore.Glass)
+            {
+                SetGlassBackdrop(false);
+                return;
+            }
+            // 系统「透明效果」开关可能刚被改过：和主窗一样重探一次再挂磨砂
+            DesktopEmbed.RefreshSystemEffects();
+            SetGlassBackdrop(true);
+        }
+
+        ThemeStore.Changed += OnThemeChanged;
+        Closed += (_, _) => ThemeStore.Changed -= OnThemeChanged;
     }
 
     /// <summary>正文宿主（圆角裁剪之内的那个 ContentPresenter）。</summary>

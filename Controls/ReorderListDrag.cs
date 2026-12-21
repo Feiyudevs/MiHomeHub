@@ -14,11 +14,13 @@ using Avalonia.VisualTree;
 namespace MiHomeHub.Controls;
 
 /// <summary>
-/// 一列「卡片行」的拖动排序：只从每行左侧的六点抓手（<c>Border#Grip</c>）起拖。
+/// 一组「卡片行」的拖动排序：只从每行左侧的六点抓手（<c>Border#Grip</c>）起拖。
 ///
 /// 交互沿用场景「执行顺序」的那一套：按住抓手后行不会自己跳动，被拖的那一行先淡下去，
 /// 指针停在哪一行，就在那一行的上沿或下沿亮一条主题色细线，告诉用户松手会插到这里；
 /// 松手才真正换位，并把顺序交给 ViewModel 落盘。
+/// 单列时按上下方向判定；列表容器排成多列（如一行两张）时改为按左右判定，
+/// 落点线挂在目标行的左 / 右沿（行上挂 <c>flow-x</c> 类，由视图样式切换线的方向）。
 /// 指针拖到列表上下的留白里也认，贴到首 / 尾；拖回原位不画线，松手什么也不改。
 /// 行模板根节点叫 <c>Border#OptionRow</c>，拖动淡出、落点线、悬停把手都按这个名字找。
 /// </summary>
@@ -42,6 +44,8 @@ public class ReorderListDrag<TRow> where TRow : class
     private Border? _hoverRow;
     private int _hoverIndex = -1;
     private bool _hoverBelow;
+    /// <summary>本次拖动时列表是否为多列排布：是则左右判定落点，否则上下判定。</summary>
+    private bool _horizontalFlow;
     private bool _pressed;
     private bool _dragging;
     private Point _start;
@@ -102,6 +106,7 @@ public class ReorderListDrag<TRow> where TRow : class
                 return;
 
             _dragging = true;
+            _horizontalFlow = DetectHorizontalFlow();
             _items.Cursor = GrabCursor;
 
             // 被拖的那一行淡下去，其余行保持原样，视线能跟住正在移动的是哪一张卡
@@ -109,7 +114,7 @@ public class ReorderListDrag<TRow> where TRow : class
             _draggedRow?.Classes.Set("dragging", true);
         }
 
-        UpdateHint(position.Y);
+        UpdateHint(position);
     }
 
     private void OnReleased(object? sender, PointerReleasedEventArgs e)
@@ -133,7 +138,7 @@ public class ReorderListDrag<TRow> where TRow : class
     /// 指针在哪一行决定落点线画在谁身上：在行内就用这一行的上 / 下半区判断，
     /// 落在行间空隙或列表上下留白时退到最近的一行，拖出列表也仍贴首 / 尾。
     /// </summary>
-    private void UpdateHint(double y)
+    private void UpdateHint(Point position)
     {
         var count = _items.ItemCount;
         var from = _item is null ? -1 : _rows.IndexOf(_item);
@@ -143,15 +148,15 @@ public class ReorderListDrag<TRow> where TRow : class
             return;
         }
 
-        var target = NearestRow(y, out var below);
+        var target = NearestRow(position, out var after);
         if (target < 0)
         {
             ClearHint();
             return;
         }
 
-        // 目标行下半区 → 插到它后面；上半区 → 插到它前面。移走自己后下标要往前收一格。
-        var to = target + (below ? 1 : 0);
+        // 目标行后半区 → 插到它后面；前半区 → 插到它前面。移走自己后下标要往前收一格。
+        var to = target + (after ? 1 : 0);
         if (from < to) to--;
         to = Math.Clamp(to, 0, count - 1);
 
@@ -162,12 +167,12 @@ public class ReorderListDrag<TRow> where TRow : class
             return;
         }
 
-        SetHint(target, below);
+        SetHint(target, after);
     }
 
-    private void SetHint(int index, bool below)
+    private void SetHint(int index, bool after)
     {
-        if (_hoverRow is not null && _hoverIndex == index && _hoverBelow == below) return;
+        if (_hoverRow is not null && _hoverIndex == index && _hoverBelow == after) return;
 
         ClearHint();
 
@@ -176,8 +181,10 @@ public class ReorderListDrag<TRow> where TRow : class
 
         _hoverRow = row;
         _hoverIndex = index;
-        _hoverBelow = below;
-        row.Classes.Set(below ? "dropafter" : "dropbefore", true);
+        _hoverBelow = after;
+        // flow-x 让视图把落点线换成横向排布相配的左 / 右沿版本
+        row.Classes.Set("flow-x", _horizontalFlow);
+        row.Classes.Set(after ? "dropafter" : "dropbefore", true);
     }
 
     private void ClearHint()
@@ -186,6 +193,7 @@ public class ReorderListDrag<TRow> where TRow : class
         {
             row.Classes.Set("dropbefore", false);
             row.Classes.Set("dropafter", false);
+            row.Classes.Set("flow-x", false);
         }
 
         _hoverRow = null;
@@ -224,16 +232,39 @@ public class ReorderListDrag<TRow> where TRow : class
         _item = null;
         _pressed = false;
         _dragging = false;
+        _horizontalFlow = false;
         _start = default;
 
         _items.Cursor = null;
         pointer?.Capture(null);
     }
 
-    /// <summary>指针纵坐标离哪一行最近（在行内时距离算 0），并判断落在这一行的上半还是下半。</summary>
-    private int NearestRow(double y, out bool below)
+    /// <summary>容器是否排成了多列：同一批容器里出现不同的左边界就算横向流动（一行多张）。</summary>
+    private bool DetectHorizontalFlow()
     {
-        below = false;
+        double? firstLeft = null;
+        for (var i = 0; i < _items.ItemCount; i++)
+        {
+            if (ContainerRect(i) is not { } rect) continue;
+
+            if (firstLeft is null)
+            {
+                firstLeft = rect.X;
+                continue;
+            }
+
+            if (Math.Abs(rect.X - firstLeft.Value) > 1) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 指针离哪一张卡最近（在卡内时距离算 0；按二维距离找，多列排布时也能落到正确的那一列），
+    /// 并判断落在这一张的前半还是后半：单列看上下，多列看左右。
+    /// </summary>
+    private int NearestRow(Point position, out bool after)
+    {
+        after = false;
 
         var best = -1;
         var bestDistance = double.MaxValue;
@@ -243,7 +274,11 @@ public class ReorderListDrag<TRow> where TRow : class
         {
             if (ContainerRect(i) is not { } rect) continue;
 
-            var distance = y < rect.Top ? rect.Top - y : y > rect.Bottom ? y - rect.Bottom : 0.0;
+            var dx = position.X < rect.Left ? rect.Left - position.X
+                : position.X > rect.Right ? position.X - rect.Right : 0.0;
+            var dy = position.Y < rect.Top ? rect.Top - position.Y
+                : position.Y > rect.Bottom ? position.Y - rect.Bottom : 0.0;
+            var distance = dx * dx + dy * dy;
             if (distance < bestDistance)
             {
                 bestDistance = distance;
@@ -256,7 +291,9 @@ public class ReorderListDrag<TRow> where TRow : class
 
         if (best < 0) return -1;
 
-        below = y > bestRect.Y + bestRect.Height / 2;
+        after = _horizontalFlow
+            ? position.X > bestRect.X + bestRect.Width / 2
+            : position.Y > bestRect.Y + bestRect.Height / 2;
         return best;
     }
 

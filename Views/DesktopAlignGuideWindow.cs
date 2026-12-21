@@ -25,6 +25,8 @@ internal sealed class DesktopAlignGuideWindow : Window
 
     private AlignGuideState? _state;
     private nint _hwnd;
+    /// <summary>已经打过分层/穿透样式的那只窗口句柄：样式只在首次上屏（或窗口重建）时写一次。</summary>
+    private nint _styledHwnd;
     private Win32Properties.CustomWndProcHookCallback? _hitTestHook;
 
     private double _originX;
@@ -113,21 +115,89 @@ internal sealed class DesktopAlignGuideWindow : Window
     {
         _state = state;
 
+        var vs = DesktopEmbed.VirtualScreen();
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        var rect = ComputeDirtyRect(state, vs);
+        if (rect.W <= 0 || rect.H <= 0)
+        {
+            // 这一帧没有线 / 间距标注要画：拖动途中只把窗口缩成 1×1 清空画面，绝不 Hide + 再 Show。
+            // Hide/Show 来回切会让分层窗反复重建合成表面（还伴随样式重写），
+            // 叠在卡片底板后面的窗口一闪，被拖卡片就在透明和模糊之间跟着闪。
+            _state = null;
+            if (!IsVisible) return;
+            ApplyBoundsIfChanged((vs.X, vs.Y, 1, 1), vs, scale);
+            StartReleaseGuard();
+            InvalidateVisual();
+            return;
+        }
+
         if (!IsVisible)
         {
-            var vs = DesktopEmbed.VirtualScreen();
-            Position = new PixelPoint(vs.X, vs.Y);
-            Width = Math.Max(1, vs.Width);
-            Height = Math.Max(1, vs.Height);
+            _appliedVs = rect;
+            _scale = scale;
+            _originX = rect.X;
+            _originY = rect.Y;
+            Position = new PixelPoint(rect.X, rect.Y);
+            Width = rect.W / scale;
+            Height = rect.H / scale;
             Show();
         }
 
         _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
-        ApplyPlatformWindow();
-        ApplyBoundsIfChanged();
+        // 每次鼠标移动都会走到这里：样式 / 分层属性只在首次上屏写一次。
+        // 以前每帧重写 GWL_EXSTYLE + SetLayeredWindowAttributes，一块分层窗会被反复重建合成表面，
+        // 整个桌面连同任务栏托盘一起闪。
+        if (_hwnd != nint.Zero && _styledHwnd != _hwnd)
+        {
+            ApplyPlatformWindow();
+            _styledHwnd = _hwnd;
+        }
+        ApplyBoundsIfChanged(rect, vs, scale);
         RaiseAboveCards();
         StartReleaseGuard();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 只把覆盖层铺到「这一帧真正要画的线 / 间距标注」的外接矩形上（加一点标签与光晕的余量），
+    /// 不再铺满整个虚拟屏：透明分层窗每帧整屏合成是拖动时整屏闪、连任务栏一起闪的根源。
+    /// </summary>
+    private static (int X, int Y, int W, int H) ComputeDirtyRect(AlignGuideState s, (int X, int Y, int W, int H) vs)
+    {
+        if (!s.HasVisual) return default;
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        void Add(double x, double y)
+        {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+
+        foreach (var g in s.VerticalLines)
+        {
+            Add(g.At, Math.Min(g.Min, g.Max));
+            Add(g.At, Math.Max(g.Min, g.Max));
+        }
+        foreach (var g in s.HorizontalLines)
+        {
+            Add(Math.Min(g.Min, g.Max), g.At);
+            Add(Math.Max(g.Min, g.Max), g.At);
+        }
+        foreach (var g in s.Spacings)
+        {
+            double a1 = Math.Min(g.Start, g.End), a2 = Math.Max(g.Start, g.End);
+            if (g.Horizontal) { Add(a1, g.Cross); Add(a2, g.Cross); }
+            else { Add(g.Cross, a1); Add(g.Cross, a2); }
+        }
+        if (minX > maxX || minY > maxY) return default;
+
+        const int pad = 40; // 数字标签 / 箭头 / 光晕的余量
+        int l = Math.Max(vs.X, (int)Math.Floor(minX) - pad);
+        int t = Math.Max(vs.Y, (int)Math.Floor(minY) - pad);
+        int r = Math.Min(vs.X + vs.W, (int)Math.Ceiling(maxX) + pad);
+        int b = Math.Min(vs.Y + vs.H, (int)Math.Ceiling(maxY) + pad);
+        return r <= l || b <= t ? default : (l, t, r - l, b - t);
     }
 
     /// <summary>窗口身份：不激活、不进任务栏 / Alt+Tab、点击穿透。</summary>
@@ -137,6 +207,7 @@ internal sealed class DesktopAlignGuideWindow : Window
 
         if (OperatingSystem.IsWindows())
         {
+            DesktopEmbed.MarkDesktopLayerWindow(_hwnd);
             var ex = (uint)DesktopNative.GetWindowLongPtr(_hwnd, DesktopNative.GWL_EXSTYLE);
             ex &= ~DesktopNative.WS_EX_APPWINDOW;
             ex |= DesktopNative.WS_EX_TOOLWINDOW
@@ -177,39 +248,34 @@ internal sealed class DesktopAlignGuideWindow : Window
         return nint.Zero;
     }
 
-    /// <summary>覆盖层铺满整个虚拟屏（多屏拼接）。</summary>
-    private void ApplyBoundsIfChanged()
+    /// <summary>把覆盖层窗口收到这一帧要画的区域（多屏虚拟屏坐标，单位物理像素）。</summary>
+    private void ApplyBoundsIfChanged((int X, int Y, int W, int H) rect, (int X, int Y, int W, int H) vs, double scale)
     {
-        var vs = DesktopEmbed.VirtualScreen();
-
         if (OperatingSystem.IsWindows())
         {
-            double scale = RenderScaling > 0 ? RenderScaling : 1.0;
-            if (vs == _appliedVs && Math.Abs(scale - _scale) < 0.001) return;
+            if (rect == _appliedVs && Math.Abs(scale - _scale) < 0.001) return;
 
-            _appliedVs = vs;
+            _appliedVs = rect;
             _scale = scale;
-            _originX = vs.X;
-            _originY = vs.Y;
-            int physW = Math.Max(1, vs.Width);
-            int physH = Math.Max(1, vs.Height);
-            Width = physW / scale;
-            Height = physH / scale;
-            Position = new PixelPoint(vs.X, vs.Y);
+            _originX = rect.X;
+            _originY = rect.Y;
+            Width = rect.W / scale;
+            Height = rect.H / scale;
+            Position = new PixelPoint(rect.X, rect.Y);
             if (_hwnd != nint.Zero)
-                DesktopNative.SetWindowPos(_hwnd, nint.Zero, vs.X, vs.Y, physW, physH,
+                DesktopNative.SetWindowPos(_hwnd, nint.Zero, rect.X, rect.Y, rect.W, rect.H,
                     DesktopNative.SWP_NOZORDER | DesktopNative.SWP_NOACTIVATE | DesktopNative.SWP_NOOWNERZORDER);
             return;
         }
 
-        if (vs == _appliedVs) return;
-        _appliedVs = vs;
+        if (rect == _appliedVs) return;
+        _appliedVs = rect;
         _scale = 1.0;
-        _originX = vs.X;
-        _originY = vs.Y;
-        Width = Math.Max(1, vs.Width);
-        Height = Math.Max(1, vs.Height);
-        Position = new PixelPoint(vs.X, vs.Y);
+        _originX = rect.X;
+        _originY = rect.Y;
+        Width = rect.W;
+        Height = rect.H;
+        Position = new PixelPoint(rect.X, rect.Y);
     }
 
     private long _lastRaiseMs;
@@ -245,8 +311,20 @@ internal sealed class DesktopAlignGuideWindow : Window
                 break;
             }
             if (topCard == nint.Zero) return;
-            if (DesktopNative.GetWindow(_hwnd, DesktopNative.GW_HWNDPREV) == topCard) return;
-            DesktopEmbed.PlaceAbove(_hwnd, topCard);
+
+            // 卡片正下方紧贴着它自己的磨砂底板：辅助线要排到那扇底板下面，绝不能插进卡片和底板之间。
+            // 插进去会让底板判定脱离落位 → 每 100ms 重钉一次、DWM 反复重采背景，拖动时卡片在透明和模糊之间闪。
+            nint anchor = topCard;
+            foreach (var w in DesktopHost.WindowSnapshot())
+            {
+                if (w.Handle != topCard) continue;
+                var host = w.HostHandle;
+                if (host != nint.Zero && DesktopNative.GetWindow(topCard, DesktopNative.GW_HWNDNEXT) == host)
+                    anchor = host;
+                break;
+            }
+            if (DesktopNative.GetWindow(_hwnd, DesktopNative.GW_HWNDPREV) == anchor) return;
+            DesktopEmbed.PlaceAbove(_hwnd, anchor);
         }
         else if (OperatingSystem.IsMacOS())
         {
@@ -286,6 +364,7 @@ internal sealed class DesktopAlignGuideWindow : Window
         _state = null;
         _lastRaiseMs = 0;
         // 下次再显示重新贴一遍虚拟屏，防止期间分辨率或屏数变了
+        // （_styledHwnd 不清：同一只 HWND 的分层样式一直有效，清掉会让下次 Show 重写样式再闪一次）
         _appliedVs = default;
         if (IsVisible)
         {

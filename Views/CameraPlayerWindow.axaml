@@ -223,7 +223,7 @@
     </Window.Styles>
 
     <!-- 三行：顶栏（身份与窗口键）/ 画面 / 底部按钮条 -->
-    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource PopupBgBrush}">
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource MediaWindowBgBrush}">
         <!-- 顶部：设备身份 + 状态，右侧只留窗口三键；摄像头功能键整排搬到底部按钮条。
              macOS 上这一行自己画一组红绿灯（系统那组被 NoChrome 一起藏了），右侧自绘三键按平台藏掉，
              两边都由 MacWindowCaption 摆；顶栏位置和 Windows 完全一致。 -->

@@ -401,8 +401,26 @@ public sealed partial class SpecActionVm : ObservableObject
     /// <summary>同名动作（多路面板每个服务各有一个）用服务名区分。</summary>
     public string? TitleOverride { get; init; }
 
+    /// <summary>
+    /// 动作背后挂的可写属性（出粮份数 / 复位开关这类「写一次即触发」的写-only 项）。
+    /// 为 null 表示这是一条无入参米家动作（run_action）。
+    /// </summary>
+    public SpecPropVm? Prop { get; init; }
+
     [ObservableProperty] private bool _isBusy;
 
     /// <summary>顶部动作格里的按钮文案，就是动作名。</summary>
     public string Title => TitleOverride ?? Def.Desc;
+
+    /// <summary>新快捷操作卡上的短标签：去掉「服务 · 」前缀，分组标题已经能区分来源。</summary>
+    public string Label => Def.Desc;
+
+    /// <summary>在快捷操作卡里归属的小节标题（语义分组或服务名）。</summary>
+    public string GroupTitle { get; init; } = SpecActionPresentation.GroupOther;
+
+    /// <summary>语义图标键（Play / Pause / 回充 / 集尘 …）。</summary>
+    public string IconKey => SpecActionPresentation.IconOf(Def.Desc);
+
+    public bool IsBlueAction => IconKey is "home" or "drop" or "map";
+    public bool IsAmberAction => IconKey is "heat" or "stop" or "wind";
 }

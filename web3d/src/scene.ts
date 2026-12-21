@@ -1446,8 +1446,9 @@ export class FloorplanViewer {
     this.materials.curtain.color.set(night ? 0x93a7c6 : 0xdfe8f2);
     this.materials.curtain.opacity = night ? 0.36 : 0.6;
     this.materials.curtainBlackout.color.set(night ? 0x8395b2 : 0xdde5ee);
-    this.materials.curtainSheer.color.set(night ? 0xb8c6dd : 0xf2f7fd);
-    this.materials.curtainSheer.opacity = night ? 0.2 : 0.35;
+    // 纱帘靠贴图自带的透明通道分层次（底纱淡、X 网纹亮），整体透明度别再压太低，否则网纹会糊没
+    this.materials.curtainSheer.color.set(night ? 0xc7d4e8 : 0xffffff);
+    this.materials.curtainSheer.opacity = night ? 0.8 : 0.92;
     // 楼板：夜里是比背景略深的藏青厚板，参考图 #2B3355。
     this.materials.base.color.set(night ? 0x354869 : 0x6b84ae);
     this.materials.base.emissive.set(night ? 0x1d2c48 : 0x000000);

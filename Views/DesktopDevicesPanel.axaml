@@ -64,6 +64,10 @@
         <Style Selector="ctl|DevicePowerButton.Power:checked">
             <Setter Property="Foreground" Value="White" />
         </Style>
+        <!-- 灯具开着：本地 :checked 会压过全局那份，暖黄柔光圆底也在这里补一份 -->
+        <Style Selector="ctl|DevicePowerButton.Power.lamp:checked /template/ Border#Disc">
+            <Setter Property="Background" Value="{DynamicResource LampPowerOnBrush}" />
+        </Style>
 
         <!-- ======== 卡片拖拽排序的交互辅助 ======== -->
         <!-- 只有宫格里超过一张卡才亮（ItemsControl 上的 reorder 类由视图模型给）：

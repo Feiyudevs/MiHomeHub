@@ -444,6 +444,14 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         _frame.ApplyChrome();
     }
 
+    /// <summary>磨砂底板窗口句柄（没有宿主时为零）。</summary>
+    public nint HostHandle => _frame.HostHandle;
+
+    /// <summary>把玻璃宿主与投影重新钉回全部卡片之下：其它卡片新上桌或改序后由宿主统一调用。</summary>
+    public void RepinGlass() => _frame.RepinBehindOwner();
+
+    public bool IsManipulating => _dragging || _resizing;
+
     /// <summary>
     /// 自定义前景色：写到本窗 Resources 的三支 DskText* 键上，卡面里的文字 / 图标自动跟着换；
     /// 跟随主题时摘掉这三支键回落主题色。
@@ -563,8 +571,11 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         {
             Dispatcher.UIThread.Post(() =>
             {
+                // 拖动 / 缩放中宿主已由 FollowOwnerMove 同帧跟住：再 Sync 一次会多写一轮 SetWindowPos，
+                // 每写一次 DWM 就得重采一遍 HostBackdropBrush，拖起来整屏跟着闪；松手时统一对账
+                if (_dragging || _resizing) return;
                 _frame.Sync();
-                if (!_dragging && !_resizing) _frame.RepinBehindOwner();
+                _frame.RepinBehindOwner();
             }, DispatcherPriority.Render);
         }
 
@@ -719,6 +730,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     private void OnSurfacePressed(object? sender, PointerPressedEventArgs e)
     {
         if (_closing) return;
+        // 被点中的卡片就是当前焦点卡，必须在最上面
+        DesktopHost.BringCardToTop(this);
         var point = e.GetCurrentPoint(this);
         if (point.Properties.PointerUpdateKind == PointerUpdateKind.RightButtonPressed)
         {
@@ -934,6 +947,9 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
+        EnsureWndProc();
+        // 拖动中的卡片必须在所有组件最上面：否则被别的卡片压住半边、还会跟着闪
+        DesktopHost.BringCardToTop(this);
         DesktopAlignGuide.BeginDrag(this);
         // Win10 上先摘掉磨砂/投影，拖动期间只有卡窗跟手（松手在 EndDrag 补回来）；
         // macOS 的磨砂层跟着窗口走，不用降载

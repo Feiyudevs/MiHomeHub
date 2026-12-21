@@ -1,4 +1,4 @@
-﻿<ResourceDictionary
+<ResourceDictionary
     xmlns="https://github.com/avaloniaui"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ani="clr-namespace:Avalonia.Animation.Easings;assembly=Avalonia.Base"
@@ -246,29 +246,49 @@
                          文字、图标、描边跟着本胶囊色相走，深浅色各一档 -->
                     <SolidColorBrush x:Key="CapsuleBgBrush" Color="#8021232C"/>
                     <SolidColorBrush x:Key="CapsuleHoverBgBrush" Color="#2C2E3A"/>
-                    <SolidColorBrush x:Key="CapsuleLineBrush" Color="#12FFFFFF"/>
+                    <SolidColorBrush x:Key="CapsuleLineBrush" Color="#00000000"/>
                     <BoxShadows x:Key="CapsuleShadow">0 0 0 0 #00000000</BoxShadows>
                     <LinearGradientBrush x:Key="XiaoAiCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
-                        <GradientStop Color="#8C7C5CFC" Offset="0"/>
-                        <GradientStop Color="#427C5CFC" Offset="0.42"/>
-                        <GradientStop Color="#007C5CFC" Offset="0.82"/>
+                        <GradientStop Color="#737C5CFC" Offset="0"/>
+                        <GradientStop Color="#367C5CFC" Offset="0.42"/>
+                        <GradientStop Color="#007C5CFC" Offset="0.78"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="XiaoAiCapsuleTextBrush" Color="#DAD5FF"/>
                     <SolidColorBrush x:Key="XiaoAiCapsuleAccentBrush" Color="#B3A8FF"/>
                     <LinearGradientBrush x:Key="MusicCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
-                        <GradientStop Color="#8CFF7EAF" Offset="0"/>
-                        <GradientStop Color="#42FF7EAF" Offset="0.42"/>
-                        <GradientStop Color="#00FF7EAF" Offset="0.82"/>
+                        <GradientStop Color="#73FF7EAF" Offset="0"/>
+                        <GradientStop Color="#36FF7EAF" Offset="0.42"/>
+                        <GradientStop Color="#00FF7EAF" Offset="0.78"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="MusicCapsuleTextBrush" Color="#FFD6E8"/>
                     <SolidColorBrush x:Key="MusicCapsuleAccentBrush" Color="#FF9DC7"/>
                     <LinearGradientBrush x:Key="Home3DCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
-                        <GradientStop Color="#8C38C6FF" Offset="0"/>
-                        <GradientStop Color="#4238C6FF" Offset="0.42"/>
-                        <GradientStop Color="#0038C6FF" Offset="0.82"/>
+                        <GradientStop Color="#7338C6FF" Offset="0"/>
+                        <GradientStop Color="#3638C6FF" Offset="0.42"/>
+                        <GradientStop Color="#0038C6FF" Offset="0.78"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="Home3DCapsuleTextBrush" Color="#CDEBFF"/>
                     <SolidColorBrush x:Key="Home3DCapsuleAccentBrush" Color="#7AD4FF"/>
+                    <LinearGradientBrush x:Key="AiCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#73FFB347" Offset="0"/>
+                        <GradientStop Color="#36FFB347" Offset="0.42"/>
+                        <GradientStop Color="#00FFB347" Offset="0.78"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="AiCapsuleTextBrush" Color="#FFE4B8"/>
+                    <SolidColorBrush x:Key="AiCapsuleAccentBrush" Color="#FFC46B"/>
+                    <LinearGradientBrush x:Key="FamilyCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#733DD68C" Offset="0"/>
+                        <GradientStop Color="#363DD68C" Offset="0.42"/>
+                        <GradientStop Color="#003DD68C" Offset="0.78"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="FamilyCapsuleTextBrush" Color="#CFF7DF"/>
+                    <SolidColorBrush x:Key="FamilyCapsuleAccentBrush" Color="#7CE8B0"/>
+                    <!-- 彩色胶囊一律不描边（深色 / 浅色 / 毛玻璃、静止 / 悬停 / 展开都不画边），靠底色、柔光与文字色区分状态 -->
+                    <SolidColorBrush x:Key="XiaoAiCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="MusicCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="Home3DCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="AiCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="FamilyCapsuleHoverLineBrush" Color="#00000000"/>
                     <!-- 用户气泡底：Accent2 压深一档，白字对比度从 2.8:1 提到 5.2:1，字才看得清 -->
                     <SolidColorBrush x:Key="MsgUserBgBrush" Color="#6555E6"/>
                     <!-- 实心填充档 + 填充上的字：深色主题沿用品牌紫，与浅色主题一一对应 -->
@@ -354,6 +374,8 @@
                     <SolidColorBrush x:Key="NavActiveTextBrush" Color="#C7BCFF"/>
                     <!-- 电源键开启态：比导航选中文字色（浅薰衣草）更深的次级主色，实心紫更压得住深色卡 -->
                     <SolidColorBrush x:Key="PowerOnBrush" Color="#7C5CFC"/>
+                    <!-- 灯具卡片开关开启态：只在圆底垫一层暖黄柔光，灯泡本体用 LampBulbBrush 点成暖黄（与侧栏那枚点亮的灯泡同一套） -->
+                    <SolidColorBrush x:Key="LampPowerOnBrush" Color="#33FFC868"/>
                     <!-- 开关开启态轨道：直接用主色实心档。带 alpha 的强调色叠在深色卡上会偏灰，
                          指示灯式开关应统一走品牌紫 -->
                     <SolidColorBrush x:Key="SwitchOnBrush" Color="#8B7CFF"/>
@@ -568,6 +590,11 @@
                          监控大屏 / 画面窗、安装界面、托盘浮层。比主界面底（BgBrush）亮一档，
                          和设置弹窗的卡片同色，浮起来才像一层东西，而不是把主界面挖了一块 -->
                     <SolidColorBrush x:Key="PopupBgBrush" Color="#131519"/>
+                    <!-- 独立玻璃窗的整窗底色：深色 / 浅色下与弹窗统一底色同值；毛玻璃主题下由 GlassBrushScope
+                         覆写成透明，让窗口外壳那一层原生磨砂直接透出来，别再叠一层 85% 黑底把玻璃压黑 -->
+                    <SolidColorBrush x:Key="WindowBodyBgBrush" Color="#131519"/>
+                    <!-- 监控大屏 / 画面窗的整窗底色：画面本身带黑，毛玻璃下压一档深底托住四周栏位 -->
+                    <SolidColorBrush x:Key="MediaWindowBgBrush" Color="#131519"/>
                     <!-- 抽屉托盘：与主内容面板同色，卡片在其上浮起 -->
                     <SolidColorBrush x:Key="DrawerBgBrush" Color="#131519"/>
                     <LinearGradientBrush x:Key="HeroBrush" StartPoint="0,0" EndPoint="1,1">
@@ -611,6 +638,9 @@
                     <SolidColorBrush x:Key="DskCardBrush" Color="#0FFFFFFF"/>
                     <!-- 分区里的电源键：底也是半透明白，不能压住磨砂 -->
                     <SolidColorBrush x:Key="DskSwitchBrush" Color="#33FFFFFF"/>
+                    <!-- 灯光分区标题栏「全开 / 全关」胶囊底：只是把两段字归成一组，
+                         10% 白足够看出分组，再浓就会在深色卡上显出一块亮斑 -->
+                    <SolidColorBrush x:Key="DskPillBrush" Color="#1AFFFFFF"/>
                     <SolidColorBrush x:Key="DskSwitchOnBrush" Color="#998B7CFF"/>
                     <!-- 监控卡「未打开画面」的屏底与播放键：只要一丝白，压过 DskSwitchBrush 会显灰白 -->
                     <SolidColorBrush x:Key="DskCamStageBrush" Color="#12FFFFFF"/>
@@ -806,26 +836,46 @@
                     <SolidColorBrush x:Key="CapsuleLineBrush" Color="#00000000"/>
                     <BoxShadows x:Key="CapsuleShadow">0 6 18 0 #100F172A</BoxShadows>
                     <LinearGradientBrush x:Key="XiaoAiCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
-                        <GradientStop Color="#4D7C5CFC" Offset="0"/>
-                        <GradientStop Color="#267C5CFC" Offset="0.30"/>
-                        <GradientStop Color="#007C5CFC" Offset="0.62"/>
+                        <GradientStop Color="#3B7C5CFC" Offset="0"/>
+                        <GradientStop Color="#1E7C5CFC" Offset="0.30"/>
+                        <GradientStop Color="#007C5CFC" Offset="0.58"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="XiaoAiCapsuleTextBrush" Color="#5A4BD1"/>
                     <SolidColorBrush x:Key="XiaoAiCapsuleAccentBrush" Color="#7C5CFC"/>
                     <LinearGradientBrush x:Key="MusicCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
-                        <GradientStop Color="#4DF472B6" Offset="0"/>
-                        <GradientStop Color="#26F472B6" Offset="0.30"/>
-                        <GradientStop Color="#00F472B6" Offset="0.62"/>
+                        <GradientStop Color="#3BF472B6" Offset="0"/>
+                        <GradientStop Color="#1EF472B6" Offset="0.30"/>
+                        <GradientStop Color="#00F472B6" Offset="0.58"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="MusicCapsuleTextBrush" Color="#C22E7C"/>
                     <SolidColorBrush x:Key="MusicCapsuleAccentBrush" Color="#E8559B"/>
                     <LinearGradientBrush x:Key="Home3DCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
-                        <GradientStop Color="#4D2BA8F0" Offset="0"/>
-                        <GradientStop Color="#262BA8F0" Offset="0.30"/>
-                        <GradientStop Color="#002BA8F0" Offset="0.62"/>
+                        <GradientStop Color="#3B2BA8F0" Offset="0"/>
+                        <GradientStop Color="#1E2BA8F0" Offset="0.30"/>
+                        <GradientStop Color="#002BA8F0" Offset="0.58"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="Home3DCapsuleTextBrush" Color="#1472B5"/>
                     <SolidColorBrush x:Key="Home3DCapsuleAccentBrush" Color="#1F9BE0"/>
+                    <LinearGradientBrush x:Key="AiCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#3BF5A623" Offset="0"/>
+                        <GradientStop Color="#1EF5A623" Offset="0.30"/>
+                        <GradientStop Color="#00F5A623" Offset="0.58"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="AiCapsuleTextBrush" Color="#A86400"/>
+                    <SolidColorBrush x:Key="AiCapsuleAccentBrush" Color="#E08E00"/>
+                    <LinearGradientBrush x:Key="FamilyCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#3B22C55E" Offset="0"/>
+                        <GradientStop Color="#1E22C55E" Offset="0.30"/>
+                        <GradientStop Color="#0022C55E" Offset="0.58"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="FamilyCapsuleTextBrush" Color="#15803D"/>
+                    <SolidColorBrush x:Key="FamilyCapsuleAccentBrush" Color="#16A34A"/>
+                    <!-- 浅色模式彩色胶囊一律不描边：悬停 / 展开的描边色置透明 -->
+                    <SolidColorBrush x:Key="XiaoAiCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="MusicCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="Home3DCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="AiCapsuleHoverLineBrush" Color="#00000000"/>
+                    <SolidColorBrush x:Key="FamilyCapsuleHoverLineBrush" Color="#00000000"/>
                     <!-- 用户气泡底：与深色主题同一支，白字对比度同样压到 6:1 上下 -->
                     <SolidColorBrush x:Key="MsgUserBgBrush" Color="#5B4BD6"/>
                     <!-- 实心填充档 + 填充上的字：品牌紫实心 + 白字 -->
@@ -899,6 +949,8 @@
                     <SolidColorBrush x:Key="NavActiveTextBrush" Color="#5B4BC9"/>
                     <!-- 电源键开启态：浅色主题下再提亮一档，更通透 -->
                     <SolidColorBrush x:Key="PowerOnBrush" Color="#9B8CFF"/>
+                    <!-- 灯具卡片开关开启态：暖黄柔光垫底，浅底上压深一档不发白；灯泡本体仍走 LampBulbBrush 的暖黄渐变 -->
+                    <SolidColorBrush x:Key="LampPowerOnBrush" Color="#30FFC24B"/>
                     <!-- 开关开启态轨道：浅底上用取色到的实心紫 #7C5CFC（与菜单选中底同档） -->
                     <SolidColorBrush x:Key="SwitchOnBrush" Color="#7C5CFC"/>
                     <!-- 墙开按键墙（浅色 · 极简无缝）：与深色段同一套白键 + 灰名称条，
@@ -1108,6 +1160,10 @@
                     <SolidColorBrush x:Key="MaskLightBrush" Color="#0C0F172A"/>
                     <!-- 弹窗统一底色（浅色）：与设置弹窗卡片同色，见深色那段的说明 -->
                     <SolidColorBrush x:Key="PopupBgBrush" Color="#F7F9FC"/>
+                    <!-- 独立玻璃窗的整窗底色（浅色）：深色那段说明同款 -->
+                    <SolidColorBrush x:Key="WindowBodyBgBrush" Color="#F7F9FC"/>
+                    <!-- 监控大屏 / 画面窗的整窗底色（浅色）：深色那段说明同款 -->
+                    <SolidColorBrush x:Key="MediaWindowBgBrush" Color="#F7F9FC"/>
                     <!-- 抽屉托盘：与主内容面板同色，白卡在其上浮起（卡片式分布） -->
                     <SolidColorBrush x:Key="DrawerBgBrush" Color="#F7F9FC"/>
                     <LinearGradientBrush x:Key="HeroBrush" StartPoint="0,0" EndPoint="1,1">
@@ -1143,6 +1199,7 @@
                          否则「白底 + 白卡」两层糊在一起、只剩一圈阴影，看起来又脏又平。 -->
                     <SolidColorBrush x:Key="DskCardBrush" Color="#E6E9EDF4"/>
                     <SolidColorBrush x:Key="DskSwitchBrush" Color="#B3E7EBF3"/>
+                    <SolidColorBrush x:Key="DskPillBrush" Color="#59E7EBF3"/>
                     <SolidColorBrush x:Key="DskSwitchOnBrush" Color="#CC8E83F0"/>
                     <!-- 浅色下屏底改成一点淡墨，而不是往上加白：白底上再加白会发灰发漂 -->
                     <SolidColorBrush x:Key="DskCamStageBrush" Color="#0D0B1220"/>

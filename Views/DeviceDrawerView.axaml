@@ -172,6 +172,7 @@
                                             </Viewbox>
                                             <TextBlock Text="问 AI" FontSize="11" VerticalAlignment="Center"
                                                        Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                            <ContentControl Classes="DevBadge" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Button>
                                     <!-- 读数校准：和右侧三颗动作胶囊同一排，只留一颗短文字胶囊，不占正文高度 -->

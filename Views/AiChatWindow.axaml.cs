@@ -20,6 +20,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Controls;
 using MiHomeHub.Services;
+using MiHomeHub.Services.Windows;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -28,10 +29,11 @@ namespace MiHomeHub.Views;
 /// AI 面板的窗口壳：内容全部由 <see cref="AiChatVm"/> 驱动，
 /// 这里只负责摆放、拖拽、把新消息滚到底、回车发送与 Esc 收起。
 /// </summary>
-public partial class AiChatWindow : Window
+public partial class AiChatWindow : SurfaceWindow
 {
-    private const string MaxData = "M0,0 L10,0 L10,10 L0,10 Z";
-    private const string RestoreData = "M0,3 L7,3 L7,10 L0,10 Z M3,3 L3,0 L10,0 L10,7 L7,7";
+    // 与 GeoMax 同一套 24 网格圆角线标：最大化 = 单方框，还原 = 两层错位方框
+    private const string MaxData = "M6,3 H18 Q21,3 21,6 V18 Q21,21 18,21 H6 Q3,21 3,18 V6 Q3,3 6,3 Z";
+    private const string RestoreData = "M8,8 H19 Q21,8 21,10 V19 Q21,21 19,21 H10 Q8,21 8,19 Z M4,16 V5 Q4,3 6,3 H16 Q18,3 18,5 V8";
 
     /// <summary>上次拖到哪儿；存盘，跨重启也接着用。</summary>
     private static PixelPoint? _lastPosition;
@@ -39,15 +41,75 @@ public partial class AiChatWindow : Window
     /// <summary>上次的窗口尺寸，留到首次显示前再套（那时候屏幕信息才一定拿得到）。</summary>
     private Size? _savedSize;
 
+    // 铺满工作区前的常态几何：还原时要原样放回去
+    private PixelPoint _normalPosition;
+    private Size _normalSize;
+    private bool _hasNormalBounds;
+
     private readonly AiChatVm _vm;
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
 
     /// <summary>模板里的标题栏：双击它等于最大化 / 还原。</summary>
     private Panel? _titleBar;
 
+    // 毛玻璃主题：历史记录侧栏露面之前先抓一块它背后的屏幕画面，排版后切出侧栏那一块糊成底
+    private ScreenFrost.Shot? _histFrostShot;
+
+    private void GrabHistoryFrost()
+    {
+        _histFrostShot = null;
+        if (!ThemeStore.Glass || !ScreenFrost.Available) return;
+        if (this is not Visual topVisual) return;
+        var scale = RenderScaling;
+        var origin = topVisual.PointToScreen(new Point(0, 0));
+        var size = ClientSize;
+        _histFrostShot = ScreenFrost.Grab(new PixelRect(
+            origin.X, origin.Y,
+            (int)Math.Ceiling(Math.Max(1, size.Width) * scale),
+            (int)Math.Ceiling(Math.Max(1, size.Height) * scale)));
+    }
+
+    private void QueueHistoryFrost(int tries = 0)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ThemeStore.Glass || !_vm.IsHistoryOpen) return;
+            if (HistPage.Bounds.Width < 2 || HistPage.Bounds.Height < 2)
+            {
+                if (tries < 4) QueueHistoryFrost(tries + 1);
+                return;
+            }
+            if (_histFrostShot is null)
+            {
+                // 抓不到屏时退回不透明深底，别留一层透出正文的透明板
+                HistPage.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+                return;
+            }
+            PixelPoint? origin = null;
+            if (HistPage.Parent is Visual parent)
+                origin = parent.PointToScreen(new Point(HistPage.Bounds.X, HistPage.Bounds.Y));
+            var brush = ScreenFrost.Slice(_histFrostShot, HistPage, dim: 0.5,
+                tint: Color.FromRgb(0x0E, 0x12, 0x1D), screenOrigin: origin);
+            HistPage.Background = (IBrush?)brush ?? new SolidColorBrush(ScreenFrost.SolidFallback);
+        }, DispatcherPriority.Render);
+    }
+
+    private void ClearHistoryFrost()
+    {
+        _histFrostShot = null;
+        HistPage.ClearValue(Border.BackgroundProperty);
+    }
+
+    private void OnThemeStoreChanged()
+    {
+        if (ThemeStore.Glass) return;
+        ClearHistoryFrost();
+    }
+
     public AiChatWindow(AiChatVm vm)
     {
         InitializeComponent();
+        FollowGlassTheme();
         _vm = vm;
         DataContext = vm;
 
@@ -66,6 +128,7 @@ public partial class AiChatWindow : Window
         vm.ImagePreviewRequested += OnIconImagePreview;
         vm.IconSaveAsRequested += OnIconSaveAs;
         vm.PropertyChanged += OnVmPropertyChanged;
+        ThemeStore.Changed += OnThemeStoreChanged;
         // 右键「粘贴」和 Ctrl+V 都会先抛这个事件：剪贴板里是图就拦下来挂成待发图
         InputBox.PastingFromClipboard += OnInputPasting;
         // 绘图提示词框同理：粘进来的是图就挂成参考图，纯文本照旧交给输入框
@@ -89,13 +152,13 @@ public partial class AiChatWindow : Window
         };
         PositionChanged += (_, e) =>
         {
-            if (WindowState != WindowState.Normal) return;
+            if (IsSurfaceMaximized || WindowState != WindowState.Normal) return;
             _lastPosition = e.Point;
             RestartSaveTimer();
         };
         SizeChanged += (_, _) =>
         {
-            if (WindowState == WindowState.Normal) RestartSaveTimer();
+            if (!IsSurfaceMaximized && WindowState == WindowState.Normal) RestartSaveTimer();
         };
         vm.PropertyChanged += (_, e) =>
         {
@@ -114,6 +177,7 @@ public partial class AiChatWindow : Window
             vm.ImagePreviewRequested -= OnIconImagePreview;
             vm.IconSaveAsRequested -= OnIconSaveAs;
             vm.PropertyChanged -= OnVmPropertyChanged;
+            ThemeStore.Changed -= OnThemeStoreChanged;
 
             if (_titleBar is not null) _titleBar.DoubleTapped -= OnTitleBarDoubleTapped;
 
@@ -210,8 +274,8 @@ public partial class AiChatWindow : Window
 
     private void SavePanelState()
     {
-        // 最大化 / 最小化时的几何不是用户想要的常态，不覆盖上次的常态位置和尺寸
-        if (WindowState != WindowState.Normal) return;
+        // 铺满 / 最大化 / 最小化时的几何不是用户想要的常态，不覆盖上次的常态位置和尺寸
+        if (IsSurfaceMaximized || WindowState != WindowState.Normal) return;
         if (_lastPosition is not { } p) return;
         if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
 
@@ -279,13 +343,83 @@ public partial class AiChatWindow : Window
     private void UpdateMaxGlyph()
     {
         if (MaxGlyph is null) return;
-        MaxGlyph.Data = Geometry.Parse(WindowState == WindowState.Maximized ? RestoreData : MaxData);
+        MaxGlyph.Data = Geometry.Parse(IsSurfaceMaximized ? RestoreData : MaxData);
     }
 
     private void ToggleMaximize()
     {
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        if (IsSurfaceMaximized) RestoreFromWorkArea();
+        else MaximizeToWorkArea();
         UpdateMaxGlyph();
+    }
+
+    /// <summary>
+    /// 铺满当前屏工作区。外壳窗不能用系统最大化（透明留白 + 缩放边换算会让卡片贴不到工作区边），
+    /// 和监控独立窗一样自己算几何，一次写完位置与尺寸。
+    /// </summary>
+    private void MaximizeToWorkArea()
+    {
+        var screen = Screens.ScreenFromWindow(this)
+                     ?? Screens.ScreenFromPoint(Position)
+                     ?? Screens.Primary;
+        if (screen is null) return;
+
+        var work = screen.WorkingArea;
+        // 工作区为空（显示器热插拔的瞬态）时不能往下走：会把窗口塌成 0×0
+        if (work.Width <= 0 || work.Height <= 0) return;
+
+        if (!IsSurfaceMaximized && Width > 0 && Height > 0)
+        {
+            _normalPosition = Position;
+            _normalSize = new Size(Width, Height);
+            _hasNormalBounds = true;
+        }
+
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        // 先把系统外框压干净，再算边界：否则 Width 会按「客户区 + frame」换算，外层溢出工作区
+        ApplyWindowChromeNow();
+        SetSurfaceMaximized(true);
+        SetSurfaceBounds(work);
+        Position = work.Position;
+        Width = WindowSizeLimits.ClampWidth(work.Width / scaling, MinWidth);
+        Height = WindowSizeLimits.ClampHeight(work.Height / scaling, MinHeight);
+    }
+
+    /// <summary>还原：先缩回普通边界，再放回四周留白（顺序反了卡片会被工作区裁一圈）。</summary>
+    private void RestoreFromWorkArea()
+    {
+        ApplyWindowChromeNow();
+        if (_hasNormalBounds)
+        {
+            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling
+                        ?? (OperatingSystem.IsMacOS() ? 1 : RenderScaling);
+            if (scale <= 0) scale = 1;
+            var width = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+            var height = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
+            SetSurfaceBounds(new PixelRect(_normalPosition, new PixelSize(
+                (int)Math.Round(width * scale),
+                (int)Math.Round(height * scale))));
+            Position = _normalPosition;
+            Width = width;
+            Height = height;
+        }
+        SetSurfaceMaximized(false);
+    }
+
+    /// <summary>带着「铺满工作区」的几何关窗，窗口再次打开会按最大化尺寸：先收掉再关。</summary>
+    protected override void OnClosed(EventArgs e)
+    {
+        if (IsSurfaceMaximized)
+        {
+            SetSurfaceMaximized(false);
+            if (_hasNormalBounds)
+            {
+                Position = _normalPosition;
+                Width = _normalSize.Width;
+                Height = _normalSize.Height;
+            }
+        }
+        base.OnClosed(e);
     }
 
     private void OnMinimizeClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -337,6 +471,17 @@ public partial class AiChatWindow : Window
         }
 
         if (e.PropertyName != nameof(AiChatVm.IsHistoryOpen)) return;
+
+        // 毛玻璃主题：历史侧栏露面之前先抓屏，等排版后把磨砂铺到侧栏上
+        if (_vm.IsHistoryOpen)
+        {
+            GrabHistoryFrost();
+            QueueHistoryFrost();
+        }
+        else
+        {
+            ClearHistoryFrost();
+        }
 
         Dispatcher.UIThread.Post(
             () =>

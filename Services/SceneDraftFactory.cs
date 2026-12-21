@@ -458,10 +458,22 @@ internal static class SceneDraftFactory
             }
 
         var wholeHome = raw["common_use"] is JsonValue wh && wh.TryGetValue<bool>(out var whb) && whb;
-        var push = raw["enable_push"] is JsonValue ep && ep.TryGetValue<bool>(out var epb) && epb;
+        // 没写 enable_push 时返回 null（米家默认开），别当成显式关掉
+        var push = raw["enable_push"] is JsonValue ep && ep.TryGetValue<bool>(out var epb) ? epb : (bool?)null;
         var iconKey = IconKeyOfUrl(raw["icon_url"]?.ToString());
 
         return new ManualSceneSettings(aliases, wholeHome, roomIds, push, iconKey);
+    }
+
+    /// <summary>
+    /// 这条场景在本软件里执行后要不要弹结果通知：读米家「执行结果通知」开关，
+    /// 手动场景没写这一项时按米家默认（开）；自动化没有这项设置，不弹。
+    /// </summary>
+    public static bool WantsRunPush(MijiaScene scene)
+    {
+        if (scene.IsAutomation) return false;
+        if (scene.Raw is not { } raw) return true;
+        return ReadManualSettings(raw).EnablePush != false;
     }
 
     /// <summary>

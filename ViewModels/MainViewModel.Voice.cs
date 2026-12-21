@@ -10,6 +10,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media;
@@ -509,6 +510,10 @@ public partial class MainViewModel : ObservableObject
     }
 
     // ===== 语音输入：豆包流式识别，识别完只把文字填进输入框，发不发由用户决定 =====
+
+    /// <summary>小爱同学浮层的语音输入按钮：语音识别在 AI 分栏里配置，开发入口不展示时一并隐藏。</summary>
+    [JsonIgnore]
+    public bool VoiceMicVisible => DeveloperEntriesVisible;
 
     [ObservableProperty] private bool _isVoiceListening;
 

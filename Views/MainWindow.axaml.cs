@@ -1295,6 +1295,11 @@ public partial class MainWindow : SurfaceWindow
         if (Vm != null) Vm.SelectedNavIndex = 3;
     }
 
+    private void OnGotoThirdParty(object? sender, RoutedEventArgs e)
+    {
+        if (Vm != null) Vm.SelectedNavIndex = 4;
+    }
+
     private void OnGotoSettings(object? sender, RoutedEventArgs e)
     {
         Vm?.OpenSettingsCommand.Execute(null);

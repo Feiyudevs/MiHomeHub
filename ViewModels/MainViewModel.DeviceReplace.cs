@@ -415,6 +415,29 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowReplaceEmpty));
         OnPropertyChanged(nameof(CanRunReplace));
         OnPropertyChanged(nameof(ReplaceApplyText));
+        RefreshReplaceSummary();
+    }
+
+    /// <summary>按当前勾选重新算清单标题：取消几条后「N 条会被替换」要跟着变，不能一直写着旧数。</summary>
+    private void RefreshReplaceSummary()
+    {
+        if (!ReplaceScanned) return;
+        if (ReplacePlans.Count == 0 && ReplaceLocalPlans.Count == 0) return;
+
+        var applyCount = ReplacePlans.Count(p => p.ShouldApply);
+        var blocked = ReplacePlans.Count(p => p.HasBlockers);
+        var localCount = ReplaceLocalPlans.Count(p => p.ShouldApply);
+        var parts = new List<string>();
+        if (ReplacePlans.Count > 0)
+        {
+            if (blocked > 0)
+                parts.Add($"{applyCount} 条场景可替换，{blocked} 条有项目对不上");
+            else
+                parts.Add(applyCount > 0 ? $"{applyCount} 条场景引用会被替换" : "没有勾选要替换的场景");
+        }
+        if (ReplaceLocalPlans.Count > 0)
+            parts.Add(localCount > 0 ? $"本机 {localCount} 项" : "本机没有勾选");
+        ReplaceSummary = string.Join(" · ", parts);
     }
 
     private static string ShortDid(string did)
@@ -503,21 +526,8 @@ public partial class MainViewModel : ObservableObject
             ReplaceScanned = true;
             RaiseReplaceState();
 
-            var applyCount = ReplacePlans.Count(p => p.ShouldApply);
-            var blocked = ReplacePlans.Count(p => p.HasBlockers);
-            var localCount = ReplaceLocalPlans.Count(p => p.ShouldApply);
             if (ReplacePlans.Count == 0 && ReplaceLocalPlans.Count == 0)
                 ReplaceSummary = "";
-            else
-            {
-                var parts = new List<string>();
-                if (ReplacePlans.Count > 0)
-                    parts.Add(blocked == 0
-                        ? $"{applyCount} 条场景引用会被替换"
-                        : $"{applyCount} 条场景可替换，{blocked} 条有项目对不上（默认不勾选）");
-                if (localCount > 0) parts.Add($"本机 {localCount} 项");
-                ReplaceSummary = string.Join(" · ", parts);
-            }
         }
         catch (Exception ex)
         {

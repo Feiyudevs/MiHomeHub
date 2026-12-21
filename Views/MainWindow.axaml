@@ -97,9 +97,12 @@
                 <TextBlock Text="MiHomeHub · 控制中心" FontSize="13" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
             </StackPanel>
-            <!-- 账户区：家庭名与登录收进一个全圆角胶囊，放在搜索框左侧，规格与搜索框一致（32 高） -->
-            <Border Grid.Column="1" Classes="AccountGroup" Margin="18,0,0,0">
-                <StackPanel Orientation="Horizontal">
+            <!-- 账户区：家庭名与登录收进一个彩色胶囊，与右侧几个彩色胶囊同一套外壳（高 32） -->
+            <Border Grid.Column="1" Classes="AccountGroup" Classes.open="{Binding IsHomeOpen}" Margin="18,0,0,0">
+                <Grid>
+                    <!-- 左端柔光层：固定渐变底图，悬停 / 展开只过渡透明度 -->
+                    <Border Classes="CapTint Family Fill" />
+                    <StackPanel Orientation="Horizontal">
                     <Button Classes="AccountChip" x:Name="HomeChipBtn"
                             Classes.open="{Binding IsHomeOpen}"
                             Command="{Binding ToggleHomeCommand}"
@@ -110,7 +113,7 @@
                             <Panel Width="20" Height="20" VerticalAlignment="Center">
                                 <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.6"
                                       StrokeLineCap="Round" StrokeJoin="Round"
-                                      Stroke="{DynamicResource Text2Brush}"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                       Data="{x:Static svc:NavIcons.HouseLine}"
                                       HorizontalAlignment="Center" VerticalAlignment="Center"
                                       IsVisible="{Binding !HasAccountAvatar}" />
@@ -120,7 +123,6 @@
                                 </Border>
                             </Panel>
                             <TextBlock Text="{Binding HomeName}" FontSize="12"
-                                       Foreground="{DynamicResource TextBrush}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                        MaxWidth="120" />
                             <!-- 绿点只在已登录时出现；未登录状态由右侧「登录」表达 -->
@@ -130,7 +132,8 @@
                             <!-- 仅多家庭时显示下拉箭头；几何包围盒 12:6，视口按同比例给 8:4 并 Fill，
                                  否则 Uniform 缩放后箭头整体偏上，和旁边文字对不齐 -->
                             <Path Width="8" Height="4" Stretch="Fill" Margin="1,0,0,0"
-                                  VerticalAlignment="Center" Stroke="{DynamicResource Text3Brush}"
+                                  VerticalAlignment="Center"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                   StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
                                   Data="M6 9 L12 15 L18 9"
                                   IsVisible="{Binding CanSwitchHome}" />
@@ -143,9 +146,10 @@
                             IsVisible="{Binding !IsLoggedIn}"
                             ToolTip.Tip="登录">
                         <TextBlock Text="登录" FontSize="12"
-                                   Foreground="{DynamicResource Accent2Brush}" />
+                                   Foreground="{DynamicResource FamilyCapsuleAccentBrush}" />
                     </Button>
-                </StackPanel>
+                    </StackPanel>
+                </Grid>
             </Border>
             <!-- 标题栏左侧两个音箱入口：中性玻璃胶囊（与搜索圆钮同族），紧贴「我的家庭」右侧、同高 32；仅检测到音箱时出现 -->
             <!-- 浮层左沿与本胶囊左沿对齐（打开时由 MainWindow 计算并传入） -->
@@ -300,18 +304,22 @@
                 </StackPanel>
             </Border>
             <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
-<!-- AI 入口：品牌紫胶囊，排在 3D Home 左侧；点开独立面板，Ctrl+K 同效 -->
-                <Button Classes="AiEntry" Margin="0,0,8,0"
+<!-- AI 入口：彩色胶囊（暖金色柔光），排在 3D Home 左侧；点开独立面板，Ctrl+K 同效 -->
+                <Button Classes="AiCapsule" Margin="0,0,8,0"
                         IsVisible="{Binding DeveloperEntriesVisible}"
                         Command="{Binding OpenAiChatCommand}" ToolTip.Tip="AI 小爱管家 · Ctrl+K">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Path Width="13" Height="13" Stretch="Uniform"
-                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              VerticalAlignment="Center"
-                              Data="M12 1.6 C12.9 7.7 16.3 11.1 22.4 12 C16.3 12.9 12.9 16.3 12 22.4 C11.1 16.3 7.7 12.9 1.6 12 C7.7 11.1 11.1 7.7 12 1.6 Z" />
-                        <TextBlock Text="AI 小爱管家" />
-                        <TextBlock Text="开发模式" FontSize="9.5" Opacity="0.62" VerticalAlignment="Center" />
-                    </StackPanel>
+                    <Grid>
+                        <Border Classes="CapTint Ai" />
+                        <StackPanel Orientation="Horizontal" Spacing="6"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Path Width="13" Height="13" Stretch="Uniform"
+                                  Fill="{DynamicResource AiCapsuleAccentBrush}"
+                                  VerticalAlignment="Center"
+                                  Data="M12 1.6 C12.9 7.7 16.3 11.1 22.4 12 C16.3 12.9 12.9 16.3 12 22.4 C11.1 16.3 7.7 12.9 1.6 12 C7.7 11.1 11.1 7.7 12 1.6 Z" />
+                            <TextBlock Text="AI 小爱管家" VerticalAlignment="Center" />
+                            <ContentControl Classes="DevBadge" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
                 </Button>
                 <!-- 3D 户型入口：图标 + 「3D Home」文字胶囊，与音箱胶囊同族，
                      比纯图标钮更好认；主色只落在房子图标上，悬停再提亮文字 -->
@@ -330,6 +338,7 @@
                                 </Panel>
                             </Viewbox>
                             <TextBlock Text="3D Home" VerticalAlignment="Center" />
+                            <ContentControl Classes="DevBadge" VerticalAlignment="Center" />
                         </StackPanel>
                     </Grid>
                 </Button>
@@ -411,6 +420,10 @@
                                 Content="智能" Click="OnGotoScenes" />
                         <Button Classes="NavRow" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=3}" Tag="hotkey"
                                 Content="快捷键" Click="OnGotoHotkeys" />
+                        <!-- 第三方：格力 / 美的 / 石头这类局域网直连设备单开一页，不混在房间清单里 -->
+                        <Button Classes="NavRow dev" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=4}" Tag="thirdparty"
+                                IsVisible="{Binding DeveloperEntriesVisible}"
+                                Content="第三方" Click="OnGotoThirdParty" />
                     </StackPanel>
                     <!-- 房间区标题：右边挂一枚小灯泡，只要有房间还亮着灯就点亮（全屋汇总口径，
                          具体哪间看各行自己的灯）。右边距 22 = 房间行灯泡右缘（行底色 10 外距 + 12 内距），
@@ -515,8 +528,8 @@
                          蒙版会让整块内容走「离屏渲染 + 贴蒙版」，滚动时更贵，所以由 OnPageScrollChanged
                          只在页面真的滚起来、有卡片跨过面板上沿时才挂上，静止和拖窗口时完全不挂。
                          蒙版本身在 MainWindow.Content.cs 里拼，24px 渐变 + Pad，和窗口高度无关。 -->
-                    <!-- 四个页面不再在 XAML 里字面量实例化：四棵页面树加起来是开屏前最大的一块耗时
-                         （首页 1500 行、其余三页各约 280 行，全部要在首帧前建完、绑上视觉树）。
+                    <!-- 五个页面不再在 XAML 里字面量实例化：五棵页面树加起来是开屏前最大的一块耗时
+                         （首页 1500 行、其余各约 280 行，全部要在首帧前建完、绑上视觉树）。
                          这里只留空宿主，由 MainWindow.EnsurePage 按「当前页立刻建、其余页首帧后空闲帧逐个建」填，
                          开屏只付当前页的钱；页面类本身没有外部引用（只有滚动探针按类型查找，找不到会自己跳过）。 -->
                     <Carousel x:Name="PageCarousel" SelectedIndex="{Binding SelectedNavIndex}"
@@ -543,6 +556,12 @@
                                       ScrollChanged="OnPageScrollChanged">
                             <Border Padding="0,24,0,0">
                                 <ContentControl x:Name="HotkeysPageHost" />
+                            </Border>
+                        </ScrollViewer>
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      ScrollChanged="OnPageScrollChanged">
+                            <Border Padding="0,24,0,0">
+                                <ContentControl x:Name="ThirdPartyPageHost" />
                             </Border>
                         </ScrollViewer>
                     </Carousel>
@@ -671,6 +690,14 @@
             <ctl:DeferredView.ContentTemplate>
                 <DataTemplate x:DataType="vm:MainViewModel">
                     <views:SettingsDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
+        <!-- ================= 第三方接入设置弹窗（主页「第三方」右上角「接入设置」唤出） ================= -->
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsThirdPartySetupOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:ThirdPartySetupDialogView />
                 </DataTemplate>
             </ctl:DeferredView.ContentTemplate>
         </ctl:DeferredView>

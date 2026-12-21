@@ -372,6 +372,16 @@ public partial class FloorPlanWebView : UserControl
         if (Host.IsAvailable) Host.Reload();
     }
 
+    /// <summary>
+    /// 页面就绪后把当前这份户型推过去（首次装载 / 整页重载后的首屏）。
+    /// 实时预览后续的改动仍走 livePlan 热推，这里只管把首屏那份送到位。
+    /// </summary>
+    private void PushInitialDocument()
+    {
+        if (_document is null || !Host.IsAvailable) return;
+        PostPlan(_document);
+    }
+
     /// <summary>把户型 JSON 作为一条消息推给网页；网页收到后先亮遮罩再重建场景。</summary>
     private void PostPlan(FloorPlanDocument document)
     {
@@ -560,6 +570,9 @@ public partial class FloorPlanWebView : UserControl
                 case "ready":
                     _pageReady = true;
                     PushInitialState();
+                    // 首屏户型由宿主直接推过去，网页不再自己读盘：macOS 的 mhh:// 私有协议下
+                    // 页面的 fetch 读不到文件，以前会退回网页内置的一居室样张。
+                    PushInitialDocument();
                     break;
                 case "loading":
                     _loaded = false;

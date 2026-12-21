@@ -84,6 +84,7 @@ public partial class CameraPlayerWindow : SurfaceWindow
     public CameraPlayerWindow()
     {
         InitializeComponent();
+        FollowGlassTheme();
 
         // 空白处按住拖窗；普通态画面负责放大平移不拖窗，告警迷你态整块都能拖，拖完记住落点
         WindowDragSurface.Attach(this, _ => SaveAlertPosition(), BlockDragSource);

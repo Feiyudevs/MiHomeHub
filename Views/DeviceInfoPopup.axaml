@@ -4,8 +4,7 @@
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              x:Class="MiHomeHub.Views.DeviceInfoPopup"
              x:DataType="vm:MainViewModel"
-             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-             IsVisible="{Binding IsDrawerInfoPopupOpen}">
+             HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
     <UserControl.Styles>
         <!-- 图标入口只留一块圆角图，不跟宿主里那套 DeviceIconButton 局部样式绑死 -->
         <Style Selector="Button.PopupIcon">
@@ -29,7 +28,7 @@
                      ContentMargin="28,16,6,26"
                      Title="编辑信息"
                      Subtitle="单键开关改名会同步到米家"
-                     IsOpen="True"
+                     IsOpen="{Binding IsDrawerInfoPopupOpen}"
                      CloseCommand="{Binding CloseDrawerInfoPopupCommand}">
         <ctl:DialogPopup.Footer>
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"

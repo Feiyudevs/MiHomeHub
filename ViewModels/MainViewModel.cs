@@ -30,6 +30,7 @@ using MiHomeHub.Services.DeviceCommands;
 using MiHomeHub.Services.DeviceState;
 using MiHomeHub.Services.Scenes;
 using MiHomeHub.Services.Telemetry;
+using MiHomeHub.Services.ThirdParty;
 using MiHomeHub.Services.Update;
 using QRCoder;
 using MiHomeHub.Services.Windows;
@@ -424,22 +425,8 @@ public partial class MainViewModel : ObservableObject
     /// <summary>摄像头告警多久查一次云端事件（秒），和设备状态刷新节奏互不影响。</summary>
     [ObservableProperty] private int _cameraAlertPollSeconds = AppSettingsStore.CameraAlertPollSeconds;
 
-    /// <summary>前台有别的程序全屏（游戏、全屏视频）时不弹告警，免得打断。</summary>
+    /// <summary>前台有别的程序全屏（游戏、全屏视频）时不弹告警，免得打断；设置页「全屏时不提醒」直接绑这一项。</summary>
     [ObservableProperty] private bool _cameraAlertPauseFullscreen = AppSettingsStore.CameraAlertPauseFullscreen;
-
-    /// <summary>
-    /// 设置页那个开关是正向文案「全屏时也提醒」：打开 = 全屏里照样弹（也就是底层的「全屏时不提醒」关掉）。
-    /// 双重否定写着容易看反，界面上只露这一面。
-    /// </summary>
-    public bool CameraAlertDuringFullscreen
-    {
-        get => !CameraAlertPauseFullscreen;
-        set
-        {
-            if (CameraAlertPauseFullscreen == !value) return;
-            CameraAlertPauseFullscreen = !value;
-        }
-    }
 
     /// <summary>告警弹出方式：0 = 右下角一张带截图的消息卡（默认）/ 1 = 直接弹实时画面小窗。</summary>
     [ObservableProperty]
@@ -557,11 +544,7 @@ public partial class MainViewModel : ObservableObject
         _cameraEventWatch?.SetPollSeconds(AppSettingsStore.CameraAlertPollSeconds);
     }
     partial void OnCameraAlertPauseFullscreenChanged(bool value)
-    {
-        AppSettingsStore.SetCameraAlertPauseFullscreen(value);
-        // 界面上那个开关是反过来的正向文案，值变了要让它一起刷
-        OnPropertyChanged(nameof(CameraAlertDuringFullscreen));
-    }
+        => AppSettingsStore.SetCameraAlertPauseFullscreen(value);
     partial void OnCameraAlertViewChanged(int value) => AppSettingsStore.SetCameraAlertView(value);
 
     partial void OnCameraAlertScreenChanged(int value)
@@ -861,35 +844,33 @@ public partial class MainViewModel : ObservableObject
         Log(on ? $"{device.Name} 已按每一路拆成独立卡片" : $"{device.Name} 已合并回一张设备卡");
     }
 
-    /// <summary>设置弹窗当前 Tab：0 通用 / 1 设备 / 2 摄像头 / 3 外观 / 4 桌面组件 / 5 第三方 / 6 关于。</summary>
+    /// <summary>设置弹窗当前 Tab：0 通用 / 1 设备 / 2 摄像头 / 3 外观 / 4 桌面组件 / 5 AI / 6 关于。</summary>
     [ObservableProperty] private int _settingsTab;
 
-/// <summary>第三方、3D Home 与 AI 小爱管家等开发入口是否可见：入口总开关关闭时一律显示，保持原来的行为。</summary>
+/// <summary>第三方、3D Home 与 AI 小爱管家等开发入口是否可见：入口总开关关闭时一律不展示，打开时按开发模式显隐。</summary>
     [JsonIgnore]
-    public bool DeveloperEntriesVisible => !AppSettingsStore.DeveloperModeEntryEnabled || DeveloperMode;
+    public bool DeveloperEntriesVisible => AppSettingsStore.DeveloperModeEntryEnabled && DeveloperMode;
 
-    /// <summary>关于页底部的「开发者」卡片：入口总开关打开且开发模式开启时才显示。</summary>
-    [JsonIgnore]
-    public bool ShowDeveloperCard => AppSettingsStore.DeveloperModeEntryEnabled && DeveloperMode;
-
-    /// <summary>设置页签在可见分栏里的位置：入口隐藏时「AI」与「第三方」两栏一起隐藏，「关于」前移两格。</summary>
+    /// <summary>设置页签在可见分栏里的位置：入口隐藏时只隐藏「AI」一栏，「关于」前移一格。</summary>
     [JsonIgnore]
     public int SettingsTabVisualIndex => !DeveloperEntriesVisible && SettingsTab > 5 ? 5 : SettingsTab;
 
     partial void OnSettingsTabChanged(int value) => OnPropertyChanged(nameof(SettingsTabVisualIndex));
 
     /// <summary>开发模式：关于页版本号连点 5 次开启，开启后才显示第三方、3D Home 与 AI 小爱管家等入口。</summary>
-    [ObservableProperty] private bool _developerMode = AppSettingsStore.DeveloperMode;
+    [ObservableProperty] private bool _developerMode = AppSettingsStore.DeveloperModeEntryEnabled && AppSettingsStore.DeveloperMode;
 
     partial void OnDeveloperModeChanged(bool value)
     {
         AppSettingsStore.SetDeveloperMode(value);
-        // 关掉开发模式时如果正停在隐藏的「AI」或「第三方」页，退回「关于」
-        if (!value && (SettingsTab == 5 || SettingsTab == 6) && !DeveloperEntriesVisible) SettingsTab = 7;
+        // 关掉开发模式时如果正停在隐藏的「AI」页，退回「关于」
+        if (!value && SettingsTab == 5 && !DeveloperEntriesVisible) SettingsTab = 6;
+        // 正停在开发者专属的「第三方」导航页时退回首页
+        if (!value && SelectedNavIndex == 4 && !DeveloperEntriesVisible) SelectedNavIndex = 0;
         if (!value) AiChatHost.Close();
         OnPropertyChanged(nameof(DeveloperEntriesVisible));
-        OnPropertyChanged(nameof(ShowDeveloperCard));
         OnPropertyChanged(nameof(SettingsTabVisualIndex));
+        OnPropertyChanged(nameof(VoiceMicVisible));
         Log(value ? "已开启开发模式" : "已关闭开发模式");
         HotkeyToast.Show(
             "开发模式",
@@ -1211,6 +1192,26 @@ public partial class MainViewModel : ObservableObject
 
     public bool HasHomeScenes => SceneItems.Any(c => !c.HiddenFromHomeQuick);
 
+    /// <summary>
+    /// 房间页的「场景」区：米家设置里「显示在房间页」勾了当前房间的手动场景。
+    /// 「全部」时把勾过任一房间的都列出来；标题栏搜索同样按名称 / 别名筛。
+    /// </summary>
+    public IEnumerable<SceneCardItem> RoomSceneItems => SceneItems.Where(ShowsInSelectedRoom);
+
+    public bool HasRoomScenes => RoomSceneItems.Any();
+
+    private bool ShowsInSelectedRoom(SceneCardItem card)
+    {
+        if (card.IsAutomation || card.RoomIds.Count == 0) return false;
+        var q = SearchText.Trim();
+        if (q.Length > 0 && !MatchesScene(card, q)) return false;
+        if (_selectedRoom == "全部") return true;
+        var home = SelectedHome is { } sel ? _client?.FindHome(sel.Id) : null;
+        var room = home?.Rooms.FirstOrDefault(r => string.Equals(r.Name, _selectedRoom, StringComparison.Ordinal));
+        if (room is null || string.IsNullOrEmpty(room.Id)) return false;
+        return card.RoomIds.Any(id => string.Equals(id, room.Id, StringComparison.Ordinal));
+    }
+
     /// <summary>自动化（如果…就…）：和手动场景同一个接口返回，客户端按 IsAutomation 归类。</summary>
     public ObservableCollection<SceneCardItem> AutomationItems { get; } = new();
 
@@ -1468,6 +1469,7 @@ public partial class MainViewModel : ObservableObject
     {
         2 => "搜索场景、自动化、定时…",
         3 => "搜索已绑定的快捷键…",
+        4 => "搜索第三方设备…",
         _ => "搜索设备、房间…",
     };
 
@@ -1573,6 +1575,8 @@ public partial class MainViewModel : ObservableObject
         {
             OnPropertyChanged(nameof(HomeSceneItems));
             OnPropertyChanged(nameof(HasHomeScenes));
+            OnPropertyChanged(nameof(RoomSceneItems));
+            OnPropertyChanged(nameof(HasRoomScenes));
         };
         _auth = MijiaAuth.LoadOrEmpty();
         // 画面源、云回看等共用组件统一使用这份内存会话，临时登录或未落盘的凭证也能用
@@ -1727,7 +1731,9 @@ public partial class MainViewModel : ObservableObject
             await PollSensorEventsAsync();
             // 智能页/抽屉在前台时顺带对齐自动化启停态（最小间隔 30s，内部节流）
             if (IsSceneSurfaceActive) await SyncSceneEnableStatesAsync(force: false);
-            HomeWatchTick();
+HomeWatchTick();
+            // 第三方设备按 5 分钟节流重扫：补掉线设备、纠正换过的 IP
+            _ = LoadThirdPartyDevicesAsync(force: false);
         }
         finally
         {
@@ -1820,6 +1826,8 @@ public partial class MainViewModel : ObservableObject
         // 快捷键页没有可搜列表，整颗搜索胶囊收起
         OnPropertyChanged(nameof(ShowSearchBox));
         if (value == 3 && !string.IsNullOrEmpty(SearchText)) SearchText = "";
+        // 切到第三方页：补一次局域网扫描（自带节流与并发保护），早进页面也能自己长出来
+        if (value == 4) _ = LoadThirdPartyDevicesAsync(force: false);
 
         // 切页时单独补一拍状态：界面展示的是上一次轮询拉到的结果，手机端刚改过就会过时。
         // 快捷键页没有设备/场景状态可刷；其余页按最小间隔去重，切太快不重复请求。
@@ -2324,6 +2332,13 @@ public partial class MainViewModel : ObservableObject
                     ResetExtraSourcesForHome(home.Id);
                     // 只留本次拉到的那批：其他家庭的旧卡片在这里被丢掉
                     _allDevices = MergeDevices(_allDevices, fresh);
+                    // 第三方设备不在云端清单里：重载后把本机已发现的那一段补回来，
+                    // 否则要等下一次局域网重扫（最长 5 分钟）它们才会重新出现
+                    if (ThirdPartyEnabled)
+                    {
+                        var thirdParty = ThirdPartyHub.Instance.ProjectionsFor(home.Id);
+                        if (thirdParty.Count > 0) _allDevices.AddRange(thirdParty);
+                    }
                     ApplyRoomOverrides(_allDevices);
                     ApplyNameOverrides(_allDevices);
                     RebuildVisibleDevices();
@@ -2379,6 +2394,10 @@ public partial class MainViewModel : ObservableObject
 
             // 开关开着时补拉其他家庭的数据源设备（已经在手上的不重复请求）
             EnsureAllHomesSourcesLoaded();
+
+            // 第三方设备走局域网：先让列表出来，扫描与合并放后台，不占首屏那一拍
+            // 这里必须带上本次加载的 home.Id：SelectedHome 在这一拍还没赋值，不能依赖它
+            _ = LoadThirdPartyDevicesAsync(force: true, home.Id);
 
             Log($"「{homeName}」已加载 {_allDevices.Count} 个设备、{SceneItems.Count} 个场景");
 
@@ -2481,7 +2500,10 @@ public partial class MainViewModel : ObservableObject
     private async Task ResolveSpecsAsync(List<MijiaDevice> devices, int generation)
     {
         if (_client is not { } client) return;
+        // 第三方设备的控制模型是本地注入的（见 ThirdPartyHub），不能拿去问米家规格：
+        // did 不在账号里，云端必然失败，还会把公开规格的 siid/piid 覆盖掉本地约定
         var groups = devices
+            .Where(d => !ThirdPartyHub.Instance.Handles(d.Did))
             .GroupBy(d => string.IsNullOrEmpty(d.SpecType) ? d.Did : d.SpecType)
             .Select(g => g.OrderByDescending(x => x.IsOnline).ToList())
             .ToList();
@@ -2835,7 +2857,12 @@ public partial class MainViewModel : ObservableObject
         {
             foreach (var d in _allDevices)
             {
-                if (!d.IsOnline || d.PendingUntilMs > now) continue;
+                if (!d.IsOnline || d.PendingUntilMs > now)
+                {
+                    // 掉线期间工作进度不可信：清掉上一拍状态，重新上线后不误报「已完成」
+                    if (!d.IsOnline) _applianceCompletion.Reset(d.Did);
+                    continue;
+                }
                 var changed = false;
 
                 if (d.Channels.Count > 0)
@@ -2998,6 +3025,9 @@ public partial class MainViewModel : ObservableObject
                 // 水浸 / 烟雾 / 燃气：由正常转为报警时弹提醒
                 ApplySafetyAlerts(d, map);
 
+                // 家电（电饭煲 / 蒸烤箱 / 洗衣机 / 洗碗机…）：回填工作状态，工作中转完成时弹提醒
+                ApplyApplianceWork(d, map);
+
                 // 瞬时功率：规格里有 electric-power 的设备（插座、空调、浴霸……）都回读，
                 // 首页用电卡按它求和；跟卡片副标题上勾没勾「功率」无关
                 if (ApplyPowerReading(d, map)) changed = true;
@@ -3042,6 +3072,7 @@ public partial class MainViewModel : ObservableObject
                     }
                 }
                 if (ReferenceEquals(d, DrawerDevice)) ApplySpecValues(d, map);
+                if (ReferenceEquals(d, DrawerDevice) && d.HasAuxLights) d.ApplyAuxLightStates(map);
                 touched |= changed;
             }
 
@@ -3681,6 +3712,12 @@ public partial class MainViewModel : ObservableObject
             if (map.TryGetValue((d.TargetDid, vm.Def.Siid, vm.Def.Piid), out var v))
                 vm.Load(v);
         }
+        // 喂食器首屏状态行（喂食状态 / 充电中）
+        foreach (var vm in DrawerFeederStatusProps)
+        {
+            if (map.TryGetValue((d.TargetDid, vm.Def.Siid, vm.Def.Piid), out var v))
+                vm.Load(v);
+        }
         // 模式 / 光效的选中态跟着轮询回读走
         d.ApplyLightChoiceValues(map);
         // 路由器的常用开关与连接状态
@@ -3708,12 +3745,80 @@ public partial class MainViewModel : ObservableObject
     };
 
     /// <summary>
+    /// 第三方设备的产品图：品牌云端下发了逐台图片就用它（三家目前都不提供），
+    /// 否则按品类铺一张通用产品图（空调 / 洗衣机 / 干衣机 / 蒸烤箱 / 扫地机 /
+    /// 灯 / 插座 / 开关 / 净化器 / 风扇），品类没收录的继续用矢量图标。
+    /// </summary>
+    private async Task LoadThirdPartyIconsAsync(List<MijiaDevice> devices)
+    {
+        var thirdParty = devices.Where(d => ThirdPartyHub.Instance.Handles(d.Did)).ToList();
+        if (thirdParty.Count == 0) return;
+
+        // 1) 云端逐台图优先：同一张图按 URL 分组，一次取多台共用
+        var byUrl = thirdParty
+            .Where(d => !string.IsNullOrWhiteSpace(d.ThirdPartyIconUrl))
+            .GroupBy(d => d.ThirdPartyIconUrl, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        using (var gate = new SemaphoreSlim(3))
+        {
+            try
+            {
+                await Task.WhenAll(byUrl.Select(async g =>
+                {
+                    await gate.WaitAsync();
+                    try
+                    {
+                        var bmp = await MijiaIconService.GetFromUrlAsync(g.Key!, g.Key!);
+                        if (bmp == null) return;
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            foreach (var d in g) d.Icon = bmp;
+                        });
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
+            }
+            catch (Exception ex)
+            {
+                Log($"第三方设备图读取失败：{ex.Message}");
+            }
+        }
+
+        // 2) 没有云端图时按品类铺一张通用产品图（格力空调、涂鸦灯 / 插座 / 开关 / 风扇等）
+        var artApplied = 0;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            foreach (var d in thirdParty)
+            {
+                if (d.Icon != null) continue;
+                // 开关按通道数取单开 / 双开 / 三开 / 四开的图，其余按品类
+                var art = string.Equals(d.ThirdPartyCategory, "switch", StringComparison.OrdinalIgnoreCase)
+                    ? ThirdPartyCategoryArt.GetSwitch(d.Channels.Count)
+                    : ThirdPartyCategoryArt.Get(d.ThirdPartyCategory);
+                if (art is null) continue;
+                d.Icon = art;
+                artApplied++;
+            }
+        });
+        Services.RuntimeDiagnostics.Note($"thirdparty icons devices={thirdParty.Count} cloud={byUrl.Count} art={artApplied}");
+    }
+
+    /// <summary>
     /// 按型号取真机图回填卡片。型号数量有限且同型号共用一张图，所以先按 model 分组，
     /// 并发限制在 5，避免几十个型号同时打产品库。
     /// </summary>
     private async Task LoadIconsAsync(List<MijiaDevice> devices)
     {
-        var groups = devices.GroupBy(d => d.Model).Where(g => !string.IsNullOrEmpty(g.Key)).ToList();
+        // 第三方品牌云端下发了设备图时先铺上（目前只有型号没有图，这段就是空转）
+        await LoadThirdPartyIconsAsync(devices);
+
+        // 第三方设备的型号不在米家产品库里，去查只会白打接口，卡片用矢量图标
+        var groups = devices
+            .Where(d => !ThirdPartyHub.Instance.Handles(d.Did))
+            .GroupBy(d => d.Model).Where(g => !string.IsNullOrEmpty(g.Key)).ToList();
 
         // 型号 → 拟物图地址：走米家 App 同款的产品配置接口，整批一次问齐（每批最多 100 个型号）。
         // 内置型号快照没有收录的新设备（trytogo 这类三方灯具），靠这里拿到它们自己的产品图。
@@ -4196,7 +4301,10 @@ public partial class MainViewModel : ObservableObject
         // 房间以米家房间表为底，再并上上屏卡用到的房间：
         // 只用卡片房间的话，整间只有一台设备、而那台设备又被并进别的卡片（多键开关的一路、灯组成员）时，
         // 这间房会整行消失——米家 App 里明明有「厨房」。
-        var names = RoomIndex.Build(CloudRoomNames(), _cardDevices.Select(d => d.RoomName), _roomOrder);
+        // 第三方设备默认落在「第三方」伪房间，那一段由侧栏的「第三方」导航页负责，不进房间清单。
+        var names = RoomIndex.Build(CloudRoomNames(),
+            _cardDevices.Where(d => d.RoomName != ThirdPartyProjection.ThirdPartyRoomName).Select(d => d.RoomName),
+            _roomOrder);
         if (!names.Contains(_selectedRoom)) _selectedRoom = "全部";
 
         // 房间没变化就不重建侧栏 chip：重建同样会触发文本重排
@@ -4476,6 +4584,9 @@ public partial class MainViewModel : ObservableObject
             HiddenDevices.Clear();
             foreach (var d in hidden) HiddenDevices.Add(d);
         }
+
+        // 第三方导航页：单独一份清单（只认品牌标识），和房间过滤互不影响
+        RefreshThirdPartyPage();
         var collectMs = Environment.TickCount64 - collectStarted;
 
         HasOfflineDevices = offline.Count > 0;
@@ -4493,6 +4604,9 @@ public partial class MainViewModel : ObservableObject
         if (!HasHiddenDevices) HiddenSectionExpanded = false;
 
         HasDevices = Devices.Count > 0 || OfflineDevices.Count > 0 || HiddenDevices.Count > 0;
+        // 选中房间或搜索词变了，房间页的「场景」区跟着换一批
+        OnPropertyChanged(nameof(RoomSceneItems));
+        OnPropertyChanged(nameof(HasRoomScenes));
         var bannerStarted = Environment.TickCount64;
         UpdateBanner();
         var bannerMs = Environment.TickCount64 - bannerStarted;
@@ -5702,7 +5816,8 @@ public partial class MainViewModel : ObservableObject
         var (scope, key) = DeviceIconTarget(device);
         IconEditorRequested?.Invoke(this, new CustomIconTarget(
             scope, key, $"设备图标 · {EditableNameOf(device)}",
-            Description: DeviceIconDescription(device)));
+            Description: DeviceIconDescription(device),
+            CurrentIcon: device.CustomIcon?.Image ?? device.Icon));
     }
 
     /// <summary>「编辑」弹窗里的图标入口：目标可能是右键卡片，不一定是抽屉当前设备。</summary>
@@ -5714,7 +5829,8 @@ public partial class MainViewModel : ObservableObject
         var (scope, key) = DeviceIconTarget(device);
         IconEditorRequested?.Invoke(this, new CustomIconTarget(
             scope, key, $"设备图标 · {EditableNameOf(device)}",
-            Description: DeviceIconDescription(device)));
+            Description: DeviceIconDescription(device),
+            CurrentIcon: device.CustomIcon?.Image ?? device.Icon));
     }
 
     /// <summary>单键开关换图会同时改三处，弹窗里把这件事说清楚；多键 / 其他设备沿用默认说明。</summary>
@@ -5988,6 +6104,7 @@ public partial class MainViewModel : ObservableObject
         IsLoginOpen = false;
         IsSupportOpen = false;
         IsSettingsOpen = false;
+        IsThirdPartySetupOpen = false;
         IsEnvDetailOpen = false;
         IsTrendCardEditOpen = false;
         IsStatListOpen = false;
@@ -6034,11 +6151,13 @@ public partial class MainViewModel : ObservableObject
         {
             await _client.RunSceneAsync(item.Scene);
             Log($"场景「{item.Name}」已执行");
+            SceneRunNotification.Done(item.Scene);
             await RefreshStatesQuietAsync();
         }
         catch (Exception ex)
         {
             Log($"场景执行失败：{ex.Message}");
+            SceneRunNotification.Failed(item.Scene, ex.Message);
         }
         finally
         {
@@ -6065,11 +6184,13 @@ public partial class MainViewModel : ObservableObject
             Log(skipped > 0
                 ? $"已对「{who}」单独执行场景「{item.Name}」的 {applied} 项动作（跳过 {skipped} 项无法单拆的动作）"
                 : $"已对「{who}」单独执行场景「{item.Name}」的 {applied} 项动作");
+            SceneRunNotification.Done(item.Scene, $"已在「{who}」上执行");
             await RefreshStatesQuietAsync();
         }
         catch (Exception ex)
         {
             Log($"单设备执行失败：{ex.Message}");
+            SceneRunNotification.Failed(item.Scene, ex.Message);
         }
         finally
         {
@@ -6207,7 +6328,14 @@ public partial class MainViewModel : ObservableObject
         SceneEditRoomPicks.Clear();
         SceneEditIconOptions.Clear();
         foreach (var icon in SceneDraftFactory.PresetSceneIcons)
-            SceneEditIconOptions.Add(new OptionItem { Label = icon.Label, Value = icon.Key });
+        {
+            var item = new OptionItem { Label = icon.Label, Value = icon.Key };
+            // 「默认」没有云端图，用当前名称对应的默认线稿当预览；改名时在 OnSceneEditNameChanged 里跟着换。
+            // 其余选项先挂文字，图标从内存缓存异步取回来再补上，下拉打开时就已经带图了
+            if (icon.Url.Length == 0) item.IconGeometry = SceneCardItem.SceneIconFor(SceneEditName);
+            else _ = LoadSceneIconOptionAsync(item, icon.Url);
+            SceneEditIconOptions.Add(item);
+        }
 
         var settings = scene.IsAutomation || scene.Raw is null
             ? new SceneDraftFactory.ManualSceneSettings()
@@ -6221,10 +6349,13 @@ public partial class MainViewModel : ObservableObject
         _sceneEditKeepIconUrl = !scene.IsAutomation ? rawIconUrl : "";
         if (!scene.IsAutomation && rawIconUrl.Length > 0 && iconKey is null)
         {
-            SceneEditIconOptions.Add(new OptionItem { Label = "原图标", Value = KeepSceneIconKey });
+            var keep = new OptionItem { Label = "原图标", Value = KeepSceneIconKey };
+            _ = LoadSceneIconOptionAsync(keep, rawIconUrl);
+            SceneEditIconOptions.Add(keep);
             iconKey = KeepSceneIconKey;
         }
         SceneEditPresetIconValue = iconKey ?? "default";
+        SyncSceneEditIconSelection();
         RefreshSceneEditMiIconPreview();
 
         if (home is not null)
@@ -6280,7 +6411,26 @@ public partial class MainViewModel : ObservableObject
 
     public double SceneEditDefaultIconOpacity => SceneEditCustomIcon is null && SceneEditMiIcon is null ? 1 : 0;
 
-    partial void OnSceneEditPresetIconValueChanged(object? value) => RefreshSceneEditMiIconPreview();
+    partial void OnSceneEditPresetIconValueChanged(object? value)
+    {
+        SyncSceneEditIconSelection();
+        RefreshSceneEditMiIconPreview();
+    }
+
+    /// <summary>图标网格里点一格：选中值换了以后预览和格子高亮都会跟着更新。</summary>
+    [RelayCommand]
+    private void PickSceneIcon(OptionItem? option)
+    {
+        if (option is null) return;
+        SceneEditPresetIconValue = option.Value;
+    }
+
+    /// <summary>米家图标网格里只有当前选中的那一格高亮。</summary>
+    private void SyncSceneEditIconSelection()
+    {
+        foreach (var option in SceneEditIconOptions)
+            option.IsSelected = Equals(option.Value, SceneEditPresetIconValue);
+    }
 
     partial void OnSceneEditMiIconChanged(Bitmap? value)
     {
@@ -6327,6 +6477,20 @@ public partial class MainViewModel : ObservableObject
     {
         // 名称决定默认线稿（回家 / 睡眠 / 观影…），输入时预览也要跟着换
         OnPropertyChanged(nameof(SceneEditIconGeometry));
+        // 下拉里的「默认」选项同步换成本名称的线稿，列表里看到的和左上角预览一致
+        foreach (var option in SceneEditIconOptions)
+        {
+            if (option.Value is not string key || key != "default") continue;
+            option.IconGeometry = SceneCardItem.SceneIconFor(value);
+            break;
+        }
+    }
+
+    /// <summary>给下拉项补上米家预设图标（和卡片预览共用同一份内存缓存，取不到就仍只有文字）。</summary>
+    private static async Task LoadSceneIconOptionAsync(OptionItem item, string url)
+    {
+        var bitmap = await ScenePresetIconCache.LoadAsync(url);
+        if (bitmap is not null) item.Icon = bitmap;
     }
 
     /// <summary>执行顺序列表是否展开（标题行点击可折叠，长自动化面板不用一直滚）。</summary>

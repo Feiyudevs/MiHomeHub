@@ -101,10 +101,11 @@ public static class AppSettingsStore
     public static bool DeveloperMode { get; private set; }
 
     /// <summary>
-    /// 开发模式入口总开关：第三方、3D Home 与 AI 小爱管家等入口默认隐藏，
-    /// 关于页版本号连点 5 次开启开发模式后才显示。
+    /// 开发模式入口总开关：false = 本版完全不展示第三方、3D Home 与 AI 小爱管家等开发模式入口
+    /// （关于页版本号连点 5 次也不生效），留到下一版再把值改回 true；
+    /// true = 按开发模式显隐：默认隐藏，关于页版本号连点 5 次开启开发模式后才显示。
     /// </summary>
-    public const bool DeveloperModeEntryEnabled = true;
+    public const bool DeveloperModeEntryEnabled = false;
 
     /// <summary>
     /// 「一键智能排序」优先排在哪块屏：存那块屏的签名（设备名 + 边界）。
@@ -148,6 +149,9 @@ public static class AppSettingsStore
     public static bool FloorPlanEditorShowDevices { get; private set; } = true;
     public static bool FloorPlanEditorShowLabels { get; private set; } = true;
 
+    /// <summary>户型编辑器里「还没有自己的户型方案」的弱提醒被点掉了：之后不再提示。</summary>
+    public static bool FloorPlanPlanHintDismissed { get; private set; }
+
     /// <summary>
     /// 房间内设备卡的手动顺序：key = 房间名，value = 卡片的 CardKey（普通设备 did、按键卡 did#siid）。
     /// 缺这个房间 = 仍按名称自动排；列表里没出现的新设备接在末尾按名称排。
@@ -177,6 +181,12 @@ public static class AppSettingsStore
 
     /// <summary>true = 设备列表不显示墙壁开关 / 场景按键（多键并入所属开关）；false = 全部显示。</summary>
     public static bool HideSwitches { get; private set; }
+
+    /// <summary>
+    /// 是否扫描并接入第三方品牌设备（目前是格力，纯局域网、无账号）。
+    /// 默认开：这是应用的核心卖点之一；关掉后不再发广播、列表里也不再出现第三方设备。
+    /// </summary>
+    public static bool ThirdPartyEnabled { get; private set; } = true;
 
     /// <summary>
     /// true = 多键开关在设备列表里按「一个键一张卡」铺开，直接在卡片上开关；
@@ -961,6 +971,9 @@ public static class AppSettingsStore
                 ReadBoolMap(cl, _cameraLens);
             if (root.TryGetProperty("hideSwitches", out var hs))
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
+            // 缺省是开：老配置文件里没有这一项时保持「第三方设备接入」可用
+            if (root.TryGetProperty("thirdPartyEnabled", out var tpe))
+                ThirdPartyEnabled = tpe.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("splitSwitchKeys", out var ssk))
                 SplitSwitchKeys = ssk.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("switchSplit", out var ssp) && ssp.ValueKind == JsonValueKind.Object)
@@ -1117,6 +1130,8 @@ public static class AppSettingsStore
                 FloorPlanEditorShowDevices = fped.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("floorPlanEditorShowLabels", out var fpel))
                 FloorPlanEditorShowLabels = fpel.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanPlanHintDismissed", out var fpph))
+                FloorPlanPlanHintDismissed = fpph.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("roomDeviceOrder", out var rdo) && rdo.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in rdo.EnumerateObject())
@@ -1629,6 +1644,14 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>第三方品牌设备的接入开关（关掉即停止局域网扫描）。</summary>
+    public static void SetThirdPartyEnabled(bool on)
+    {
+        if (ThirdPartyEnabled == on) return;
+        ThirdPartyEnabled = on;
+        Save();
+    }
+
     /// <summary>多键开关是否拆成「一个键一张卡」。</summary>
     public static void SetSplitSwitchKeys(bool on)
     {
@@ -1799,6 +1822,14 @@ public static class AppSettingsStore
         var raw = (name ?? "").Trim();
         if (FloorPlanPlan == raw) return;
         FloorPlanPlan = raw;
+        Save();
+    }
+
+    /// <summary>记住用户点掉了「还没有自己的户型方案」的弱提醒：之后不再提示。</summary>
+    public static void SetFloorPlanPlanHintDismissed(bool on)
+    {
+        if (FloorPlanPlanHintDismissed == on) return;
+        FloorPlanPlanHintDismissed = on;
         Save();
     }
 
@@ -2377,6 +2408,7 @@ public static class AppSettingsStore
             arrangeScreenSig = ArrangeScreenSig,
             arrangeLeftToRight = ArrangeLeftToRight,
             hideSwitches = HideSwitches,
+            thirdPartyEnabled = ThirdPartyEnabled,
             splitSwitchKeys = SplitSwitchKeys,
             switchSplit = _switchSplit,
             channelNames = _channelNames,
@@ -2396,6 +2428,7 @@ public static class AppSettingsStore
             floorPlanEditorShowFurniture = FloorPlanEditorShowFurniture,
             floorPlanEditorShowDevices = FloorPlanEditorShowDevices,
             floorPlanEditorShowLabels = FloorPlanEditorShowLabels,
+            floorPlanPlanHintDismissed = FloorPlanPlanHintDismissed,
             roomDeviceOrder = _roomDeviceOrder,
             sceneOrder = _sceneOrder,
             go2rtcBase = Go2rtcBase,

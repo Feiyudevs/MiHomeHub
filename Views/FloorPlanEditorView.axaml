@@ -53,6 +53,7 @@
         <PathGeometry x:Key="FpEye">M3.6,12 C5.6,8.4 8.6,6.4 12,6.4 C15.4,6.4 18.4,8.4 20.4,12 C18.4,15.6 15.4,17.6 12,17.6 C8.6,17.6 5.6,15.6 3.6,12 Z M12,9.2 A2.8,2.8 0 1 1 12,14.8 A2.8,2.8 0 1 1 12,9.2</PathGeometry>
         <PathGeometry x:Key="FpEyeOff">M3.6,12 C5.6,8.4 8.6,6.4 12,6.4 C15.4,6.4 18.4,8.4 20.4,12 C18.4,15.6 15.4,17.6 12,17.6 C8.6,17.6 5.6,15.6 3.6,12 Z M12,9.2 A2.8,2.8 0 1 1 12,14.8 A2.8,2.8 0 1 1 12,9.2 M4.4,4.4 L19.6,19.6</PathGeometry>
         <PathGeometry x:Key="FpChevronDown">M6,9 L12,15 L18,9</PathGeometry>
+        <PathGeometry x:Key="FpChevronUp">M6,15 L12,9 L18,15</PathGeometry>
         <PathGeometry x:Key="FpChevronRight">M9,6 L15,12 L9,18</PathGeometry>
         <PathGeometry x:Key="FpMinus">M4,12 H20</PathGeometry>
 
@@ -455,10 +456,9 @@
             <Setter Property="Height" Value="38" />
             <Setter Property="CornerRadius" Value="19" />
             <Setter Property="Padding" Value="3" />
-            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BoxShadow" Value="0 6 18 0 #33000000" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style Selector="Border.ToolTrack Border.IconBtn">
@@ -467,6 +467,9 @@
             <Setter Property="CornerRadius" Value="15" />
         </Style>
         <Style Selector="Border.ToolTrack Border.IconBtn Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.ToolTrack Border.IconBtn:pointerover Path.Ic">
             <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
         </Style>
         <Style Selector="Border.ToolTrack Border.RailSep">
@@ -486,7 +489,7 @@
             <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
         </Style>
         <Style Selector="Border.ToolPill.inTrack.on">
-            <Setter Property="BoxShadow" Value="0 3 12 0 #457C5CFC" />
+            <Setter Property="BoxShadow" Value="0 2 8 0 #3D7C5CFC" />
         </Style>
         <Style Selector="Border.ToolPill.inTrack.on TextBlock">
             <Setter Property="Foreground" Value="#FFFFFF" />
@@ -549,7 +552,7 @@
             <Setter Property="CornerRadius" Value="19" />
             <Setter Property="Padding" Value="3" />
             <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
@@ -606,7 +609,7 @@
         <Style Selector="Border.StepPill.on">
             <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
             <Setter Property="BorderBrush" Value="#40FFFFFF" />
-            <Setter Property="BoxShadow" Value="0 4 14 0 #4A7C5CFC" />
+            <Setter Property="BoxShadow" Value="0 2 8 0 #3D7C5CFC" />
         </Style>
         <Style Selector="Border.StepPill.on:pointerover">
             <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
@@ -642,7 +645,7 @@
             <Setter Property="Background" Value="{DynamicResource FpPanelBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BoxShadow" Value="0 16 36 0 #4002040A" />
+            <Setter Property="BoxShadow" Value="0 2 10 0 #2E02040A" />
             <Setter Property="Padding" Value="12,10,12,12" />
         </Style>
         <Style Selector="TextBlock.PaletteTitle">
@@ -1333,6 +1336,21 @@
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
             <Setter Property="LineHeight" Value="15" />
         </Style>
+
+        <!-- 没有户型方案时的弱提醒里的「创建方案」按钮：和琥珀胶囊同色系，悬停只加深一档底色 -->
+        <Style Selector="Border.PlanHintAction">
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Padding" Value="10,3" />
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.PlanHintAction:pointerover">
+            <Setter Property="Background" Value="{DynamicResource PillWarnBgBrush}" />
+        </Style>
+        <Style Selector="Border.PlanHintAction TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
     </UserControl.Styles>
 
     <!-- 内容区：底板直接取画布地面色，工具栏 / 侧栏和画布连成一整块，不再露出浅一档的面板色 -->
@@ -1428,6 +1446,26 @@
                                     </StackPanel>
                                 </Border>
 
+                                <!-- 主题切换：工作区盖住了主界面标题栏，在这里补一颗同样的三档主题钮 -->
+                                <Button x:Name="ThemeBtn" Classes="ThemeBtn" Margin="2,0,0,0"
+                                        Click="OnThemeClick"
+                                        ToolTip.Tip="切换主题：深色 / 浅色 / 毛玻璃 (T)">
+                                    <Panel>
+                                        <Path x:Name="ThemeIconMoon" Width="16" Height="16" Stretch="Uniform"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoMoon}" />
+                                        <Path x:Name="ThemeIconSun" Width="16" Height="16" Stretch="Uniform"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoSun}" IsVisible="False" />
+                                        <Path x:Name="ThemeIconGlass" Width="16" Height="16" Stretch="Uniform"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoGlassMode}" IsVisible="False" />
+                                    </Panel>
+                                </Button>
+
                                 <Border Width="1" Height="18" Margin="4,0"
                                         Background="{DynamicResource LineBrush}"
                                         VerticalAlignment="Center" />
@@ -1478,7 +1516,7 @@
                                 CornerRadius="16" Padding="8,7,8,8"
                                 Background="{DynamicResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                BoxShadow="0 18 40 0 #6602040A">
+                                BoxShadow="0 6 18 0 #3302040A">
                             <StackPanel Spacing="6">
                                 <Grid ColumnDefinitions="*,Auto" Margin="6,1,6,0">
                                     <TextBlock Text="我的方案" FontSize="11.5" FontWeight="SemiBold"
@@ -1644,7 +1682,7 @@
                                         <Border Width="220" CornerRadius="14" Padding="6,8,6,10"
                                                 Background="{DynamicResource FpPanelBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                BoxShadow="0 18 40 0 #6602040A">
+                                                BoxShadow="0 6 18 0 #3302040A">
                                             <StackPanel Spacing="2">
                                                 <Grid ColumnDefinitions="*,Auto" Margin="8,1,8,5">
                                                     <TextBlock Text="画布显示" FontSize="11.5" FontWeight="SemiBold"
@@ -1726,7 +1764,7 @@
                                 Classes="WarnHint"
                                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16,0,0"
                                 Padding="18,10"
-                                BoxShadow="0 10 26 0 #4A02040A">
+                                BoxShadow="0 4 14 0 #2902040A">
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="11">
                                 <Border Grid.Column="0" Width="26" Height="26" CornerRadius="999"
                                         Background="{DynamicResource AmberSoftBrush}"
@@ -1749,7 +1787,7 @@
                                 Classes="WarnHint"
                                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16,0,0"
                                 Padding="18,10"
-                                BoxShadow="0 10 26 0 #4A02040A">
+                                BoxShadow="0 4 14 0 #2902040A">
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="11">
                                 <Border Grid.Column="0" Width="26" Height="26" CornerRadius="999"
                                         Background="{DynamicResource AmberSoftBrush}"
@@ -1773,7 +1811,7 @@
                                 Margin="0,0,16,16" CornerRadius="19" Padding="3"
                                 Background="{DynamicResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                BoxShadow="0 8 22 0 #3302040A">
+                                BoxShadow="0 3 12 0 #1F02040A">
                             <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
                                 <Border Classes="IconBtn" PointerPressed="OnZoomOut" ToolTip.Tip="缩小（滚轮下滚）">
                                     <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -1796,6 +1834,32 @@
                                         <Path Classes="Ic" Data="{StaticResource FpFit}" />
                                     </Viewbox>
                                 </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 还没存过自己的方案、又在编辑默认户型时的弱提醒：不挡操作，点「创建方案」另存当前户型，点 × 不再提示 -->
+                        <Border x:Name="PlanHintBar" Grid.Column="1" IsVisible="False"
+                                Classes="WarnHint weak"
+                                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,16"
+                                Padding="11,5,7,5"
+                                BoxShadow="0 4 14 0 #2902040A">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Viewbox Classes="Ic13" VerticalAlignment="Center">
+                                    <Path Classes="Ic" Data="{StaticResource FpInfo}" />
+                                </Viewbox>
+                                <TextBlock Text="还没有自己的户型方案" VerticalAlignment="Center" />
+                                <Border Classes="PlanHintAction" PointerPressed="OnCreatePlanFromHint"
+                                        ToolTip.Tip="把当前户型另存为自己的方案">
+                                    <TextBlock Text="创建方案" />
+                                </Border>
+                                <Button Classes="WarnHintClose" Click="OnDismissPlanHint" ToolTip.Tip="不再提示">
+                                    <Viewbox Width="9" Height="9">
+                                        <Panel Width="24" Height="24">
+                                            <Path StrokeThickness="2.4" StrokeLineCap="Round"
+                                                  Data="{StaticResource GeoClose}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Button>
                             </StackPanel>
                         </Border>
 
@@ -2081,7 +2145,7 @@
                                 Margin="0,0,16,66" Width="159" MinWidth="159" MaxWidth="236" CornerRadius="16"
                                 Background="{DynamicResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                BoxShadow="0 10 26 0 #3802040A" Padding="9,7">
+                                BoxShadow="0 4 14 0 #2402040A" Padding="9,7">
                             <StackPanel Spacing="5">
                                 <Grid ColumnDefinitions="*,Auto" Background="Transparent"
                                       Cursor="Hand" PointerPressed="OnToggleObjectList">
@@ -2120,21 +2184,57 @@
                                     VerticalAlignment="Top" CornerRadius="14"
                                     Background="{DynamicResource FpPanelBgBrush}"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                    BoxShadow="0 16 36 0 #5902040A" Padding="10">
-                                <ScrollViewer MaxHeight="420" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
-                                              VerticalScrollBarVisibility="Auto">
-                                    <StackPanel x:Name="PropsStack" Spacing="7" />
-                                </ScrollViewer>
+                                    BoxShadow="0 6 18 0 #2B02040A" Padding="10">
+                                <Grid RowDefinitions="Auto,Auto" RowSpacing="7">
+                                    <!-- 标题行：整行可点，右上角箭头收 / 展下面这张卡 -->
+                                    <Grid x:Name="PropsHeader" Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                                          Background="Transparent" Cursor="Hand"
+                                          PointerPressed="OnTogglePropsCollapse">
+                                        <TextBlock x:Name="PropsTitle" Grid.Column="0" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <Border Grid.Column="1" Width="22" Height="22" CornerRadius="7"
+                                                Background="Transparent" VerticalAlignment="Center">
+                                            <Viewbox Classes="Ic13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <Path x:Name="PropsCollapseIcon" Classes="Ic"
+                                                      Data="{StaticResource FpChevronUp}"
+                                                      Stroke="{DynamicResource Text3Brush}" />
+                                            </Viewbox>
+                                        </Border>
+                                    </Grid>
+                                    <ScrollViewer x:Name="PropsScroller" Grid.Row="1" MaxHeight="420" Classes="PanelList"
+                                                  HorizontalScrollBarVisibility="Disabled"
+                                                  VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="PropsStack" Spacing="7" />
+                                    </ScrollViewer>
+                                </Grid>
                             </Border>
                             <Border x:Name="PropsActionPanel" Grid.Row="1" Width="232" HorizontalAlignment="Right"
                                     VerticalAlignment="Top" CornerRadius="14"
                                     Background="{DynamicResource FpPanelBgBrush}"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                     BoxShadow="0 16 36 0 #5902040A" Padding="10" IsVisible="False">
-                                <ScrollViewer x:Name="ActionScroller" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
-                                              VerticalScrollBarVisibility="Auto">
-                                    <StackPanel x:Name="ActionStack" Spacing="7" />
-                                </ScrollViewer>
+                                <Grid RowDefinitions="Auto,Auto" RowSpacing="7">
+                                    <Grid x:Name="ActionHeader" Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                                          Background="Transparent" Cursor="Hand"
+                                          PointerPressed="OnToggleActionCollapse">
+                                        <TextBlock x:Name="ActionTitle" Grid.Column="0" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <Border Grid.Column="1" Width="22" Height="22" CornerRadius="7"
+                                                Background="Transparent" VerticalAlignment="Center">
+                                            <Viewbox Classes="Ic13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <Path x:Name="ActionCollapseIcon" Classes="Ic"
+                                                      Data="{StaticResource FpChevronUp}"
+                                                      Stroke="{DynamicResource Text3Brush}" />
+                                            </Viewbox>
+                                        </Border>
+                                    </Grid>
+                                    <ScrollViewer x:Name="ActionScroller" Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
+                                                  VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="ActionStack" Spacing="7" />
+                                    </ScrollViewer>
+                                </Grid>
                             </Border>
                         </Grid>
                     </Grid>
@@ -2169,11 +2269,11 @@
                                 <TextBlock Classes="KeyHint" Text="·" />
                                 <TextBlock Classes="KeyHint" Text="方向键微调 5 cm" />
                                 <TextBlock Classes="KeyHint" Text="·" />
-                                <TextBlock Classes="KeyHint" Text="Alt 拖动 = 复制" />
+                                <TextBlock x:Name="KeyHintAltDup" Classes="KeyHint" Text="Alt 拖动 = 复制" />
                                 <TextBlock Classes="KeyHint" Text="·" />
                                 <TextBlock Classes="KeyHint" Text="Delete 删除" />
                                 <TextBlock Classes="KeyHint" Text="·" />
-                                <TextBlock Classes="KeyHint" Text="Ctrl+Z 撤销" />
+                                <TextBlock x:Name="KeyHintUndo" Classes="KeyHint" Text="Ctrl+Z 撤销" />
                             </StackPanel>
                         </Grid>
                     </Border>

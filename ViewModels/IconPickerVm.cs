@@ -86,6 +86,8 @@ public partial class IconPickerVm : ObservableObject, IDisposable
         {
             // 没有任何自定义图标时先给内置图库，贴代码 / 选图片随时能切
             _modeIndex = 0;
+            // 预览直接铺对象当前的图标（真机图 / 品类图），别留一块「默认图标」占位
+            _preview = target.CurrentIcon;
         }
 
         _svgDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
@@ -104,6 +106,16 @@ public partial class IconPickerVm : ObservableObject, IDisposable
 
     /// <summary>弹窗标题，直接用「房间图标 · 客厅」这种完整说法。</summary>
     public string Title { get; }
+
+    /// <summary>预览右侧显示的对象名称：取标题里分隔点后面的那一段（没有分隔点就用整条标题）。</summary>
+    public string SubjectName
+    {
+        get
+        {
+            var idx = Title.LastIndexOf(" · ", StringComparison.Ordinal);
+            return idx >= 0 ? Title[(idx + 3)..] : Title;
+        }
+    }
 
     public string Description { get; }
 
@@ -593,10 +605,14 @@ public partial class IconPickerVm : ObservableObject, IDisposable
         _builtinName = option.Icon.Name;
 
         Preview = option.Icon.Image;
-        BuiltinLabel = "米家图标 · " + option.Icon.Name;
+        BuiltinLabel = LabelFor(option.Icon);
         Status = "";
         UpdateCanApply();
     }
+
+    /// <summary>随包的品类图写「通用图标」，米家图库里的写「米家图标」，用户一眼知道图从哪来。</summary>
+    private static string LabelFor(BuiltinIcon icon) =>
+        (icon.IsLocal ? "通用图标 · " : "米家图标 · ") + icon.Name;
 
     /// <summary>改用 SVG / 自选 PNG 时，把内置图标的高亮和待保存数据一起收掉，避免应用时存错来源。</summary>
     private void ClearBuiltinSelection()
@@ -632,7 +648,7 @@ public partial class IconPickerVm : ObservableObject, IDisposable
                     _selectedBuiltin = current.Icon;
                     _builtinBytes = current.Icon.Bytes;
                     _builtinName = current.Icon.Name;
-                    BuiltinLabel = "米家图标 · " + current.Icon.Name;
+                    BuiltinLabel = LabelFor(current.Icon);
                 }
             }
 

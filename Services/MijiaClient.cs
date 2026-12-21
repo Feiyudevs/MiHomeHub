@@ -9,8 +9,11 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
+using MiHomeHub.Services.Telemetry;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.Services;
 
@@ -1515,9 +1518,27 @@ public class MijiaClient : IDisposable
         IReadOnlyList<(string Did, int Siid, int Piid)> props, int datasource = 1)
     {
         var map = new Dictionary<(string, int, int), object?>();
-        for (var start = 0; start < props.Count; start += 40)
+        if (props.Count == 0) return map;
+
+        // 第三方设备走局域网、米家设备走云端：同一拍里分开取，互不拖累。
+        // 分流只认 did 前缀，第三方设备的 siid/piid 是本地约定的（见 ThirdPartyHub）。
+        var thirdParty = props.Where(p => ThirdPartyHub.Instance.Handles(p.Did)).ToList();
+        if (thirdParty.Count > 0)
         {
-            var chunk = props.Skip(start).Take(40).ToList();
+            try
+            {
+                await ThirdPartyHub.Instance.FillStateMapAsync(map, thirdParty, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // 第三方读取失败只影响它们自己，米家设备的状态照常返回
+            }
+        }
+
+        var cloud = thirdParty.Count == 0 ? props : props.Where(p => !ThirdPartyHub.Instance.Handles(p.Did)).ToList();
+        for (var start = 0; start < cloud.Count; start += 40)
+        {
+            var chunk = cloud.Skip(start).Take(40).ToList();
             var r = await RequestAsync("/miotspec/prop/get", new
             {
                 @params = chunk.Select(p => new { did = p.Did, siid = p.Siid, piid = p.Piid }).ToArray(),
@@ -1649,6 +1670,13 @@ public class MijiaClient : IDisposable
     /// </summary>
     public async Task SetPropAsync(string did, int siid, int piid, object value)
     {
+        // 第三方设备按 did 前缀分流到品牌客户端：设备不在米家账号里，云端写必然被拒
+        if (ThirdPartyHub.Instance.Handles(did))
+        {
+            await ThirdPartyHub.Instance.WriteAsync(did, siid, piid, value, CancellationToken.None);
+            return;
+        }
+
         var r = await RequestAsync("/miotspec/prop/set", new
         {
             @params = new[] { new { did, siid, piid, value } }

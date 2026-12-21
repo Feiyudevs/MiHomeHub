@@ -43,12 +43,12 @@ public partial class MainWindow
     private bool _presentingHiddenFrame;
     private bool _changingMainContent;
 
-    // 四个页面按需实例化：null 表示这一页还没建（首帧只建当前页，其余在首帧后空闲帧里逐个补）。
+    // 五个页面按需实例化：null 表示这一页还没建（首帧只建当前页，其余在首帧后空闲帧里逐个补）。
     // 这一层引用同时是「旧树是否还被保活」的开关：ReleaseMainContent 会清空它，
     // 否则窗口收起时被拆掉的旧页面会被这个数组拉住、回收不掉。
-    private readonly Control?[] _pageViews = new Control?[4];
+    private readonly Control?[] _pageViews = new Control?[5];
     private static readonly string[] PageHostNames =
-        ["HomePageHost", "RoomsPageHost", "ScenesPageHost", "HotkeysPageHost"];
+        ["HomePageHost", "RoomsPageHost", "ScenesPageHost", "HotkeysPageHost", "ThirdPartyPageHost"];
     private DispatcherTimer? _pagePrebuildTimer;
     private int _pagePrebuildCursor;
     private int _pagePrebuildSkips;
@@ -247,7 +247,8 @@ public partial class MainWindow
             0 => new HomeView(),
             1 => new RoomsView(),
             2 => new ScenesView(),
-            _ => new HotkeysView(),
+            3 => new HotkeysView(),
+            _ => new ThirdPartyView(),
         };
         var sw = System.Diagnostics.Stopwatch.StartNew();
         _pageViews[index] = page;

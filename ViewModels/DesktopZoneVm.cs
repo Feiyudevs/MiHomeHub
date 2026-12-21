@@ -157,8 +157,24 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>云台方向键菜单项文案；非摄像头为空串。</summary>
     public virtual string CameraPtzActionText => "";
 
+    /// <summary>云台方向键是否打开（菜单行尾打勾）；非摄像头恒为 false。</summary>
+    public virtual bool CameraPtzOn => false;
+
     /// <summary>双镜头切换键菜单项文案；非摄像头为空串。</summary>
     public virtual string CameraLensActionText => "";
+
+    /// <summary>双镜头切换键是否打开（菜单行尾打勾）；非摄像头恒为 false。</summary>
+    public virtual bool CameraLensOn => false;
+
+    /// <summary>哪些桌面组件能展开：只有带折叠按钮的分区（设备分区、全屋灯光分区）才有「移入展开」开关。</summary>
+    public bool CanHoverExpand => ShowCollapse;
+
+    /// <summary>桌面组件菜单里的「移入展开」开关状态：打开时菜单行尾打勾。</summary>
+    public bool HoverExpandOn => Main.HoverExpand;
+
+    /// <summary>菜单里的「移入展开」快捷开关：切换全局「移入自动展开」。</summary>
+    [RelayCommand]
+    private void ToggleHoverExpand() => Main.HoverExpand = !Main.HoverExpand;
 
     /// <summary>改名浮层覆盖的这块标题区（名称文字 + 设备数徽标）透明度：浮层盖上来时置 0（保留占位不回流），半透明浮层就不会透出双重名称。</summary>
     public double TitleOpacity => IsRenaming ? 0 : 1;

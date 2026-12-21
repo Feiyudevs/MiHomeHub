@@ -37,6 +37,7 @@ public partial class CameraWallWindow : SurfaceWindow
     public CameraWallWindow()
     {
         InitializeComponent();
+        FollowGlassTheme();
         // 顶栏之外，画面格以外的空白处按住也能拖窗（格里的画面只负责放大后的平移，按钮自己处理）
         WindowDragSurface.Attach(this);
         // mac 上系统红绿灯被 NoChrome 一起藏了，这里亮出自绘那一组并藏掉右上角三键

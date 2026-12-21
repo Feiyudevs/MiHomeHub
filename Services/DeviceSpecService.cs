@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.Services;
 
@@ -59,6 +60,10 @@ public static class DeviceSpecService
     /// <summary>拉取并解析某台设备的规格；同 spec_type 的设备共用一次请求。</summary>
     public static Task<DeviceSpec?> GetAsync(MijiaClient client, MijiaDevice device)
     {
+        // 涂鸦这类设备的规格是本地按功能点表合成的：did 不在米家账号里，云端与公开规格站都查不到
+        if (ThirdPartyHub.Instance.SpecFor(device.Did) is { Valid: true } thirdParty)
+            return Task.FromResult<DeviceSpec?>(thirdParty);
+
         var key = string.IsNullOrEmpty(device.SpecType) ? device.Did : device.SpecType;
         var task = Cache.GetOrAdd(key, _ => new Lazy<Task<DeviceSpec?>>(() => FetchAsync(client, device, key))).Value;
         // 每次访问都更新 LRU：热门规格留在缓存里，冷门规格优先淘汰
@@ -567,7 +572,7 @@ public static class DeviceSpecService
         var valueScale = isCounter
             ? unitScale
             : UnitValueScale(name, rawUnit) * PowerUnitScale(name, rawUnit, comment ?? descText,
-                hasRange ? max : 0, hasRange ? step : 0, format);
+                hasRange ? step : 0, format);
 
         // 插座/浴霸等非环境服务里的 temperature 是机身温度，高级设置里别写成「温度」，
         // 免得和房间温湿度混在一起
@@ -879,14 +884,12 @@ public static class DeviceSpecService
     }
 
     /// <summary>
-    /// 瞬时功率的隐含倍率。老款插座把电功率写成 0.01W 定点数，但 unit 只写 watt、值域上限
-    /// 不一定过百万；注释里写了「0.01w」的优先按注释，没写时才按值域上限兜底。
-    /// 注意值域里的 step 是分辨率（0.1W 一档），不是「每格几瓦」：只有整数格式（值本身
-    /// 就是定点计数器）才把它当倍率，否则漏电断路器这类 float、step=0.1 的功率会被
-    /// 再缩小十倍（480W 读成 48W）。
+    /// 瞬时功率的隐含倍率。只有注释明确写了「0.01W / 0.1W」，或整数格式配了小于 1 的 step
+    /// 才按定点数折算；不能拿值域上限猜——米家智能插座2 蓝牙网关版的值域写成 0~6553500、
+    /// 实际按整数瓦上报，按上限折 0.01 会把 540W 显示成 5.4W。
     /// </summary>
     private static double PowerUnitScale(string name, string? unit, string? rawDesc,
-        double max, double step, string format)
+        double step, string format)
     {
         if (name is not ("electric-power" or "power" or "surge-power" or "active-power")) return 1;
         // 千瓦的 1000 倍已在 UnitValueScale 里折算，这里不再叠 step
@@ -898,7 +901,6 @@ public static class DeviceSpecService
             || text.Contains("0.01瓦")) return 0.01;
         if (text.Contains("0,1w") || text.Contains("0.1w") || text.Contains("0,1瓦")
             || text.Contains("0.1瓦")) return 0.1;
-        if (max >= 1_000_000) return 0.01;
         if (IsIntegerFormat(format) && step > 0 && step < 1) return step;
         return 1;
     }

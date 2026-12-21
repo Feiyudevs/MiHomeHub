@@ -18,4 +18,7 @@
             <conv:WeatherIconConverter x:Key="WeatherIcon" />
             <!-- 场景编辑：执行顺序卡片行首图标（设备沿用设备卡同款，其余按动作类型取语义图标） -->
             <conv:SceneRowIconConverter x:Key="SceneRowIcon" />
+            <!-- 兜底快捷操作 / 耗材的语义图标 -->
+            <conv:SpecIconConverter x:Key="SpecIcon" />
+            <conv:BoolTextConverter x:Key="BoolText" />
 </ResourceDictionary>

@@ -66,6 +66,9 @@ public partial class MainViewModel
     }
 
     [RelayCommand]
+    private void CloseAllAlerts() => AlertInbox.CloseAll();
+
+    [RelayCommand]
     private void JumpAlert(AlertMessage? item)
     {
         if (item is null) return;

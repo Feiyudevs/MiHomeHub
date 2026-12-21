@@ -48,6 +48,10 @@
         <Style Selector="ctl|DevicePowerButton.Power:checked">
             <Setter Property="Foreground" Value="White" />
         </Style>
+        <!-- 灯具开着：本地 :checked 会压过全局那份，暖黄柔光圆底也在这里补一份 -->
+        <Style Selector="ctl|DevicePowerButton.Power.lamp:checked /template/ Border#Disc">
+            <Setter Property="Background" Value="{DynamicResource LampPowerOnBrush}" />
+        </Style>
 
         <!-- 顶部房间页签：暗色玻璃上的胶囊片，选中一档浅白底、悬停只提亮 4% 白；
              这间房还开着灯时名字下面亮一横亮黄短线（与全屋灯光弹窗 / 侧栏小灯泡同一支灯色画笔） -->

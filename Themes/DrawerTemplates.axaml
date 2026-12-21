@@ -49,11 +49,31 @@
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetWaterHeaterModeCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
-        <!-- 电饭煲 / 电热水壶的模式（烹饪模式 / 水质模式）：与热水器同一套分段按钮 -->
+<!-- 电饭煲 / 电热水壶的模式（烹饪模式 / 水质模式）：与热水器同一套分段按钮 -->
         <DataTemplate x:Key="CookingModeOptionTemplate" x:DataType="m:AcOptionItem">
             <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
                     HorizontalAlignment="Stretch" VerticalAlignment="Center"
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetCookingModeCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <!-- 扫地机三档（吸力 / 水量 / 拖布）：与空调、热水器同一套分段按钮，
+             值就是石头协议原始码，模板只换命令，不再各自写一套样式 -->
+        <DataTemplate x:Key="VacuumFanOptionTemplate" x:DataType="m:OptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetVacuumFanCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="VacuumWaterOptionTemplate" x:DataType="m:OptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetVacuumWaterCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="VacuumMopOptionTemplate" x:DataType="m:OptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetVacuumMopCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
         <!-- 浴霸取暖档位 / 风速档位：与空调、风扇同一套分段按钮 -->
@@ -143,21 +163,22 @@
             </Button>
         </DataTemplate>
         <DataTemplate x:Key="SpecPropTemplate" x:DataType="vm:SpecPropVm">
-            <StackPanel Spacing="7" Margin="0,0,0,12" HorizontalAlignment="Stretch">
-                <Grid ColumnDefinitions="*,Auto" HorizontalAlignment="Stretch">
-                    <TextBlock Text="{Binding Title}" FontSize="13" VerticalAlignment="Center"
-                               HorizontalAlignment="Stretch"
-                               Foreground="{DynamicResource Text2Brush}" TextTrimming="CharacterEllipsis">
-                        <ToolTip.Tip>
-                            <TextBlock Text="{Binding FullTitle}" TextWrapping="Wrap" />
-                        </ToolTip.Tip>
-                    </TextBlock>
-                    <TextBlock Grid.Column="1" Text="{Binding ValueText}" FontSize="12.5"
-                               VerticalAlignment="Center" IsVisible="{Binding IsValue}"
-                               Foreground="{DynamicResource Text3Brush}" />
-                    <TextBlock Grid.Column="1" Text="{Binding SliderText}" FontSize="12.5"
-                               FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding IsSlider}"
-                               Foreground="{DynamicResource Accent2Brush}" />
+            <Border Classes="DrSubCard" Padding="12,10" Margin="0,0,0,8">
+                <StackPanel Spacing="8" HorizontalAlignment="Stretch">
+                    <Grid ColumnDefinitions="*,Auto" HorizontalAlignment="Stretch">
+                        <TextBlock Text="{Binding Title}" FontSize="12.5" VerticalAlignment="Center"
+                                   HorizontalAlignment="Stretch"
+                                   Foreground="{DynamicResource Text2Brush}" TextTrimming="CharacterEllipsis">
+                            <ToolTip.Tip>
+                                <TextBlock Text="{Binding FullTitle}" TextWrapping="Wrap" />
+                            </ToolTip.Tip>
+                        </TextBlock>
+                        <Border Grid.Column="1" Classes="PropValuePill" IsVisible="{Binding IsValue}">
+                            <TextBlock Text="{Binding ValueText}" />
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="{Binding SliderText}" FontSize="13"
+                                   FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding IsSlider}"
+                                   Foreground="{DynamicResource Accent2Brush}" />
                     <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
                                   IsVisible="{Binding IsToggle}"
                                   IsChecked="{Binding IsOn, Mode=TwoWay}"
@@ -221,19 +242,26 @@
                         </ItemsControl.ItemsPanel>
                     </ItemsControl>
                 </Border>
-            </StackPanel>
-        </DataTemplate>
-        <!-- 高级设置分区：服务标题下一条淡分割线，只在分区之间画，不再逐行铺线。
-             外层已经是一张 DrCard，这里必须是 DrSubCard —— 同色嵌套会看不出是独立分组 -->
-        <DataTemplate x:Key="SpecGroupTemplate" x:DataType="vm:SpecGroupVm">
-            <Border Classes="DrSubCard">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="{Binding Title}" FontSize="12.5"
-                               Foreground="{DynamicResource Text2Brush}" />
-                    <Border Height="1" Background="{DynamicResource LineBrush}" Opacity="0.5" />
-                    <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SpecPropTemplate}" />
                 </StackPanel>
             </Border>
+        </DataTemplate>
+        <!-- 状态读数格：只读规格行（喂食状态 / 充电中等）铺成两列磁贴，值随轮询刷新 -->
+        <DataTemplate x:Key="SpecStatTileTemplate" x:DataType="vm:SpecPropVm">
+            <Border Classes="StatTile" Margin="0,0,8,8">
+                <StackPanel Spacing="5">
+                    <TextBlock Classes="StatTileLabel" Text="{Binding Title}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="StatTileValue" Text="{Binding ValueText}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <!-- 高级设置分区：分组标题单列成一行小字，下面每项属性各自一块 DrSubCard -->
+        <DataTemplate x:Key="SpecGroupTemplate" x:DataType="vm:SpecGroupVm">
+            <StackPanel Spacing="8">
+                <TextBlock Text="{Binding Title}" FontSize="12.5" Margin="2,0,0,0"
+                           Foreground="{DynamicResource Text2Brush}" />
+                <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SpecPropTemplate}" />
+            </StackPanel>
         </DataTemplate>
         <!-- 规格动作：顶部动作格里一枚动作一格，名称即按钮，点一次直接下发 -->
         <DataTemplate x:Key="SpecActionTemplate" x:DataType="vm:SpecActionVm">
@@ -247,5 +275,96 @@
                            Foreground="{Binding $parent[Button].Foreground}"
                            HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Button>
+        </DataTemplate>
+        <!-- 快捷操作 › 主色大按钮：按可用方钮数量由外层切换列宽铺满 -->
+        <DataTemplate x:Key="SpecHeroActionTemplate" x:DataType="vm:SpecActionVm">
+            <Button Classes="DrActHero"
+                    IsEnabled="{Binding !IsBusy}"
+                    ToolTip.Tip="{Binding Title}"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RunSpecActionCommand}"
+                    CommandParameter="{Binding}">
+                <StackPanel Orientation="Horizontal" Spacing="10"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border Width="30" Height="30" CornerRadius="15" Background="#2EFFFFFF">
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Fill="White" Data="M8,5.5 L18.5,12 L8,18.5 Z" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock Text="{Binding Label}" FontSize="14"
+                               FontWeight="SemiBold" VerticalAlignment="Center" Foreground="White" />
+                </StackPanel>
+            </Button>
+        </DataTemplate>
+        <!-- 快捷操作 › 主操作右侧的小方钮：图标圆 + 短标签，和主色大按钮并排 -->
+        <DataTemplate x:Key="SpecPrimaryTileTemplate" x:DataType="vm:SpecActionVm">
+            <Button Classes="DrActTile"
+                    IsEnabled="{Binding !IsBusy}"
+                    ToolTip.Tip="{Binding Title}"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RunSpecActionCommand}"
+                    CommandParameter="{Binding}">
+                <StackPanel Spacing="7" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border Classes="DrActTileIcon"
+                            Classes.blue="{Binding IsBlueAction}"
+                            Classes.amber="{Binding IsAmberAction}">
+                        <Viewbox Width="15" Height="15" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Classes="DrActIconPath" Data="{Binding IconKey, Converter={StaticResource SpecIcon}}"
+                                      StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock Text="{Binding Label}" FontSize="12" FontWeight="Medium"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               HorizontalAlignment="Center"
+                               Foreground="{DynamicResource Text2Brush}" />
+                </StackPanel>
+            </Button>
+        </DataTemplate>
+        <!-- 快捷操作 › 分组里的双列动作行：图标 + 动作短名 -->
+        <DataTemplate x:Key="SpecActionRowTemplate" x:DataType="vm:SpecActionVm">
+            <Button Classes="DrActRow" IsEnabled="{Binding !IsBusy}"
+                    ToolTip.Tip="{Binding Title}"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RunSpecActionCommand}"
+                    CommandParameter="{Binding}">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <Border Classes="DrActRowIcon"
+                            Classes.blue="{Binding IsBlueAction}"
+                            Classes.amber="{Binding IsAmberAction}">
+                        <Viewbox Width="13" Height="13" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Classes="DrActIconPath" Data="{Binding IconKey, Converter={StaticResource SpecIcon}}"
+                                      StrokeThickness="2.2" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock Grid.Column="1" Text="{Binding Label}" FontSize="12.5" FontWeight="Medium"
+                               VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TextBrush}" />
+                </Grid>
+            </Button>
+        </DataTemplate>
+        <!-- 快捷操作 › 分组小节：小标题 + 细线，下面双列铺开 -->
+        <DataTemplate x:Key="SpecActionGroupTemplate" x:DataType="vm:SpecActionGroupVm">
+            <StackPanel Spacing="7" Margin="0,0,0,10">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <TextBlock Text="{Binding Title}" FontSize="11.5"
+                               Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+                    <Border Grid.Column="1" Height="1" Background="{DynamicResource LineBrush}"
+                            Opacity="0.7" VerticalAlignment="Center" />
+                </Grid>
+                <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SpecActionRowTemplate}"
+                              Margin="0,0,-8,-8">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="2" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </StackPanel>
         </DataTemplate>
 </ResourceDictionary>

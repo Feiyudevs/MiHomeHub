@@ -1,0 +1,270 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             xmlns:tpc="clr-namespace:MiHomeHub.Services.ThirdParty"
+             xmlns:views="clr-namespace:MiHomeHub.Views"
+             x:Class="MiHomeHub.Views.ThirdPartySetupDialogView"
+             x:DataType="vm:MainViewModel">
+    <!-- 接入设置：从主页「第三方」右上角按钮唤出；顶部页签按品牌/电网快速切换 -->
+    <UserControl.Resources>
+<!-- 第三方设备行：名称 + 型号 / IP / 加密代次，右侧在线点。
+     只展示摘要，密钥与报文不出现在界面上 -->
+<DataTemplate x:Key="ThirdPartyDeviceTemplate" x:DataType="tpc:ThirdPartyDeviceInfo">
+    <Grid ColumnDefinitions="*,Auto" Margin="0,7,0,0">
+        <StackPanel Spacing="2">
+            <TextBlock Text="{Binding Name}" FontSize="13" Foreground="{DynamicResource TextBrush}" />
+            <TextBlock Text="{Binding Detail}" Classes="Hint Sub" TextWrapping="Wrap" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                    VerticalAlignment="Center" Margin="10,0,0,0">
+            <Ellipse Classes="StatusDot" Classes.is-on="{Binding Online}" />
+            <TextBlock Text="在线" FontSize="11.5" Foreground="{DynamicResource Text2Brush}"
+                       IsVisible="{Binding Online}" VerticalAlignment="Center" />
+            <TextBlock Text="离线" FontSize="11.5" Foreground="{DynamicResource AmberBrush}"
+                       IsVisible="{Binding !Online}" VerticalAlignment="Center" />
+        </StackPanel>
+    </Grid>
+</DataTemplate>
+    </UserControl.Resources>
+    <ctl:DialogPopup Title="接入设置"
+                     CardWidth="760"
+                     CardMaxHeight="680"
+                     IsOpen="{Binding IsThirdPartySetupOpen}"
+                     CloseCommand="{Binding CloseThirdPartySetupCommand}">
+        <ctl:DialogPopup.SubHeader>
+            <Border Classes="TabBar" HorizontalAlignment="Left" Margin="28,0,22,12">
+                <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding ThirdPartySetupTab}" Spacing="4">
+                    <Button Classes="Tab" Classes.on="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
+                            Tag="0" Click="OnTabClick" Content="格力" />
+                    <Button Classes="Tab" Classes.on="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
+                            Tag="1" Click="OnTabClick" Content="美的" />
+                    <Button Classes="Tab" Classes.on="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=2}"
+                            Tag="2" Click="OnTabClick" Content="石头" />
+                    <Button Classes="Tab" Classes.on="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=3}"
+                            Tag="3" Click="OnTabClick" Content="涂鸦" />
+                    <Button Classes="Tab" Classes.on="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=4}"
+                            Tag="4" Click="OnTabClick" Content="水电燃气" />
+                </ctl:SlidingTabPanel>
+            </Border>
+        </ctl:DialogPopup.SubHeader>
+        <StackPanel Spacing="14">
+            <Border Classes="Card" IsVisible="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=0}">
+                <StackPanel Spacing="18">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="局域网接入" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="格力空调走局域网直连，不用登录账号；发现后就是一张普通空调卡"
+                                   Classes="Hint Sub" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoWifi}" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                            <TextBlock Text="局域网接入" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="打开后自动扫描并接入；关掉即停止扫描并从列表移除"
+                                       Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                      IsChecked="{Binding ThirdPartyEnabled, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoRefresh}" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                            <TextBlock Text="立即扫描" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="{Binding ThirdPartyStatusText}" Classes="Hint Sub"
+                                       Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="BtnGhost" Content="扫描" VerticalAlignment="Center"
+                                Command="{Binding ScanThirdPartyCommand}"
+                                IsEnabled="{Binding CanScanThirdParty}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}" VerticalAlignment="Top">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoWifi}" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="6">
+                            <TextBlock Text="手工 IP" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBox Text="{Binding ThirdPartyManualHosts, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                     Watermark="192.168.1.20, 192.168.1.21" />
+                            <TextBlock Text="广播被路由器挡住时填空调 IP，多个用逗号分隔；保存后点「扫描」验证"
+                                       Classes="Hint Sub" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="BtnGhost" Content="保存" VerticalAlignment="Top"
+                                Margin="8,0,0,0" Command="{Binding SaveThirdPartyHostsCommand}" />
+                    </Grid>
+                    <StackPanel Spacing="2" IsVisible="{Binding HasThirdPartyDevices}">
+                        <TextBlock Text="已发现" Classes="Hint Sub" />
+                        <ItemsControl ItemsSource="{Binding ThirdPartyDeviceItems}"
+                                      ItemTemplate="{StaticResource ThirdPartyDeviceTemplate}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card" IsVisible="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=1}">
+                <StackPanel Spacing="18">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="美的美居" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="空调、除湿机、风扇、洗衣机、干衣机、蒸烤箱自动识别；v2 设备可直接控制"
+                                   Classes="Hint Sub" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}" VerticalAlignment="Top">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoWifi}" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="6">
+                            <TextBlock Text="v3 设备需要美居账号授权" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="v3 的密钥只能由美居云端按设备下发，未授权时只显示在「已发现」里，不会生成设备卡"
+                                       Classes="Hint Sub" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel Spacing="8">
+                        <TextBox Text="{Binding MideaAccount, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                 Watermark="美居账号（手机号）" />
+                        <TextBox Text="{Binding MideaPassword, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                 PasswordChar="●" Watermark="密码（登录成功后保存在本机）" />
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="{Binding MideaLoginStatus}" Classes="Hint Sub"
+                                       VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <Button Grid.Column="1" Classes="BtnGhost" Content="登录并授权"
+                                    Margin="8,0,0,0" Command="{Binding LoginMideaCommand}"
+                                    IsEnabled="{Binding CanLoginMidea}" />
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card" IsVisible="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=2}">
+                <StackPanel Spacing="18">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="石头扫地机" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="登录一次拿到设备密钥，之后开始 / 暂停 / 回充都走局域网直连"
+                                   Classes="Hint Sub" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}" VerticalAlignment="Top">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoWifi}" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="6">
+                            <TextBlock Text="邮箱验证码登录" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="手机号或邮箱 + 密码登录；米家账号会被云端拒绝"
+                                       Classes="Hint Sub" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel Spacing="8">
+                        <TextBox Text="{Binding RoborockAccount, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                 Watermark="石头账号（手机号或邮箱）" />
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBox Text="{Binding RoborockPassword, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                     PasswordChar="●" Watermark="账号密码（登录成功后保存在本机）" />
+                            <Button Grid.Column="1" Classes="BtnGhost" Content="登录并同步"
+                                    Margin="8,0,0,0" Command="{Binding LoginRoborockCommand}"
+                                    IsEnabled="{Binding CanLoginRoborock}" />
+                        </Grid>
+                        <TextBlock Text="邮箱账号也可以用验证码登录" Classes="Hint Sub" />
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBox Text="{Binding RoborockCode, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                     Watermark="邮箱验证码" />
+                            <Button Grid.Column="1" Classes="BtnGhost" Content="发送验证码"
+                                    Margin="8,0,0,0" Command="{Binding SendRoborockCodeCommand}"
+                                    IsEnabled="{Binding CanSendRoborockCode}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="{Binding RoborockLoginStatus}" Classes="Hint Sub"
+                                       VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <Button Grid.Column="1" Classes="BtnGhost" Content="验证码登录"
+                                    Margin="8,0,0,0" Command="{Binding LoginRoborockWithCodeCommand}"
+                                    IsEnabled="{Binding CanLoginRoborock}" />
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card" IsVisible="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=3}">
+                <StackPanel Spacing="18">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="涂鸦 / 智能生活" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="灯、开关、插座、空调、净化器统一接入；控制走涂鸦云端"
+                                   Classes="Hint Sub" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}" VerticalAlignment="Top">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoWifi}" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="6">
+                            <TextBlock Text="填涂鸦 IoT 云项目的 Access ID / Secret"
+                                       FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                            <TextBlock Text="先在 iot.tuya.com 建云项目，用「智能生活」App 扫码授权账号，设备才会出现在这个项目下"
+                                       Classes="Hint Sub" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel Spacing="8">
+                        <TextBox Text="{Binding TuyaClientId, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                 Watermark="Access ID / Client ID" />
+                        <TextBox Text="{Binding TuyaSecret, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                 PasswordChar="●" Watermark="Access Secret（连接成功后保存在本机）" />
+                        <TextBox Text="{Binding TuyaAppUid, Mode=TwoWay}" Height="36" FontSize="12.5"
+                                 Watermark="App 账号 UID（控制台 → 关联 App 账号 里 ay 开头那串）" />
+                        <ComboBox SelectedIndex="{Binding TuyaRegionIndex, Mode=TwoWay}" Height="36"
+                                  HorizontalAlignment="Stretch" FontSize="12.5">
+                            <ComboBoxItem Content="中国区" />
+                            <ComboBoxItem Content="美西" />
+                            <ComboBoxItem Content="美东" />
+                            <ComboBoxItem Content="欧洲中部" />
+                            <ComboBoxItem Content="欧洲西部" />
+                            <ComboBoxItem Content="印度" />
+                            <ComboBoxItem Content="新加坡" />
+                        </ComboBox>
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="{Binding TuyaLoginStatus}" Classes="Hint Sub"
+                                       VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <Button Grid.Column="1" Classes="BtnGhost" Content="连接并同步"
+                                    Margin="8,0,0,0" Command="{Binding LoginTuyaCommand}"
+                                    IsEnabled="{Binding CanLoginTuya}" />
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card" IsVisible="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=4}">
+                <views:UtilitiesPanelView />
+            </Border>
+        </StackPanel>
+    </ctl:DialogPopup>
+</UserControl>

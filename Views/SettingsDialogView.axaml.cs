@@ -33,7 +33,7 @@ public partial class SettingsDialogView : UserControl
         if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
             && DataContext is MainViewModel vm)
         {
-            if (idx != 7) _versionTapCount = 0;
+            if (idx != 6) _versionTapCount = 0;
             vm.SettingsTab = idx;
             // 页签固定在顶部后随时能切：新一页从顶部开始看，不沿用上一页滚到一半的位置
             SettingsPopup.ScrollToTop();

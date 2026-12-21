@@ -61,6 +61,7 @@
                          Text="{Binding VoiceText, Mode=TwoWay}" KeyDown="OnVoiceKeyDown" />
                 <!-- 语音输入：轻点开始/再点停止；按住说话松手结束。录音中向左展开成绿色胶囊并显示流式声波 -->
                 <Button x:Name="MicButton" Grid.Column="1" Classes="IconBtn MicBtn"
+                        IsVisible="{Binding VoiceMicVisible}"
                         Classes.listening="{Binding IsVoiceListening}"
                         Height="38" Padding="0" VerticalAlignment="Center" Focusable="False"
                         ToolTip.Tip="语音输入：点一下开始，再点一下停止；按住说话，松开结束">

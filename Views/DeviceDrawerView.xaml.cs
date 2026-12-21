@@ -67,7 +67,7 @@ public partial class DeviceDrawerView : UserControl
             if (drawer.Parent is Visual parent)
                 origin = parent.PointToScreen(new Point(drawer.Bounds.X, drawer.Bounds.Y));
             var brush = ScreenFrost.Slice(_drawerFrostShot, drawer, dim: 0.5,
-                tint: Color.FromRgb(0x0E, 0x12, 0x1D), detail: 1, screenOrigin: origin);
+                tint: Color.FromRgb(0x0E, 0x12, 0x1D), screenOrigin: origin);
             IBrush chosen = (IBrush?)brush ?? new SolidColorBrush(ScreenFrost.SolidFallback);
             drawer.Background = chosen;
         }, DispatcherPriority.Render);

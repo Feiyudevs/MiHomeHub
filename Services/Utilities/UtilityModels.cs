@@ -171,7 +171,8 @@ public sealed record ProviderSnapshot(
     string? Note = null,
     IReadOnlyList<UtilityDailyUsage>? DailyUsages = null,
     string? CurrentBillPeriod = null,
-    ElectricityTariff? Tariff = null);
+    ElectricityTariff? Tariff = null,
+    double? YearUsageKwh = null);
 
 public sealed record FetchScope(bool IncludeReadings = true, bool IncludeBills = true);
 

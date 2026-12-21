@@ -170,7 +170,7 @@ internal static class OverlayReveal
                 return;
             }
             var brush = ScreenFrost.Slice(state.Shot, panel, dim: 0.5,
-                tint: Color.FromRgb(0x0E, 0x12, 0x1D), detail: 1);
+                tint: Color.FromRgb(0x0E, 0x12, 0x1D));
             IBrush chosen = (IBrush?)brush ?? new SolidColorBrush(ScreenFrost.SolidFallback);
             panel.Background = chosen;
         }, DispatcherPriority.Render);

@@ -28,6 +28,9 @@ public partial class MainViewModel
     /// <summary>家里没有摄像头时整行收起：摆一个只能选「全部」的空下拉没有意义。</summary>
     public bool HasCameraAlertPick => CameraAlertPickOptions.Count > 0;
 
+    /// <summary>没有摄像头时「告警事件类型」单独铺满一行，不留半截空位。</summary>
+    public bool HasNoCameraAlertPick => !HasCameraAlertPick;
+
     /// <summary>按当前设备表重建候选（设备增删后调用）：值仍是 did，勾选口径留给下拉自己按 SelectedValue 还原。</summary>
     private void ReloadCameraAlertPick()
     {
@@ -42,6 +45,7 @@ public partial class MainViewModel
                 Device = c,
             });
         OnPropertyChanged(nameof(HasCameraAlertPick));
+        OnPropertyChanged(nameof(HasNoCameraAlertPick));
     }
 
     /// <summary>
@@ -126,6 +130,9 @@ public partial class MainViewModel
             ? $"{DateTime.Now:HH:mm:ss} 告警测试"
             : $"{ev.TimeText} 检测到{ev.TypeText}";
         var detail = ev is null ? null : (Action)(() => OpenCloudReviewFromAlert(d, ev));
+        // 走消息卡的告警由 HotkeyToast.Show 自动记进消息中心；小窗这条路径不经过 toast，
+        // 要在这里补一条，否则默认「视频小窗」下铃铛里永远看不到告警消息
+        AlertInbox.Add($"{d.Name} · {(ev is null ? "有人" : ev.TypeText)}", body, HotkeyToastGlyph.Camera, detail);
         CameraPlayerHost.Open(this, d, alert: new CameraAlertNotice(d.Name, body, detail));
         Log(ev == null ? $"{d.Name}：告警弹实时画面迷你窗" : $"{d.Name}：{ev.TypeText} 告警弹实时画面迷你窗");
     }

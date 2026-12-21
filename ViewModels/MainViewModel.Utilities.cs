@@ -284,6 +284,11 @@ public partial class MainViewModel
 
     public bool ShowUtilityEmpty => UtilityAccounts.Count == 0;
 
+    /// <summary>电网页概要：已接入户号数量，没接入时说明用途。</summary>
+    public string UtilityPageSummary => UtilityAccounts.Count > 0
+        ? $"已接入 {UtilityAccounts.Count} 个户号"
+        : "南方电网 / 国家电网账单与缴费";
+
     /// <summary>启动时装载账单服务与已保存的账户；读盘失败只提示，不阻塞主界面。</summary>
     private void InitUtilities()
     {
@@ -359,6 +364,7 @@ public partial class MainViewModel
 
             OnPropertyChanged(nameof(HasUtilityAccounts));
             OnPropertyChanged(nameof(ShowUtilityEmpty));
+            OnPropertyChanged(nameof(UtilityPageSummary));
             OnPropertyChanged(nameof(HasSelectedUtilityDetail));
             OnPropertyChanged(nameof(HasSelectedSgccDetail));
             OnPropertyChanged(nameof(HasSelectedCsgDetail));
@@ -630,7 +636,10 @@ public partial class MainViewModel
 
         var now = DateTime.Now;
         var points = BuildDailyPoints(snapshot);
-        var yearUsage = YearUsageValue(snapshot, points, now.Year);
+        // 供应商给了官方年累计（如国网 dataInfo.totalEleNum，与官方 App「年累计电量」同口径、只含已出账月份）就直接用
+        var yearUsage = snapshot?.YearUsageKwh is { } officialYearUsage && officialYearUsage > 0
+            ? officialYearUsage
+            : YearUsageValue(snapshot, points, now.Year);
         var yearUsageText = yearUsage is { } usageValue ? $"{usageValue:0.##} kWh" : "—";
 
         var today = DateOnly.FromDateTime(now);
@@ -809,7 +818,7 @@ public partial class MainViewModel
     }
 
     /// <summary>
-    /// 今年用电：已出账的月份按月度用电量相加，尚未出账的月份用逐日数据合计补上，避免同一月重复计算。
+    /// 今年用电（没有官方年累计时的兜底）：已出账的月份按月度用电量相加，尚未出账的月份用逐日数据合计补上，避免同一月重复计算。
     /// </summary>
     private static double? YearUsageValue(ProviderSnapshot? snapshot, IReadOnlyList<UtilityDailyPoint> points, int year)
     {
@@ -1189,7 +1198,7 @@ public partial class MainViewModel
             var bound = await provider.DiscoverAccountsAsync(session);
             if (bound.Count == 0)
             {
-                CsgSmsStatus = "该南网账号下没有绑定缴费号";
+                CsgSmsStatus = "该南网账号下没有绑定缴费号，请先到南方电网官网（95598.csg.cn）登录后绑定户号（南网在线小程序里绑定可能不生效）";
                 UtilityNotice = CsgSmsStatus;
                 return;
             }

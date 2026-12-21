@@ -651,11 +651,31 @@ export function buildFurniture(
     }
 
     case 'Tv': {
-      box(group, W, H, 0.055, dark, 0, H / 2, 0);
-      box(group, W * 0.95, H * 0.9, 0.012, mats.screen, 0, H / 2, 0.035);
+      // 极窄边框：正面只留一圈 4–6 mm 的细边，屏幕几乎铺满整块面板；
+      // 机身由前面板和背后一块稍窄的电控盒叠成，总厚度仍按家具的深度走。
+      const totalD = Math.max(0.02, D || 0.05);
+      const bumpD = Math.max(0.01, totalD * 0.32);
+      const bodyD = Math.max(0.012, totalD - bumpD);
+      const zBody = totalD / 2 - bodyD / 2;
+      const bezel = Math.max(0.0045, Math.min(0.006, Math.min(W, H) * 0.005));
+      rbox(group, W, H, bodyD, dark, 0, H / 2, zBody, 0.004);
+      // 屏幕：四边只让出极窄边框，玻璃比边框再凸出一点，看起来是一整块贴边的屏
+      box(
+        group,
+        Math.max(0.05, W - bezel * 2),
+        Math.max(0.05, H - bezel * 2),
+        0.004,
+        mats.screen,
+        0,
+        H / 2,
+        totalD / 2 + 0.0015,
+      );
+      rbox(group, W * 0.56, H * 0.52, bumpD, dark, 0, H * 0.5, -totalD / 2 + bumpD / 2, 0.006);
       if ((f.Z || 0) < 0.65) {
-        box(group, W * 0.3, 0.025, D * 0.6, dark, 0, 0.012, 0);
-        box(group, 0.06, H * 0.2, 0.04, dark, 0, H * 0.1, 0);
+        // 摆在柜面 / 桌上的带底座款：一根细颈托着屏，底下是一块扁长底座
+        const neckH = Math.max(0.05, H * 0.15);
+        rbox(group, Math.max(0.18, W * 0.3), 0.012, Math.max(0.18, totalD * 4), dark, 0, 0.008, 0.02, 0.006);
+        box(group, 0.06, neckH, 0.022, dark, 0, 0.014 + neckH / 2, -0.002);
       }
       break;
     }
@@ -1643,17 +1663,10 @@ export function buildFurniture(
         pos.setZ(i, wave * 0.028);
       }
       geo.computeVertexNormals();
-      const mesh = put(group, geo, mats.fabric(FURNITURE.curtain), 0, H / 2, 0);
-      // 窗帘是半透明的布帘，不是一块实心白板；透一点才能看到后面的玻璃墙。
-      mesh.material = new THREE.MeshStandardMaterial({
-        color: FURNITURE.curtain,
-        roughness: 0.94,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      mesh.renderOrder = 2;
+      const mesh = put(group, geo, mats.curtainBlackout, 0, H / 2, 0);
+      // 单独的窗帘家具按实心布帘画：不透明，和窗洞上的布帘同料，摆出来一眼就能看见，不会融进玻璃墙里。
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       cyl(group, 0.016, 0.016, W + 0.06, metal, 0, H + 0.015, 0, 10).rotation.z = Math.PI / 2;
       break;
     }

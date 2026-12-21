@@ -39,7 +39,10 @@ public static class AiPresets
     public static readonly IReadOnlyDictionary<string, string> ModelRenames =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["deepseek-v4.1-flash-1017"] = "deepseek-v4.1-flash-1214",
+            ["deepseek-v4.1-flash-1017"] = "deepseek-flash",
+            ["deepseek-v4.1-flash-1214"] = "deepseek-flash",
+            ["deepseek-v4-flash"] = "deepseek-flash",
+            ["deepseek-chat"] = "deepseek-flash",
         };
 
     /// <summary>2026-12 更新：主流旗舰与常用档位。</summary>
@@ -47,15 +50,13 @@ public static class AiPresets
     [
         new(DeepSeek, "DeepSeek", AiProtocols.OpenAi,
             "https://api.deepseek.com/v1",
-            ["deepseek-v4.1-flash-1214", "deepseek-v4-pro", "deepseek-v4-flash", "deepseek-chat"],
+            ["deepseek-flash", "deepseek-v4-pro"],
             new Dictionary<string, string>
             {
-                ["deepseek-v4.1-flash-1214"] = "DeepSeek V4.1 Flash",
+                ["deepseek-flash"] = "DeepSeek Flash",
                 ["deepseek-v4-pro"] = "DeepSeek V4 Pro",
-                ["deepseek-v4-flash"] = "DeepSeek V4 Flash",
-                ["deepseek-chat"] = "DeepSeek Chat",
             }),
-        new(DashScope, "Qwen", AiProtocols.OpenAi,
+        new(DashScope, "通义千问", AiProtocols.OpenAi,
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
             ["qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus"],
             new Dictionary<string, string>
@@ -65,7 +66,7 @@ public static class AiPresets
                 ["qwen3.8-flash"] = "Qwen3.8 Flash",
                 ["qwen3.7-plus"] = "Qwen3.7 Plus",
             }),
-        new(Ark, "Doubao", AiProtocols.OpenAi,
+        new(Ark, "豆包", AiProtocols.OpenAi,
             "https://ark.cn-beijing.volces.com/api/v3",
             ["doubao-seed-1.6", "doubao-seed-1.6-flash", "doubao-seed-1.6-pro", "doubao-seed-code"],
             new Dictionary<string, string>
@@ -84,7 +85,7 @@ public static class AiPresets
                 ["kimi-k3.1-pro-highspeed"] = "Kimi K3.1 Pro Highspeed",
                 ["kimi-k3"] = "Kimi K3",
             }),
-        new(Zhipu, "GLM", AiProtocols.OpenAi,
+        new(Zhipu, "智谱 GLM", AiProtocols.OpenAi,
             "https://open.bigmodel.cn/api/paas/v4",
             ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.2"],
             new Dictionary<string, string>
@@ -94,7 +95,7 @@ public static class AiPresets
                 ["glm-5.3-flash"] = "GLM-5.3 Flash",
                 ["glm-5.2"] = "GLM-5.2",
             }),
-        new(Xiaomi, "Xiaomi", AiProtocols.OpenAi,
+        new(Xiaomi, "小米", AiProtocols.OpenAi,
             "https://api.xiaomimimo.com/v1",
             ["mimo-v2.6-pro", "mimo-v2.6-flash"],
             new Dictionary<string, string>
@@ -132,7 +133,7 @@ public static class AiPresets
                 ["gemini-4-flash"] = "Gemini 4 Flash",
                 ["gemini-3.1-pro"] = "Gemini 3.1 Pro",
             }),
-        new(SiliconFlow, "SiliconFlow", AiProtocols.OpenAi,
+        new(SiliconFlow, "硅基流动", AiProtocols.OpenAi,
             "https://api.siliconflow.cn/v1",
             ["deepseek-ai/DeepSeek-V4-Pro", "Qwen/Qwen4-Max"],
             new Dictionary<string, string>
@@ -147,7 +148,7 @@ public static class AiPresets
             {
                 ["qwen3:8b"] = "Qwen3 8B",
             }),
-        new(Custom, "Custom", AiProtocols.OpenAi, "", []),
+        new(Custom, "自定义", AiProtocols.OpenAi, "", []),
     ];
 
     public static AiPresetInfo? Find(string? key) =>

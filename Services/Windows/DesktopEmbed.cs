@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia.Media;
 using MiHomeHub.Services.MacOS;
@@ -145,7 +146,7 @@ internal static class DesktopEmbed
 
     public static bool ZOrderChangeAllowed => _zOrderAllowDepth > 0;
 
-    private static IDisposable AllowZOrderChange() => new ZOrderScope();
+    internal static IDisposable AllowZOrderChange() => new ZOrderScope();
 
     private sealed class ZOrderScope : IDisposable
     {
@@ -323,7 +324,19 @@ internal static class DesktopEmbed
         // UWP 后台应用 / 被系统藏起来的窗口仍是 WS_VISIBLE，但 DWM 不合成，不能算压着它
         if (DesktopNative.DwmGetWindowAttribute(w, 14 /* DWMWA_CLOAKED */, out var cloaked, sizeof(int)) == 0
             && cloaked != 0) return false;
+        // 完全落在屏幕外的窗口（Electron 的 ComputerUsePipHostWindow 这类常驻辅助窗就是
+        // WS_VISIBLE 但停在虚拟桌面下方的屏外）：用户根本看不到它，不能算卡片压在应用之上，
+        // 否则每轮巡检都会误判成 floating，反复整组重排卡片，拖动豆包主窗时组件就跟着闪。
+        if (!HasOnScreenArea(w)) return false;
         return HasArea(w);
+    }
+
+    /// <summary>窗口矩形是否与虚拟桌面（所有显示器拼起来的范围）有交集。</summary>
+    private static bool HasOnScreenArea(nint w)
+    {
+        if (!DesktopNative.GetWindowRect(w, out var r)) return false;
+        var (vx, vy, vw, vh) = VirtualScreen();
+        return r.Right > vx && r.Left < vx + vw && r.Bottom > vy && r.Top < vy + vh;
     }
 
     /// <summary>
@@ -503,13 +516,26 @@ internal static class DesktopEmbed
         }
     }
 
-    /// <summary>
-    /// 这扇窗是不是桌面层自己人（玻璃宿主 / 挂在桌面壳下的组件窗）。
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool SetPropW(nint hWnd, string lpString, nint hData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint GetPropW(nint hWnd, string lpString);
+
+    /// <summary>给桌面层自己的辅助窗（如对齐辅助线）打标记，桌面层巡检把它当自己人。</summary>
+    public static void MarkDesktopLayerWindow(nint hwnd)
+    {
+        if (hwnd != nint.Zero) SetPropW(hwnd, "MiHomeHubDesktopLayer", (nint)1);
+    }
+
+    /// <summary>这扇窗是不是桌面层自己人（玻璃宿主 / 挂在桌面壳下的组件窗）。</summary>
     /// 挑锚点时这些不能算普通窗口 —— 玻璃宿主本来就紧贴自己那张卡的下方，
     /// 拿它当锚点会把卡片插进桌面层的中间。任务栏不在此列：它必须压在卡片之上。
     /// </summary>
     private static bool IsDesktopLayerWindow(nint w, nint shell)
     {
+        // 对齐辅助线等自己人窗口：不是卡片，但绝不能当普通应用窗口（否则拖动时巡检会误判卡片浮起、整组沉底）
+        if (GetPropW(w, "MiHomeHubDesktopLayer") != nint.Zero) return true;
         var sb = new StringBuilder(64);
         if (DesktopNative.GetClassNameW(w, sb, sb.Capacity) > 0 && sb.ToString() == "ZonexGlassBackdrop")
             return true;

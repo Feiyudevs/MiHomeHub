@@ -191,6 +191,12 @@ public sealed class FloorPlanDocument
         /// <summary>家具的稳定 Id：控制器通过它挂靠到具体家具上，复制 / 移动时保持不变。</summary>
         public string Id { get; set; } = "";
 
+        /// <summary>
+        /// 家具分组 Id：同一组的几件家具保持各自造型，移动 / 旋转 / 选中时当作一整组。
+        /// 空 = 未分组。只在合并同类家具时赋值，组内至少两件。
+        /// </summary>
+        public string? GroupId { get; set; }
+
         public string Kind { get; set; } = "Bed";
         public double X { get; set; }
         public double Y { get; set; }
@@ -1528,53 +1534,59 @@ public sealed class FloorPlanDocument
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>生成一个全文档唯一的家具分组 Id。</summary>
+    public string NewFurnitureGroupId()
+    {
+        var used = new HashSet<string>(
+            Furniture.Select(f => (f.GroupId ?? "").Trim()).Where(g => g.Length > 0),
+            StringComparer.Ordinal);
+        string id;
+        do id = "g_" + Guid.NewGuid().ToString("N")[..8];
+        while (used.Contains(id));
+        return id;
+    }
+
+    /// <summary>这件家具所在分组的所有成员（未分组时只有它自己）。</summary>
+    public List<FurnitureDto> FurnitureGroupOf(FurnitureDto furniture)
+    {
+        var gid = (furniture.GroupId ?? "").Trim();
+        if (gid.Length == 0) return new List<FurnitureDto> { furniture };
+        var list = Furniture.Where(f => string.Equals((f.GroupId ?? "").Trim(), gid, StringComparison.Ordinal)).ToList();
+        return list.Count > 0 ? list : new List<FurnitureDto> { furniture };
+    }
+
+    /// <summary>这件家具是否真的和别的家具在同一组（至少两件）。</summary>
+    public bool IsGrouped(FurnitureDto furniture) =>
+        !string.IsNullOrWhiteSpace(furniture.GroupId) && FurnitureGroupOf(furniture).Count >= 2;
+
     /// <summary>
-    /// 把多件同类家具真正合成一件：新家具取所有原件旋转后的整体外接矩形，
-    /// 高度 / 离地 / 配色等外观沿用第一件；这些家具各自的控制器合并成一台，
-    /// 真机绑定取并集，其余控制器从方案里移除。返回合成后保留的那件家具，
-    /// 不足两件或种类不一致时返回 null。
+    /// 把多件同类家具合并为一组：每件家具的造型、位置、尺寸、角度都不变，
+    /// 只是打上同一个分组 Id，之后选中 / 拖动 / 旋转都按整组处理；
+    /// 这些家具各自的控制器合并成一台，真机绑定取并集，其余控制器从方案里移除。
+    /// 返回作为主件的那件家具，不足两件或种类不一致时返回 null。
     /// </summary>
     public FurnitureDto? MergeFurniture(IReadOnlyList<FurnitureDto> sources)
     {
-        var items = sources.Where(f => f is not null && Furniture.Contains(f)).ToList();
+        // 已分组的家具顺手把同组其它成员一起带上，避免只并走半组
+        var items = new List<FurnitureDto>();
+        foreach (var f in sources.Where(f => f is not null && Furniture.Contains(f)))
+        {
+            if (!items.Contains(f)) items.Add(f);
+            foreach (var sibling in FurnitureGroupOf(f))
+                if (!items.Contains(sibling)) items.Add(sibling);
+        }
         if (items.Count < 2) return null;
         var kind = items[0].Kind;
         if (items.Any(f => !string.Equals(f.Kind, kind, StringComparison.Ordinal))) return null;
 
         var primary = items[0];
-        var origIndex = Furniture.IndexOf(primary);
-
-        // 外接矩形用和编辑器一致的旋转角算四角，斜着摆的家具也不会被切掉一角
-        var minX = double.MaxValue;
-        var minY = double.MaxValue;
-        var maxX = double.MinValue;
-        var maxY = double.MinValue;
-        foreach (var f in items)
-        {
-            var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
-            var a = (orient.Angle + f.Angle) * Math.PI / 180;
-            var cos = Math.Cos(a);
-            var sin = Math.Sin(a);
-            var cx = f.X + f.W / 2;
-            var cy = f.Y + f.D / 2;
-            var hw = Math.Abs(orient.Width) / 2;
-            var hd = Math.Abs(orient.Depth) / 2;
-            foreach (var (u, v) in new[] { (-hw, -hd), (hw, -hd), (-hw, hd), (hw, hd) })
-            {
-                var x = cx + u * cos - v * sin;
-                var y = cy + u * sin + v * cos;
-                minX = Math.Min(minX, x);
-                maxX = Math.Max(maxX, x);
-                minY = Math.Min(minY, y);
-                maxY = Math.Max(maxY, y);
-            }
-        }
 
         // 控制器：保留主件那台（主件没绑就用第一台），其余的绑定并进来后删掉
         var attached = Devices.Where(d =>
                 items.Any(f => string.Equals(d.HostFurnitureId, f.Id, StringComparison.Ordinal))
                 || items.Any(f => !string.IsNullOrWhiteSpace(f.DeviceId)
                                   && string.Equals(d.Id, f.DeviceId, StringComparison.Ordinal)))
+            .Distinct()
             .ToList();
         var survivor = !string.IsNullOrWhiteSpace(primary.DeviceId)
             ? attached.FirstOrDefault(d => string.Equals(d.Id, primary.DeviceId, StringComparison.Ordinal))
@@ -1607,38 +1619,86 @@ public sealed class FloorPlanDocument
         foreach (var c in removedControllers)
             Devices.Remove(c);
 
-        // 主件就地改字段：Id 不变，控制器挂靠与场景引用都不会断
-        primary.X = minX;
-        primary.Y = minY;
-        primary.W = Math.Max(0.02, maxX - minX);
-        primary.D = Math.Max(0.02, maxY - minY);
-        primary.Angle = 0;
-        primary.H = items.Max(f => f.H);
+        // 只打分组标记，不动任何一件的几何：
+        // 柜子拼 L 形、灯带围一圈，合并后仍然保持原来的造型。
+        var groupId = NewFurnitureGroupId();
+        foreach (var f in items)
+        {
+            f.GroupId = groupId;
+            f.DeviceId = null;
+        }
         primary.DeviceId = survivor?.Id;
+        foreach (var f in Furniture)
+            if (!items.Contains(f) && removedControllers.Any(c => string.Equals(f.DeviceId, c.Id, StringComparison.Ordinal)))
+                f.DeviceId = null;
 
         if (survivor is not null)
-        {
             survivor.HostFurnitureId = primary.Id;
-            // 合并后的外框变大，把控制器挪到新外框旁边，别埋进家具里
-            var cx = primary.X + primary.W + 0.28;
-            if (Width > 0 && cx > MinX + Width - 0.1) cx = Math.Max(MinX + 0.15, primary.X - 0.28);
-            survivor.X = Math.Round(cx, 3);
-            survivor.Y = Math.Round(Math.Clamp(primary.Y + primary.D / 2, MinY + 0.12,
-                MinY + Math.Max(Depth - 0.12, 0.24)), 3);
-            // 被删控制器若还被别的家具引用，顺手清掉，别留悬空 id
-            foreach (var f in Furniture)
-                if (removedControllers.Any(c => string.Equals(f.DeviceId, c.Id, StringComparison.Ordinal)))
-                    f.DeviceId = null;
-        }
-
-        foreach (var f in items.Where(f => !ReferenceEquals(f, primary)))
-            Furniture.Remove(f);
-
-        // 合完的家具放回主件原来的下标，图层顺序不乱跳
-        Furniture.Remove(primary);
-        Furniture.Insert(Math.Clamp(origIndex, 0, Furniture.Count), primary);
 
         return primary;
+    }
+
+    /// <summary>解散这件家具所在的分组：各件恢复独立，控制器只留在原先挂靠的那一件上。</summary>
+    public void UngroupFurniture(FurnitureDto furniture)
+    {
+        var gid = (furniture.GroupId ?? "").Trim();
+        if (gid.Length == 0) return;
+        var members = Furniture
+            .Where(f => string.Equals((f.GroupId ?? "").Trim(), gid, StringComparison.Ordinal))
+            .ToList();
+        foreach (var f in members) f.GroupId = null;
+
+        // 同组共用过一台控制器时，只让原来挂靠的那件继续带着它
+        var controllerIds = members
+            .Select(f => f.DeviceId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        foreach (var cid in controllerIds)
+        {
+            var ctrl = Devices.FirstOrDefault(d => string.Equals(d.Id, cid, StringComparison.Ordinal));
+            var keeper = ctrl is null
+                ? null
+                : members.FirstOrDefault(f => string.Equals(f.Id, ctrl.HostFurnitureId, StringComparison.Ordinal))
+                  ?? members.FirstOrDefault(f => string.Equals(f.DeviceId, cid, StringComparison.Ordinal));
+            foreach (var f in members)
+                if (string.Equals(f.DeviceId, cid, StringComparison.Ordinal) && !ReferenceEquals(f, keeper))
+                    f.DeviceId = null;
+        }
+    }
+
+    /// <summary>
+    /// 分组关系自愈：清掉空 / 只剩一件的孤儿分组；同一台控制器被多件家具引用时
+    /// 只保留挂靠件（或第一件）的那条引用。
+    /// </summary>
+    public void NormalizeFurnitureGroups()
+    {
+        foreach (var f in Furniture)
+        {
+            var gid = (f.GroupId ?? "").Trim();
+            f.GroupId = gid.Length == 0 ? null : gid;
+        }
+
+        foreach (var group in Furniture
+                     .Where(f => !string.IsNullOrWhiteSpace(f.GroupId))
+                     .GroupBy(f => f.GroupId!, StringComparer.Ordinal)
+                     .ToList())
+        {
+            if (group.Count() >= 2) continue;
+            foreach (var f in group) f.GroupId = null;
+        }
+
+        foreach (var ctrl in Devices)
+        {
+            var refs = Furniture
+                .Where(f => string.Equals(f.DeviceId, ctrl.Id, StringComparison.Ordinal))
+                .ToList();
+            if (refs.Count <= 1) continue;
+            var keeper = refs.FirstOrDefault(f => string.Equals(f.Id, ctrl.HostFurnitureId, StringComparison.Ordinal))
+                         ?? refs[0];
+            foreach (var f in refs)
+                if (!ReferenceEquals(f, keeper)) f.DeviceId = null;
+        }
     }
 
     /// <summary>
@@ -1660,6 +1720,9 @@ public sealed class FloorPlanDocument
             }
             f.Id = id;
         }
+
+        // 分组关系先自愈：清掉空 / 单件的孤儿分组，同一台控制器只留一条挂靠引用
+        NormalizeFurnitureGroups();
 
         // 去掉重复 / 空洞的控制器 Id，保证后续查找安全
         var seen = new HashSet<string>(StringComparer.Ordinal);

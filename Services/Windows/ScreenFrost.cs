@@ -164,7 +164,7 @@ internal static class ScreenFrost
     /// 浮层有一部分落到抓取区之外（贴屏幕边、翻到上方）时只切交叠的那部分再拉伸铺满 ——
     /// 糊过之后没人看得出偏移；交叠不到三成、或根本切不出像素才返回 null，调用方保留原来的实心底。
     /// </summary>
-    internal static IImageBrush? Slice(Shot? shot, Visual target, double dim = 0.45, Color tint = default, int detail = 0,
+    internal static IImageBrush? Slice(Shot? shot, Visual target, double dim = 0.45, Color tint = default,
         PixelPoint? screenOrigin = null)
     {
         if (shot is null) return null;
@@ -200,7 +200,7 @@ internal static class ScreenFrost
         }
 
         if (tint == default) tint = Color.FromRgb(0x10, 0x14, 0x22);
-        var bitmap = Blur(crop, cw, ch, Math.Clamp(dim, 0, 0.8), tint, detail);
+        var bitmap = Blur(crop, cw, ch, Math.Clamp(dim, 0, 0.8), tint, scale);
         return new ImageBrush(bitmap)
         {
             Stretch = Stretch.Fill,
@@ -209,13 +209,22 @@ internal static class ScreenFrost
         };
     }
 
+    // 所有浮层统一成同一档模糊，对齐桌面组件的原生磨砂与系统亚克力：
+    // D2D GaussianBlur 的标准差是 32 DIP（见 DesktopGlassFrame.GlassBlurDip），
+    // 这里缩 4 倍后做 3 遍盒式模糊，盒半径按 32 DIP 折算成缩放后的像素 —— 3 遍盒模糊的
+    // 等效 σ ≈ r（降采样像素），故 r ≈ 32×scale/4 = 8×scale，DPI 越高半径越大，观感不变。
+    private const int DownsampleFactor = 4;
+    private const int BoxPasses = 3;
+    private const float TargetSigmaDip = 32f;
+
     /// <summary>缩小 → 多遍盒式模糊（近似高斯）→ 向 <paramref name="tint"/> 压暗 → 位图。</summary>
-    private static WriteableBitmap Blur(byte[] pixels, int w, int h, double dim, Color tint, int detail)
+    private static WriteableBitmap Blur(byte[] pixels, int w, int h, double dim, Color tint, double scale)
     {
-        // 物理像素上的收缩倍数：detail 2 = 轻磨砂（面积大、要保留页面轮廓），0 = 弹层默认
-        var factor = detail >= 2 ? 2 : 4;
-        var radius = detail >= 2 ? 4 : 3;
-        var passes = detail >= 1 ? 2 : 3;
+        var factor = DownsampleFactor;
+        var passes = BoxPasses;
+        // 3 遍盒式模糊的等效 σ ≈ r：由 (2r+1)² ≈ 4σ² 反解 r = (√(4σ²+1)−1)/2
+        var sigmaSmall = TargetSigmaDip * Math.Max(1.0, scale) / factor;
+        var radius = Math.Max(1, (int)Math.Round((Math.Sqrt(4 * sigmaSmall * sigmaSmall + 1) - 1) / 2));
 
         var sw = Math.Max(2, w / factor);
         var sh = Math.Max(2, h / factor);

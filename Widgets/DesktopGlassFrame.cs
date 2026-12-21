@@ -141,6 +141,9 @@ internal sealed class DesktopGlassFrame : IDisposable
             {
                 // 卡片只借宿主的模糊与投影，不参与分区统一层的全局参数维护
                 ApplyGlobalAppearance = false,
+                // 磨砂宿主紧跟在自己卡片正下方（高于其它卡片）：卡片拖到别的组件上方时，
+                // HostBackdrop 采到的才是下面那张卡，才能实时透出模糊；
+                // 把宿主也沉到全部卡片之下会采不到被压住的组件，拖起来的卡变成半透明裸底。
                 OwnerRestored = () => Dispatcher.UIThread.Post(() =>
                 {
                     if (_closed) return;
@@ -233,6 +236,9 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>当前窗口是否设过 RGN 圆角区域（只在走 RGN 路径时 true，撤销时避免无谓的 SetWindowRgn）。</summary>
     private bool _shapeClipped;
 
+    /// <summary>磨砂宿主窗口句柄（没有宿主时为零）；投影锚点要把底板也算进卡片带里。</summary>
+    internal nint HostHandle => _host?.WindowHandle ?? nint.Zero;
+
     /// <summary>把卡片矩形同步给玻璃宿主：宿主自己会做几何去重，拖动里每帧调用也不会重采背景。</summary>
     internal bool Sync()
     {
@@ -289,6 +295,9 @@ internal sealed class DesktopGlassFrame : IDisposable
                 {
                     ShadowOnly = true,
                     ApplyGlobalAppearance = false,
+                    // 投影永远沉到全部卡片和磨砂底板之下：夹在两张卡之间会把下面那张卡压暗
+                    SinkBelowCards = true,
+                    ZAnchorSource = DesktopHost.DeepestCardLayerHandle,
                 };
                 _shadow.SetShadow(0.30f, 48f, 18f);
             }
@@ -462,7 +471,15 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>松手：把宿主摆到落点矩形、打开磨砂并补采一次背景（只在这一下付一次重采的代价）。</summary>
     internal void EndDragLite()
     {
-        if (!_dragLite) return;
+        if (!_dragLite)
+        {
+            // Win11 不降载：拖动期间 WndProc 跳过了逐帧的 Sync / 重钉，松手这一拍必须补一次对账，
+            // 否则宿主可能停在最后预判点，或者翻到卡片上面把内容盖成一块模糊底板。
+            if (_closed) return;
+            Sync();
+            RepinBehindOwner();
+            return;
+        }
         _dragLite = false;
 
         var h = _handle();

@@ -3547,12 +3547,14 @@ public partial class AiChatVm : ObservableObject
             await client.RunSceneAsync(scene);
             bubble.FinishTool(true);
             _log?.Invoke($"[AI] 执行场景「{name}」：完成");
+            SceneRunNotification.Done(scene);
             if (_refresh is { } refresh) await refresh();
         }
         catch (Exception ex)
         {
             bubble.FinishTool(false);
             _log?.Invoke($"[AI] 执行场景「{name}」：失败 {ex.Message}");
+            SceneRunNotification.Failed(scene, ex.Message);
             throw;
         }
     }

@@ -751,6 +751,23 @@
                                           Data="M5.2,6 H18.8 A2.6,2.6 0 0 1 21.4,8.6 V15.4 A2.6,2.6 0 0 1 18.8,18 H5.2 A2.6,2.6 0 0 1 2.6,15.4 V8.6 A2.6,2.6 0 0 1 5.2,6 Z M8.6,12 H15.4" />
                                 </Panel>
                             </Viewbox>
+                            <!-- 灯具：换成灯泡图标，和全局那份同形（圆灯身 + 两道灯口，开着时填暖黄并带光晕） -->
+                            <Viewbox Name="BulbIcons" Width="21" Height="21" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="False">
+                                <Panel Width="24" Height="24">
+                                    <Ellipse Name="BulbGlow" Width="22" Height="22"
+                                             Fill="{DynamicResource LampGlowBrush}"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                                             Margin="0,0,0,5" IsVisible="False" />
+                                    <Path Name="BulbGlass"
+                                          Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                                          StrokeJoin="Round" Data="{StaticResource GeoBulbGlass}" />
+                                    <Path Name="BulbBase"
+                                          Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                                          StrokeLineCap="Round" Data="{StaticResource GeoBulbBase}" />
+                                </Panel>
+                            </Viewbox>
                         </Panel>
                     </Border>
                 </ControlTemplate>
@@ -782,6 +799,12 @@
             <Setter Property="IsVisible" Value="False" />
         </Style>
         <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.key /template/ Viewbox#KeyIcons">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.lamp /template/ Viewbox#PowerIcons">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.lamp /template/ Viewbox#BulbIcons">
             <Setter Property="IsVisible" Value="True" />
         </Style>
         <!-- 圆盘底色过渡与悬停压暗：与全局那份同档 -->
@@ -1086,9 +1109,10 @@
                                             <Grid Grid.Column="2" MinWidth="32">
                                                 <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                                               Classes.key="{Binding CardPowerIsKey}"
+                                                              Classes.lamp="{Binding IsLightLike}"
                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
                                                               IsVisible="{Binding ShowCardPower}"
-                                                              IsChecked="{Binding IsOn}" IsEnabled="{Binding !IsBusy}"
+                                                              IsChecked="{Binding CardPowerChecked}" IsEnabled="{Binding !IsBusy}"
                                                               ToolTip.Tip="{Binding CardPowerTip}"
                                                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
                                                               CommandParameter="{Binding}" />
@@ -1286,10 +1310,11 @@
                                             <Grid Grid.Column="2" MinWidth="26">
                                                 <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                                               Classes.key="{Binding CardPowerIsKey}"
+                                                              Classes.lamp="{Binding IsLightLike}"
                                                               Width="26" Height="26"
                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
                                                               IsVisible="{Binding ShowCardPower}"
-                                                              IsChecked="{Binding IsOn}" IsEnabled="{Binding !IsBusy}"
+                                                              IsChecked="{Binding CardPowerChecked}" IsEnabled="{Binding !IsBusy}"
                                                               ToolTip.Tip="{Binding CardPowerTip}"
                                                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
                                                               CommandParameter="{Binding}" />

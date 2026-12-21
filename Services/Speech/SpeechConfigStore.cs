@@ -51,9 +51,9 @@ public static class SpeechEngines
 
     public static IReadOnlyList<SpeechEngine> All { get; } =
     [
-        new(DurationKey, "Doubao Stream 2.0 · Hourly", "volc.seedasr.sauc.duration",
+        new(DurationKey, "豆包流式 2.0 · 小时版", "volc.seedasr.sauc.duration",
             VolcAsrProtocol.UrlAsync, VolcConsole, "按小时计费，每月有免费额度，个人日常用这个"),
-        new(ConcurrentKey, "Doubao Stream 2.0 · Concurrent", "volc.seedasr.sauc.concurrent",
+        new(ConcurrentKey, "豆包流式 2.0 · 并发版", "volc.seedasr.sauc.concurrent",
             VolcAsrProtocol.UrlAsync, VolcConsole, "按并发路数计费，多人同时说话才需要"),
     ];
 

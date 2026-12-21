@@ -21,23 +21,49 @@
         </Style>
         <Style Selector="Border.OptionRow Border.DropTip">
             <Setter Property="IsVisible" Value="False" />
-            <Setter Property="Height" Value="2.5" />
             <Setter Property="CornerRadius" Value="1.25" />
-            <Setter Property="Margin" Value="12,0" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="Background" Value="{DynamicResource Accent2FadeBrush}" />
             <Setter Property="ZIndex" Value="20" />
         </Style>
         <Style Selector="Border.OptionRow Border.DropTip.top">
+            <Setter Property="Height" Value="2.5" />
+            <Setter Property="Margin" Value="12,0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="VerticalAlignment" Value="Top" />
         </Style>
         <Style Selector="Border.OptionRow Border.DropTip.bottom">
+            <Setter Property="Height" Value="2.5" />
+            <Setter Property="Margin" Value="12,0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="VerticalAlignment" Value="Bottom" />
+        </Style>
+        <Style Selector="Border.OptionRow Border.DropTip.left">
+            <Setter Property="Width" Value="2.5" />
+            <Setter Property="Margin" Value="0,8" />
+            <Setter Property="VerticalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+        <Style Selector="Border.OptionRow Border.DropTip.right">
+            <Setter Property="Width" Value="2.5" />
+            <Setter Property="Margin" Value="0,8" />
+            <Setter Property="VerticalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
         </Style>
         <Style Selector="Border.OptionRow.dropbefore Border.DropTip.top">
             <Setter Property="IsVisible" Value="True" />
         </Style>
         <Style Selector="Border.OptionRow.dropafter Border.DropTip.bottom">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <!-- 双列排布时一行里左右两张卡并排，落点线改画在目标卡的左沿 / 右沿，
+             和从左到右、从上到下的阅读顺序对得上 -->
+        <Style Selector="Border.OptionRow.flow-x Border.DropTip.top, Border.OptionRow.flow-x Border.DropTip.bottom">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Border.OptionRow.flow-x.dropbefore Border.DropTip.left">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="Border.OptionRow.flow-x.dropafter Border.DropTip.right">
             <Setter Property="IsVisible" Value="True" />
         </Style>
         <!-- 每行右侧的两枚去处开关：首页 / 桌面。文字自带标签，不用再在图例里解释谁是谁；
@@ -84,19 +110,21 @@
         </Style>
     </UserControl.Styles>
     <UserControl.Resources>
-        <!-- 一行卡片选项：左边抓手拖动排序，中间一行说明，右边开关。大卡、小卡两列共用这一份。
+        <!-- 一行卡片选项：左边抓手拖动排序，中间一行说明，右边开关。大卡、小卡两段共用这一份。
              卡片自身不带 Padding（内距挪到内部 Grid 上），Panel 的原点才是卡片左上角，
-             贴 Top / Bottom 的落点线才不会压进文字区。 -->
+             贴边的落点线才不会压进文字区。 -->
         <DataTemplate x:Key="TrendCardOptionTemplate" x:DataType="m:TrendCardOptionItem">
             <Border Name="OptionRow" Classes="Card OptionRow" Padding="0">
                 <Panel>
                     <Border Classes="DropTip top" />
                     <Border Classes="DropTip bottom" />
+                    <Border Classes="DropTip left" />
+                    <Border Classes="DropTip right" />
                     <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="12,10">
-                        <!-- 六点抓手：按住就能在所在的这一列里上下拖动，松手后顺序立即写回首页 -->
+                        <!-- 六点抓手：按住就能拖动排序，松手后顺序立即写回首页 -->
                         <Border Name="Grip" Width="18" Margin="0,0,8,0"
                                 Background="Transparent" Cursor="SizeAll"
-                                ToolTip.Tip="按住拖动，调整这一列里卡片的顺序">
+                                ToolTip.Tip="按住拖动，调整卡片的顺序">
                             <Grid Width="8" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"
                                   ColumnDefinitions="*,*" RowDefinitions="*,*,*">
                                 <Ellipse Grid.Row="0" Grid.Column="0" Width="2.4" Height="2.4"
@@ -200,35 +228,44 @@
                 <TextBlock Text="首页「数据看板」当前整体隐藏：下面的「首页」开关先停用，它只决定重新打开后显示哪些卡；「桌面」照常可用。"
                            FontSize="12.5" TextWrapping="Wrap" />
             </Border>
-            <!-- 左右两列：左列大卡、右列空气小卡。首页上它们本来就在两处，拖动排序也各管各的。
-                 右列比左列窄得有限：每行右侧要摆「首页」「桌面」两枚开关，右列太窄时说明会被挤成两行
-                 （甲醛、TVOC 这类带单位的说明尤其明显），留够一行文字的宽度再让开关站住。 -->
-            <Grid ColumnDefinitions="*,12,364">
-                <StackPanel Grid.Column="0" Spacing="8">
+            <!-- 上下两段：上面大卡、下面空气小卡。首页上它们本来就在两处，拖动排序也各管各的；
+                 每段内部一行排两张，同类卡片再多也按阅读顺序从左到右、从上到下排。 -->
+            <StackPanel Spacing="16">
+                <StackPanel Spacing="8">
                     <TextBlock Text="大卡" FontSize="12.5" FontWeight="Normal" Margin="2,0,0,0"
                                Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                     <ItemsControl x:Name="BigCardOptionsList" ItemsSource="{Binding BigTrendCardOptions}"
                                   ItemTemplate="{StaticResource TrendCardOptionTemplate}">
+                        <ItemsControl.Styles>
+                            <Style Selector="ContentPresenter">
+                                <Setter Property="Margin" Value="0,0,10,8" />
+                            </Style>
+                        </ItemsControl.Styles>
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <StackPanel Spacing="8" />
+                                <UniformGrid Columns="2" />
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
                     </ItemsControl>
                 </StackPanel>
-                <StackPanel Grid.Column="2" Spacing="8">
+                <StackPanel Spacing="8">
                     <TextBlock Text="小卡" FontSize="12.5" FontWeight="Normal" Margin="2,0,0,0"
                                Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                     <ItemsControl x:Name="SmallCardOptionsList" ItemsSource="{Binding SmallTrendCardOptions}"
                                   ItemTemplate="{StaticResource TrendCardOptionTemplate}">
+                        <ItemsControl.Styles>
+                            <Style Selector="ContentPresenter">
+                                <Setter Property="Margin" Value="0,0,10,8" />
+                            </Style>
+                        </ItemsControl.Styles>
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <StackPanel Spacing="8" />
+                                <UniformGrid Columns="2" />
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
                     </ItemsControl>
                 </StackPanel>
-            </Grid>
+            </StackPanel>
         </StackPanel>
     </ctl:DialogPopup>
     <!-- 全部卡片被关掉时的重点提示：点「完成」或关闭编辑弹窗都要先过这一层 -->

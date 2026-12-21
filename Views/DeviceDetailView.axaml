@@ -6,6 +6,7 @@
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              xmlns:views="clr-namespace:MiHomeHub.Views"
              xmlns:svc="clr-namespace:MiHomeHub.Services"
+             xmlns:tuya="clr-namespace:MiHomeHub.Services.ThirdParty.Tuya"
              x:Class="MiHomeHub.Views.DeviceDetailView"
              x:DataType="vm:MainViewModel">
     <!-- 色温量程的手输框已并入 ctl:NumberStepper（数值、输入框、单位单标那一套都在控件里），
@@ -186,6 +187,81 @@
         </Style>
         <Style Selector="Button.SegBtn.CamRec:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="#33E2483D" />
+        </Style>
+        <!-- 扫地机清洁模式：三张并排的小卡，选中的整块换成主色渐变、图标文字一起翻白；
+             模式是这块卡里最主要的一次选择，所以给它比档位条更重的视觉权重 -->
+        <Style Selector="Button.VacMode">
+            <Setter Property="Height" Value="68" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="14"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.VacMode:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.VacMode:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.VacMode.is-on">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Foreground" Value="White" />
+            <!-- 标签字重挂在按钮上、内容里绑定过来：底色一变，字重也跟着加重 -->
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.VacMode.is-on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+        </Style>
+        <!-- 选中卡浮一层同色光晕：三张平铺时靠光晕把「当前这张」从一排卡里拎出来 -->
+        <Style Selector="Button.VacMode.is-on /template/ Border#Bd">
+            <Setter Property="BoxShadow" Value="0 6 18 0 #667C5CFC" />
+        </Style>
+        <!-- 下发期间整排禁用：避免设备还没回包就连点两次，也顺带当加载态的底 -->
+        <Style Selector="Button.VacMode:disabled">
+            <Setter Property="Opacity" Value="0.6" />
+        </Style>
+        <!-- 动作条四段（开始清扫 / 暂停 / 回充 / 找机）：直接复用 SegBtn，与下面的档位条
+             同一种段落语言——主段靠 is-on 拿主色渐变与白字，次段是 SegBtn 的透明底、
+             悬停才浮出浅紫，不再是一排各自带描边的深色块。
+             这里只补 SegBtn 没有的三样：段间过渡、主段按压反馈、整排禁用态 -->
+        <Style Selector="Button.SegBtn.VacAction">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.SegBtn.VacActionPrimary:pointerover">
+            <Setter Property="Opacity" Value="0.92" />
+        </Style>
+        <Style Selector="Button.SegBtn.VacActionPrimary:pressed">
+            <Setter Property="Opacity" Value="0.8" />
+        </Style>
+        <Style Selector="Button.SegBtn.VacAction:disabled">
+            <Setter Property="Opacity" Value="0.45" />
         </Style>
         <!-- 音箱播放键：中间一颗 44 圆的品牌紫渐变主键，是这块卡唯一的高对比色块；
              两侧的上一曲 / 下一曲只留一枚 34 圆的透明热区，悬停才浮出浅紫，
@@ -675,6 +751,376 @@
         <Style Selector="Button.DrActionTile:disabled">
             <Setter Property="Opacity" Value="0.45" />
         </Style>
+        <!-- ===== 兜底设备面板（动作分组 / 耗材格 / 状态读数格）===== -->
+        <Style Selector="Border.PropValuePill">
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.PropValuePill TextBlock">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <!-- 快捷操作 › 主色大按钮 -->
+        <Style Selector="Button.DrActHero">
+            <Setter Property="Height" Value="78" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="16" Background="{DynamicResource MainActionBrush}"
+                            Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Border Name="Hov" CornerRadius="16" Background="#16FFFFFF" Opacity="0" IsHitTestVisible="False">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DrActHero:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.DrActHero:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <!-- 快捷操作 › 主操作右侧方钮 -->
+        <Style Selector="Button.DrActTile">
+            <Setter Property="Height" Value="78" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="Background" Value="{DynamicResource SubCardBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="16" Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DrActTile:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.DrActTile:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <Style Selector="Border.DrActTileIcon">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.DrActTileIcon Path">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Border.DrActTileIcon.blue">
+            <Setter Property="Background" Value="{DynamicResource BlueSoftBrush}" />
+        </Style>
+        <Style Selector="Border.DrActTileIcon.blue Path">
+            <Setter Property="Stroke" Value="{DynamicResource BlueBrush}" />
+        </Style>
+        <Style Selector="Border.DrActTileIcon.amber">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+        </Style>
+        <Style Selector="Border.DrActTileIcon.amber Path">
+            <Setter Property="Stroke" Value="{DynamicResource AmberBrush}" />
+        </Style>
+        <!-- 快捷操作 › 分组双列动作行 -->
+        <Style Selector="Button.DrActRow">
+            <Setter Property="Height" Value="42" />
+            <Setter Property="Margin" Value="0,0,8,8" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="Background" Value="{DynamicResource SubCardBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="12" Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DrActRow:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.DrActRow:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Button.DrActRow:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <Style Selector="Border.DrActRowIcon">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.DrActRowIcon Path">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Border.DrActRowIcon.blue">
+            <Setter Property="Background" Value="{DynamicResource BlueSoftBrush}" />
+        </Style>
+        <Style Selector="Border.DrActRowIcon.blue Path">
+            <Setter Property="Stroke" Value="{DynamicResource BlueBrush}" />
+        </Style>
+        <Style Selector="Border.DrActRowIcon.amber">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+        </Style>
+        <Style Selector="Border.DrActRowIcon.amber Path">
+            <Setter Property="Stroke" Value="{DynamicResource AmberBrush}" />
+        </Style>
+        <!-- 耗材 / 电量：两列进度格 -->
+        <Style Selector="Border.ConsTile">
+            <Setter Property="Background" Value="{DynamicResource SubCardBrush}" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="Padding" Value="10,10,11,11" />
+            <Setter Property="Margin" Value="0,0,8,8" />
+        </Style>
+        <Style Selector="Border.ConsTileIcon">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.ConsTileIcon Path">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Border.ConsTile.is-low Border.ConsTileIcon">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+        </Style>
+        <Style Selector="Border.ConsTile.is-low Border.ConsTileIcon Path">
+            <Setter Property="Stroke" Value="{DynamicResource AmberBrush}" />
+        </Style>
+        <Style Selector="Border.ConsTile TextBlock.ConsName">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.ConsTile TextBlock.ConsVal">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.ConsTile.is-low TextBlock.ConsVal">
+            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
+        </Style>
+        <!-- 状态读数格（家电状态 / 剩余时间） -->
+        <Style Selector="Border.StatTile">
+            <Setter Property="Background" Value="{DynamicResource SubCardBrush}" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="Padding" Value="11,10,11,11" />
+        </Style>
+        <Style Selector="TextBlock.StatTileLabel">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.StatTileValue">
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <!-- 喂食器 › 份数格：等宽小方块，选中整块换成主色渐变 -->
+        <Style Selector="Button.PortionTile">
+            <Setter Property="Height" Value="40" />
+            <Setter Property="Margin" Value="0,0,8,8" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="Background" Value="{DynamicResource SubCardBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="12" Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PortionTile:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.PortionTile:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Button.PortionTile.is-on">
+            <Setter Property="Background" Value="{DynamicResource MainActionBrush}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.PortionTile.is-on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource MainActionBrush}" />
+        </Style>
+        <Style Selector="Button.PortionTile.is-on:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource MainActionBrush}" />
+        </Style>
+        <Style Selector="Button.PortionTile:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <!-- 喂食计划编辑 › 星期小方块：7 列等宽，选中铺主色 -->
+        <Style Selector="Button.DayChip">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource SubCardBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DayChip:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.DayChip:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Button.DayChip.is-on">
+            <Setter Property="Background" Value="{DynamicResource MainActionBrush}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.DayChip.is-on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource MainActionBrush}" />
+        </Style>
+        <Style Selector="Button.DayChip.is-on:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource MainActionBrush}" />
+        </Style>
+        <!-- 喂食记录 › 每天的标题按钮：整行可点，点一下展开 / 收起当天记录 -->
+        <Style Selector="Button.LogDayHead">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="12,9" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="12" Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalContentAlignment="Stretch"
+                                          VerticalContentAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.LogDayHead:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#0FFFFFFF" />
+        </Style>
+        <Style Selector="Button.LogDayHead:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <!-- 喂食记录 › 条目：圆点区分自动 / 手动，右侧份数胶囊 -->
+        <Style Selector="Ellipse.LogDot">
+            <Setter Property="Fill" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Ellipse.LogDot.manual">
+            <Setter Property="Fill" Value="{DynamicResource AmberBrush}" />
+        </Style>
+        <Style Selector="Border.LogPortion">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.LogPortion TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Border.LogPortion.manual">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+        </Style>
+        <Style Selector="Border.LogPortion.manual TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
+        </Style>
+        <!-- 喂食计划 › 保存回执胶囊：成功主色，失败警告色 -->
+        <Style Selector="Border.PlanNotice">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.PlanNotice TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Border.PlanNotice.is-error">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+        </Style>
+        <Style Selector="Border.PlanNotice.is-error TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
+        </Style>
         <!-- 实时画面的提示卡：一套排版，语气只换配色（默认琥珀＝阻断，notice＝中性） -->
         <Style Selector="Border.CamNote">
             <Setter Property="CornerRadius" Value="12" />
@@ -780,6 +1226,104 @@
                         Command="{Binding ResetCardMetricsCommand}" />
             </Grid>
         </StackPanel>
+        <!-- 设备状态 / 耗材：放首屏最上面，一眼先看到电量与在线状态；电量单独画圆环，其余铺两列进度格 -->
+        <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasConsumables}">
+            <StackPanel Spacing="10">
+                <!-- 有电量项：电量环 + 在线状态 -->
+                <StackPanel Spacing="12" IsVisible="{Binding HasDrawerBatteryConsumable}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                            <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoBolt}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="设备状态" FontSize="14" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Grid.Column="2" FontSize="11.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text3Brush}"
+                                   Text="{Binding DrawerDevice.IsOnline, Converter={StaticResource BoolText}, ConverterParameter='在线|离线'}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <Grid Width="58" Height="58">
+                            <ctl:CircularProgress Width="58" Height="58" Thickness="5"
+                                                  Value="{Binding DrawerBatteryConsumable.Fraction}"
+                                                  TrackBrush="{DynamicResource Surface5Brush}"
+                                                  FillBrush="{DynamicResource MainActionBrush}" />
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="1">
+                                <TextBlock Text="{Binding DrawerBatteryConsumable.ValueText}" FontSize="13.5"
+                                           FontWeight="Bold" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="电量" FontSize="9" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                            </StackPanel>
+                        </Grid>
+                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.IsOnline}"
+                                         VerticalAlignment="Center" />
+                                <TextBlock FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Text="{Binding DrawerDevice.IsOnline, Converter={StaticResource BoolText}, ConverterParameter='设备在线|设备离线'}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+                <!-- 没有电量项时保留原标题 -->
+                <TextBlock Text="耗材" FontSize="14" FontWeight="SemiBold"
+                           IsVisible="{Binding !HasDrawerBatteryConsumable}"
+                           Foreground="{DynamicResource TextBrush}" />
+                <StackPanel Spacing="8" IsVisible="{Binding HasDrawerOtherConsumables}">
+                    <TextBlock Text="耗材寿命" FontSize="11.5" Margin="2,0,0,0"
+                               Foreground="{DynamicResource Text3Brush}"
+                               IsVisible="{Binding HasDrawerBatteryConsumable}" />
+                    <ItemsControl ItemsSource="{Binding DrawerOtherConsumables}" Margin="0,0,-8,-8">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="2" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:ConsumableState">
+                                <Border Classes="ConsTile" Classes.is-low="{Binding IsLow}">
+                                    <StackPanel Spacing="8">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <Border Classes="ConsTileIcon">
+                                                    <Viewbox Width="11" Height="11" Stretch="Uniform"
+                                                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                        <Canvas Width="24" Height="24">
+                                                            <Path Data="{Binding IconKey, Converter={StaticResource SpecIcon}}"
+                                                                  StrokeThickness="2.4" StrokeLineCap="Round" StrokeJoin="Round"
+                                                                  Fill="Transparent" />
+                                                        </Canvas>
+                                                    </Viewbox>
+                                                </Border>
+                                                <TextBlock Classes="ConsName" Text="{Binding Desc}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Classes="ConsVal" Text="{Binding ValueText}" />
+                                        </Grid>
+                                        <Grid Height="4">
+                                            <ctl:BarGauge Height="4" Value="{Binding Fraction}" IsVisible="{Binding !IsLow}"
+                                                          TrackBrush="{DynamicResource Surface5Brush}"
+                                                          FillBrush="{DynamicResource MainActionBrush}" />
+                                            <ctl:BarGauge Height="4" Value="{Binding Fraction}" IsVisible="{Binding IsLow}"
+                                                          TrackBrush="{DynamicResource Surface5Brush}"
+                                                          FillBrush="{DynamicResource AmberBrush}" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </Border>
         <!-- 路由器：先给连接状态，再把 WiFi / 访客 WiFi / 指示灯 / 双频合一 四枚常用开关摆出来。
              云端读不到的行保持「—」，但开关仍可直接下发，不因为读不回就把控制也锁死 -->
         <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.HasRouterPanel}">
@@ -1084,16 +1628,718 @@
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding DrawerDevice.ShowPowerCard}"
                 IsEnabled="{Binding DrawerDevice.IsOnline}">
-            <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="{Binding DrawerDevice.PowerCardTitle}" FontSize="14" FontWeight="SemiBold"
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                    <Viewbox Width="17" Height="17" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Canvas Width="24" Height="24">
+                            <Path Data="{StaticResource GeoPower}"
+                                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
+                                  StrokeLineCap="Round" StrokeJoin="Round" />
+                        </Canvas>
+                    </Viewbox>
+                </Border>
+                <TextBlock Grid.Column="1" Text="{Binding DrawerDevice.PowerCardTitle}" FontSize="14" FontWeight="SemiBold"
                            VerticalAlignment="Center"
                            Foreground="{DynamicResource TextBrush}" />
-                <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                               IsChecked="{Binding DrawerDevice.IsOn, Mode=TwoWay}"
                               IsEnabled="{Binding !DrawerDevice.IsBusy}"
                               Command="{Binding ToggleDeviceCommand}"
                               CommandParameter="{Binding DrawerDevice}" />
             </Grid>
+        </Border>
+        <!-- 设备自带的独立照明（净烟机等）：它不是整机电源，单独给一枚开关，不用把整台标成灯具 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasAuxLights}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <ItemsControl ItemsSource="{Binding DrawerDevice.AuxLights}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:AuxLightState">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                                <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoLight}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                              StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <TextBlock Grid.Column="1" Text="{Binding Label}" FontSize="14" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding IsOn, Mode=TwoWay}"
+                                          IsEnabled="{Binding !IsBusy}"
+                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleAuxLightCommand}"
+                                          CommandParameter="{Binding}" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
+        <!-- 喂食器（涂鸦这类）：喂食 / 喂食计划 / 喂食记录 各占一张独立卡片，不挤在同一张里 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasFeederPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="11">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                        <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource GeoBowl}"
+                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock Grid.Column="1" Text="喂食" FontSize="14" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                    <Button Grid.Column="2" Classes="BtnPrimary" Height="30" Padding="14,0" FontSize="12.5"
+                            Content="立即喂食" VerticalAlignment="Center"
+                            IsVisible="{Binding DrawerDevice.HasFeederPortions}"
+                            IsEnabled="{Binding !DrawerDevice.FeederBusy}"
+                            Command="{Binding FeedNowCommand}" />
+                </Grid>
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.HasFeederPortions}">
+                    <TextBlock Classes="Hint" Text="份数" Margin="2,0,0,0" />
+                    <ItemsControl ItemsSource="{Binding DrawerDevice.FeederPortions}" Margin="0,0,-8,-8">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="5" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:FeederPortionVm">
+                                <Button Classes="PortionTile" Classes.is-on="{Binding IsSelected}"
+                                        Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SelectFeederPortionCommand}"
+                                        CommandParameter="{Binding}">
+                                    <TextBlock Text="{Binding Label}" FontSize="12.5" FontWeight="Medium"
+                                               Foreground="{Binding $parent[Button].Foreground}" />
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+                <!-- 喂食状态 / 充电中：只读规格行铺两列读数格，值随轮询刷新 -->
+                <ItemsControl ItemsSource="{Binding DrawerFeederStatusProps}"
+                              ItemTemplate="{StaticResource SpecStatTileTemplate}"
+                              Margin="0,0,-8,-8">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="2" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+        <!-- 喂食计划：单独一张卡片，meal_plan 原始 DP 解出来的时间表；可编辑时右上角给「编辑」，点开在卡片内直接改 -->
+        <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasFeederPanel}">
+            <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <Border Width="24" Height="24" CornerRadius="8" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                            <Viewbox Width="12" Height="12" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoClock}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.4"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="喂食计划" FontSize="13" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Classes="BtnGhost" Height="24" Padding="10,0" FontSize="11.5"
+                                    Content="编辑"
+                                    IsVisible="{Binding !DrawerDevice.IsEditingFeederPlan}"
+                                    IsEnabled="{Binding DrawerDevice.CanEditFeederPlan}"
+                                    Command="{Binding StartEditFeederPlanCommand}" />
+                            <Button Classes="BtnGhost" Height="24" Padding="10,0" FontSize="11.5"
+                                    Content="取消"
+                                    IsVisible="{Binding DrawerDevice.IsEditingFeederPlan}"
+                                    Command="{Binding CancelEditFeederPlanCommand}" />
+                            <Button Classes="BtnPrimary" Height="24" Padding="12,0" FontSize="11.5"
+                                    Content="保存"
+                                    IsVisible="{Binding DrawerDevice.IsEditingFeederPlan}"
+                                    IsEnabled="{Binding !DrawerDevice.FeederPlanBusy}"
+                                    Command="{Binding SaveFeederPlanCommand}" />
+                        </StackPanel>
+                    </Grid>
+                    <!-- 读态：一行一个时间点（时间徽章 / 星期 / 份数胶囊），直接排在卡片里 -->
+                    <StackPanel Spacing="7" IsVisible="{Binding !DrawerDevice.IsEditingFeederPlan}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.FeederPlanItems}"
+                                      IsVisible="{Binding DrawerDevice.HasFeederPlan}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="tuya:TuyaFeederPlanItem">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,4">
+                                            <Border MinWidth="42" Height="26" CornerRadius="9" Padding="7,0"
+                                                    Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding TimeText}" FontSize="11" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Accent2Brush}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                            <TextBlock Grid.Column="1" Text="{Binding DaysText}" FontSize="12.5"
+                                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <Border Grid.Column="2" CornerRadius="8" Padding="8,3"
+                                                    Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding PortionText}" FontSize="10.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Accent2Brush}" />
+                                            </Border>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        <TextBlock Classes="Hint" Margin="2,0,0,0" TextWrapping="Wrap"
+                                   Text="{Binding DrawerDevice.FeederPlanPlaceholder}"
+                                   IsVisible="{Binding !DrawerDevice.HasFeederPlan}" />
+                    </StackPanel>
+                    <!-- 编辑态：逐条改时间 / 份数 / 星期，保存后整包编码成 meal_plan 下发 -->
+                    <StackPanel Spacing="8" IsVisible="{Binding DrawerDevice.IsEditingFeederPlan}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.FeederPlanDraft}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="8" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:FeederPlanEntryVm">
+                                    <Border Classes="DrSubCard" Padding="10,8">
+                                        <StackPanel Spacing="8">
+                                            <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                                                <ctl:TimeWheelPicker Width="94"
+                                                                     SelectedTime="{Binding Time, Mode=TwoWay}" />
+                                                <ctl:NumberStepper Grid.Column="1"
+                                                                   Value="{Binding Portion, Mode=TwoWay}"
+                                                                   Minimum="1" Maximum="10" Step="1" Unit="份"
+                                                                   ValueWidth="22" ValueFontSize="12.5" />
+                                                <Button Grid.Column="3" Classes="BtnGhost"
+                                                        Height="26" Padding="8,0" FontSize="11"
+                                                        Content="移除" VerticalAlignment="Center"
+                                                        Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RemoveFeederPlanEntryCommand}"
+                                                        CommandParameter="{Binding}" />
+                                            </Grid>
+                                            <ItemsControl ItemsSource="{Binding Days}" Margin="0,0,-4,0">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <UniformGrid Columns="7" />
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="m:FeederDayVm">
+                                                        <Button Classes="DayChip" Classes.is-on="{Binding IsOn}"
+                                                                Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleFeederDayCommand}"
+                                                                CommandParameter="{Binding}">
+                                                            <TextBlock Text="{Binding Label}" FontSize="11.5"
+                                                                       FontWeight="Medium"
+                                                                       Foreground="{Binding $parent[Button].Foreground}" />
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="11.5"
+                                HorizontalAlignment="Left"
+                                Content="＋ 添加一条" Command="{Binding AddFeederPlanEntryCommand}" />
+                        <!-- 校验 / 保存失败提示（成功 / 取消后回到读态，由下方回执胶囊显示） -->
+                        <TextBlock Classes="Hint" TextWrapping="Wrap"
+                                   Text="{Binding DrawerDevice.FeederPlanMessage}"
+                                   IsVisible="{Binding DrawerDevice.FeederPlanMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    </StackPanel>
+                    <!-- 保存回执（非编辑态）：成功走主色胶囊，失败走警告色胶囊 -->
+                    <Border Classes="PlanNotice" Classes.is-error="{Binding DrawerDevice.FeederPlanNoticeIsError}"
+                            CornerRadius="8" Padding="9,4" HorizontalAlignment="Left"
+                            IsVisible="{Binding DrawerDevice.ShowFeederPlanNotice}">
+                        <TextBlock Text="{Binding DrawerDevice.FeederPlanMessage}" FontSize="11" TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
+        </Border>
+        <!-- 喂食记录：单独一张卡片；默认不自动拉取，中间点「点击查看」再读云端；之后按月份 → 天折叠，右上角可刷新 -->
+        <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasFeederPanel}">
+            <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <Border Width="24" Height="24" CornerRadius="8" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                            <Viewbox Width="13" Height="13" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoBowl}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="喂食记录" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="{Binding DrawerDevice.FeederLogCount, StringFormat='{}{0} 条'}"
+                                       FontSize="10.5" Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center"
+                                       IsVisible="{Binding DrawerDevice.HasFeederLogs}" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="BtnGhost" Height="24" Padding="10,0" FontSize="11.5"
+                                Content="刷新"
+                                IsVisible="{Binding DrawerDevice.HasFeederLogs}"
+                                IsEnabled="{Binding !DrawerDevice.FeederHistoryBusy}"
+                                Command="{Binding LoadFeederHistoryCommand}" />
+                    </Grid>
+                    <!-- 分组记录：月份标题 + 每天一张可折叠小卡 -->
+                    <StackPanel Spacing="6" IsVisible="{Binding DrawerDevice.HasFeederLogs}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.FeederLogMonths}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:FeederLogMonthVm">
+                                    <StackPanel Spacing="6" Margin="0,0,0,8">
+                                        <TextBlock Text="{Binding Title}" FontSize="10.5" FontWeight="Medium"
+                                                   Foreground="{DynamicResource Text3Brush}" Margin="3,0,0,0" />
+                                        <ItemsControl ItemsSource="{Binding Days}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Spacing="6" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="m:FeederLogDayVm">
+                                                    <Border Classes="DrSubCard" Padding="0" ClipToBounds="True">
+                                                        <StackPanel>
+                                                            <Button Classes="LogDayHead"
+                                                                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleFeederLogDayCommand}"
+                                                                    CommandParameter="{Binding}">
+                                                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                                                    <Viewbox Width="9" Height="9" Stretch="Uniform" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                                        <Canvas Width="24" Height="24">
+                                                                            <Path Data="{StaticResource GeoChevron}"
+                                                                                  IsVisible="{Binding IsExpanded}"
+                                                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="2.6"
+                                                                                  StrokeLineCap="Round" StrokeJoin="Round" />
+                                                                            <Path Data="{StaticResource GeoArrow}"
+                                                                                  IsVisible="{Binding IsCollapsed}"
+                                                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="2.6"
+                                                                                  StrokeLineCap="Round" StrokeJoin="Round" />
+                                                                        </Canvas>
+                                                                    </Viewbox>
+                                                                    <TextBlock Grid.Column="1" Text="{Binding DayTitle}" FontSize="12" FontWeight="Medium"
+                                                                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                                                                    <TextBlock Grid.Column="2" Text="{Binding Summary}" FontSize="10.5"
+                                                                               Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+                                                                </Grid>
+                                                            </Button>
+                                                            <ItemsControl ItemsSource="{Binding Entries}" IsVisible="{Binding IsExpanded}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate x:DataType="m:FeederLogEntry">
+                                                                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="13,0">
+                                                                            <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8" Margin="0,7">
+                                                                                <Ellipse Classes="LogDot" Classes.manual="{Binding IsManual}"
+                                                                                         Width="5" Height="5" VerticalAlignment="Center" />
+                                                                                <TextBlock Grid.Column="1" Text="{Binding TimeText}" FontSize="11"
+                                                                                           FontFamily="Consolas"
+                                                                                           Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                                                                                <TextBlock Grid.Column="2" Text="{Binding KindText}" FontSize="12"
+                                                                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                                                                                <Border Grid.Column="3" Classes="LogPortion" Classes.manual="{Binding IsManual}"
+                                                                                        CornerRadius="7" Padding="7,2" VerticalAlignment="Center">
+                                                                                    <TextBlock Text="{Binding PortionText}" FontSize="10.5" FontWeight="Medium" />
+                                                                                </Border>
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <!-- 云端保留期说明 -->
+                        <TextBlock Classes="Hint" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"
+                                   Text="云端仅保留近 7 天，更早的记录会自动存档在本机" />
+                    </StackPanel>
+                    <!-- 未查看：中间一个「点击查看」；读取中转圈文案，读不到时把原因放按钮上方 -->
+                    <Border Classes="DrSubCard" Padding="14,18" IsVisible="{Binding !DrawerDevice.HasFeederLogs}">
+                        <StackPanel Spacing="9" HorizontalAlignment="Center">
+                            <Border Width="34" Height="34" CornerRadius="12"
+                                    Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center">
+                                <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoBowl}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <TextBlock Classes="Hint" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="230"
+                                       Text="正在读取喂食记录…"
+                                       IsVisible="{Binding DrawerDevice.FeederHistoryBusy}" />
+                            <TextBlock Classes="Hint" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="230"
+                                       Text="{Binding DrawerDevice.FeederLogsMessage}"
+                                       IsVisible="{Binding DrawerDevice.FeederLogsMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                            <Button Classes="BtnPrimary" Height="30" Padding="20,0" FontSize="12"
+                                    HorizontalAlignment="Center" Content="点击查看"
+                                    IsVisible="{Binding !DrawerDevice.FeederHistoryBusy}"
+                                    Command="{Binding LoadFeederHistoryCommand}" />
+                        </StackPanel>
+                    </Border>
+                    <!-- 有记录时也可能有提示（比如刷新失败） -->
+                    <TextBlock Classes="Hint" Text="{Binding DrawerDevice.FeederLogsMessage}" TextWrapping="Wrap" Margin="2,0,0,0"
+                               IsVisible="{Binding DrawerDevice.HasFeederLogs}" />
+            </StackPanel>
+        </Border>
+        <!-- 家电（洗衣机 / 干衣机 / 蒸烤箱）：状态与剩余时间放首屏，前两者再给启动 / 暂停 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasAppliancePanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <!-- 左右布局：左边图标 + 状态读数，右边剩余时间与启动 / 暂停 -->
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                    <Viewbox Width="17" Height="17" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Canvas Width="24" Height="24">
+                            <Path Data="{StaticResource GeoClock}"
+                                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
+                                  StrokeLineCap="Round" StrokeJoin="Round" />
+                        </Canvas>
+                    </Viewbox>
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                    <TextBlock Text="设备状态" FontSize="11.5" Foreground="{DynamicResource Text3Brush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.ApplianceRunning}"
+                                 VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding DrawerDevice.ApplianceStatusText}" FontSize="16"
+                                   FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <StackPanel Spacing="2" VerticalAlignment="Center"
+                                IsVisible="{Binding DrawerDevice.HasApplianceRemain}">
+                        <TextBlock Classes="StatTileLabel" Text="剩余时间" HorizontalAlignment="Right" />
+                        <TextBlock Text="{Binding DrawerDevice.ApplianceRemainText}" FontSize="15"
+                                   FontWeight="SemiBold" Foreground="{DynamicResource Accent2Brush}"
+                                   HorizontalAlignment="Right" />
+                    </StackPanel>
+                    <Button Classes="BtnPrimary" Height="34" Padding="16,0" FontSize="13"
+                            Content="{Binding DrawerDevice.ApplianceStartPauseLabel}"
+                            IsVisible="{Binding DrawerDevice.CanStartPause}" VerticalAlignment="Center"
+                            IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                            Command="{Binding StartPauseDeviceCommand}"
+                            CommandParameter="{Binding DrawerDevice}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+        <!-- 洗衣机 / 干衣机高级参数（试验）：改洗涤参数再启动，设备不接受会直接报错 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.CanStartWithParams}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="程序" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                               VerticalAlignment="Center" />
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.WasherProgramInput, Mode=TwoWay}"
+                                       Minimum="0" Maximum="31" Step="1"
+                                       ValueWidth="56" ValueFontSize="15.5"
+                                       ValueFontWeight="Bold" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding DrawerDevice.WasherParam1Label}" FontSize="12.5"
+                               Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.WasherParam1Input, Mode=TwoWay}"
+                                       Minimum="0" Maximum="31" Step="1"
+                                       ValueWidth="56" ValueFontSize="15.5"
+                                       ValueFontWeight="Bold" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding DrawerDevice.WasherParam2Label}" FontSize="12.5"
+                               Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.WasherParam2Input, Mode=TwoWay}"
+                                       Minimum="0" Maximum="31" Step="1"
+                                       ValueWidth="56" ValueFontSize="15.5"
+                                       ValueFontWeight="Bold" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock Classes="Hint" Text="试验功能：数值取自设备上报，改错会被设备拒绝（不影响设备）"
+                               VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Button Grid.Column="1" Classes="BtnGhost" Content="按参数启动"
+                            IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                            Command="{Binding WasherStartWithParamsCommand}"
+                            CommandParameter="{Binding DrawerDevice}" />
+                </Grid>
+            </StackPanel>
+        </Border>
+        <!-- 蒸烤箱开火：模式 + 温度 + 时长，点「开始烹饪」才下发（下发即开始加热） -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.IsOven}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                    <Border Classes="SecIcon" Background="{DynamicResource AmberSoftBrush}">
+                        <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource GeoThermo}"
+                                      Stroke="{DynamicResource AmberBrush}" StrokeThickness="2.2"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock Grid.Column="1" Text="烹饪设置" FontSize="14" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                </Grid>
+                <Border Classes="DrSubCard">
+                    <StackPanel Spacing="11">
+                        <!-- 模式 6 个：铺分段按钮要挤成三列两行，直接给下拉；选中只改本地，点「开始烹饪」才下发 -->
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="模式" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                                       VerticalAlignment="Center" />
+                            <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                              Options="{Binding DrawerDevice.OvenModePickerOptions}"
+                                              SelectedValue="{Binding DrawerDevice.OvenModeRaw}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="温度" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                                       VerticalAlignment="Center" />
+                            <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                               Value="{Binding DrawerDevice.OvenTempInput, Mode=TwoWay}"
+                                               Minimum="40" Maximum="250" Step="5" Unit="℃"
+                                               ValueWidth="56" ValueFontSize="15.5"
+                                               ValueFontWeight="Bold" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="时长" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                                       VerticalAlignment="Center" />
+                            <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                               Value="{Binding DrawerDevice.OvenMinutesInput, Mode=TwoWay}"
+                                               Minimum="1" Maximum="240" Step="5" Unit="分钟"
+                                               ValueWidth="56" ValueFontSize="15.5"
+                                               ValueFontWeight="Bold" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <Button Classes="BtnPrimary" Height="38" FontSize="13.5" HorizontalAlignment="Stretch"
+                        Content="开始烹饪"
+                        IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                        Command="{Binding OvenCookCommand}"
+                        CommandParameter="{Binding DrawerDevice}" />
+                <TextBlock Classes="Hint" Text="下发后立即开始加热，按上面的开关可中止" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+        <!-- 扫地机：状态与电量放首屏，开始 / 暂停 / 回充 / 找机四个动作就近给 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasVacuumPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.ApplianceRunning}" />
+                        <TextBlock Text="{Binding DrawerDevice.ApplianceStatusText}" FontSize="14"
+                                   FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" Text="{Binding DrawerDevice.VacuumBatteryText}" FontSize="14"
+                               FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                               VerticalAlignment="Center" />
+                </Grid>
+                <!-- 动作条：四段收进一条 SegTrack，与下面的档位条同一个容器语言——
+                     主段实心主色 + 白字（保留播放图标），次段纯文字、悬停才浮出浅紫；
+                     段宽 8:5:5:5，主段留足图标文字，次段等分剩余宽度 -->
+                <Border Classes="SegTrack">
+                    <Grid ColumnDefinitions="8*,5*,5*,5*">
+                        <Button Classes="SegBtn VacAction VacActionPrimary" Classes.is-on="True"
+                                Height="28" FontSize="12.5" FontWeight="SemiBold" Padding="12,0"
+                                Command="{Binding VacuumStartCommand}"
+                                CommandParameter="{Binding DrawerDevice}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Width="9" Height="10" Stretch="Uniform" Fill="White" VerticalAlignment="Center"
+                                      Data="{StaticResource GeoPlay}" />
+                                <TextBlock Text="开始清扫" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="1" Classes="SegBtn VacAction" Height="28" FontSize="12.5"
+                                Content="暂停" Command="{Binding VacuumPauseCommand}"
+                                CommandParameter="{Binding DrawerDevice}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}" />
+                        <Button Grid.Column="2" Classes="SegBtn VacAction" Height="28" FontSize="12.5"
+                                Content="回充" Command="{Binding VacuumChargeCommand}"
+                                CommandParameter="{Binding DrawerDevice}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}" />
+                        <Button Grid.Column="3" Classes="SegBtn VacAction" Height="28" FontSize="12.5"
+                                Content="找机" Command="{Binding VacuumFindCommand}"
+                                CommandParameter="{Binding DrawerDevice}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}" />
+                    </Grid>
+                </Border>
+                <!-- 清洁模式：照官方那套三选一（边扫边拖 / 拖地 / 扫地）。
+                     它是这块卡最主要的一次选择，所以做成三张带图标的小卡，
+                     选中整块上主色渐变；下面只显示当前模式用得上的档位 -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.HasVacuumOptions}">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="清洁模式" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <!-- 下发中：转圈 + 一句「正在下发」。显示与否由 VM 按耗时决定
+                             （快回包不露、露了至少停 500ms），避免一闪而过 -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding IsVacuumSendingShown}">
+                            <Path Classes="Spinner" Classes.run="True" Width="11" Height="11" Stretch="Uniform"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.8"
+                                  StrokeLineCap="Round" Data="{StaticResource GeoSpinner}" />
+                            <TextBlock Classes="Hint" Text="正在下发…" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8"
+                          IsEnabled="{Binding !DrawerDevice.IsBusy}">
+                        <Button Classes="VacMode" Classes.is-on="{Binding DrawerDevice.IsVacuumSweepMop}"
+                                Command="{Binding SetVacuumCleanModeCommand}" CommandParameter="sweep-mop">
+                            <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                <!-- 扫帚 + 水滴并排：这块就是「边扫边拖」的字面意思 -->
+                                <Border Width="32" Height="32" CornerRadius="16"
+                                        Background="#14FFFFFF" HorizontalAlignment="Center">
+                                    <Grid Width="20" Height="16"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Width="12" Height="12" Stretch="Uniform" StrokeThickness="1.6"
+                                              HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                              Stroke="{Binding $parent[Button].Foreground}"
+                                              StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoBroom}" />
+                                        <Path Width="9" Height="9" Stretch="Uniform" StrokeThickness="1.6"
+                                              HorizontalAlignment="Right" VerticalAlignment="Top"
+                                              Stroke="{Binding $parent[Button].Foreground}"
+                                              StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoDrop}" />
+                                    </Grid>
+                                </Border>
+                                <!-- 文字必须显式居中：竖排 StackPanel 里子项默认横向拉伸，
+                                     两字标签会左对齐在 32px 的徽章宽度里，看着就比图标偏左 -->
+                                <TextBlock Text="边扫边拖" FontSize="11.5" HorizontalAlignment="Center"
+                                           FontWeight="{Binding $parent[Button].FontWeight}"
+                                           Foreground="{Binding $parent[Button].Foreground}" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="1" Classes="VacMode" Classes.is-on="{Binding DrawerDevice.IsVacuumMop}"
+                                Command="{Binding SetVacuumCleanModeCommand}" CommandParameter="mop">
+                            <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                <Border Width="32" Height="32" CornerRadius="16"
+                                        Background="#14FFFFFF" HorizontalAlignment="Center">
+                                    <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.6"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="{Binding $parent[Button].Foreground}"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="{StaticResource GeoDrop}" />
+                                </Border>
+                                <TextBlock Text="拖地" FontSize="11.5" HorizontalAlignment="Center"
+                                           FontWeight="{Binding $parent[Button].FontWeight}"
+                                           Foreground="{Binding $parent[Button].Foreground}" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="2" Classes="VacMode" Classes.is-on="{Binding DrawerDevice.IsVacuumSweep}"
+                                Command="{Binding SetVacuumCleanModeCommand}" CommandParameter="sweep">
+                            <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                <Border Width="32" Height="32" CornerRadius="16"
+                                        Background="#14FFFFFF" HorizontalAlignment="Center">
+                                    <Path Width="14" Height="14" Stretch="Uniform" StrokeThickness="1.6"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="{Binding $parent[Button].Foreground}"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="{StaticResource GeoBroom}" />
+                                </Border>
+                                <TextBlock Text="扫地" FontSize="11.5" HorizontalAlignment="Center"
+                                           FontWeight="{Binding $parent[Button].FontWeight}"
+                                           Foreground="{Binding $parent[Button].Foreground}" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </StackPanel>
+                <!-- 档位行跟着模式走：拖地不出吸力，扫地不出水量与拖布，只留当前用得上的 -->
+                <StackPanel Spacing="6" IsVisible="{Binding DrawerDevice.ShowVacuumFanRow}">
+                    <TextBlock Text="吸力档" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Border Classes="SegTrack" IsEnabled="{Binding !DrawerDevice.IsBusy}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.VacuumSchema.FanOptions}"
+                                      ItemTemplate="{StaticResource VacuumFanOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="4" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <StackPanel Spacing="6" IsVisible="{Binding DrawerDevice.ShowVacuumWaterRow}">
+                    <TextBlock Text="水量档" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Border Classes="SegTrack" IsEnabled="{Binding !DrawerDevice.IsBusy}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.VacuumSchema.WaterOptions}"
+                                      ItemTemplate="{StaticResource VacuumWaterOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="4" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <StackPanel Spacing="6" IsVisible="{Binding DrawerDevice.ShowVacuumMopRow}">
+                    <TextBlock Text="拖布模式" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Border Classes="SegTrack" IsEnabled="{Binding !DrawerDevice.IsBusy}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.VacuumSchema.MopOptions}"
+                                      ItemTemplate="{StaticResource VacuumMopOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="4" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <!-- 勿扰：时段沿用设备上一次的设定（开启时原样写回），不在这里重设时间 -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                      IsVisible="{Binding DrawerDevice.VacuumSchema.HasDnd}">
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="勿扰时段" FontSize="12.5"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <TextBlock Classes="Hint" Text="{Binding DrawerDevice.VacuumDndWindowText}"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                  IsChecked="{Binding DrawerDevice.VacuumDndEnabled, Mode=TwoWay}"
+                                  IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                                  Command="{Binding ToggleVacuumDndCommand}"
+                                  CommandParameter="{Binding DrawerDevice}" />
+                </Grid>
+                <!-- 耗材寿命：与首页耗材明细同一套「轨道 + 填充 + 百分比」，低于 20% 转琥珀色 -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.HasVacuumConsumables}">
+                    <TextBlock Text="耗材寿命" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <ItemsControl ItemsSource="{Binding DrawerDevice.VacuumConsumables}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:ConsumableItem">
+                                <Grid ColumnDefinitions="76,*,44" MinHeight="22" Margin="0,0,0,2">
+                                    <TextBlock Text="{Binding Desc}" FontSize="12.5" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource Text2Brush}" />
+                                    <Border Grid.Column="1" Height="6" Margin="8,0,10,0" CornerRadius="3"
+                                            VerticalAlignment="Center"
+                                            Background="{DynamicResource SurfaceBrush}">
+                                        <Border Classes="EnvBarFill" Classes.is-low="{Binding IsLow}"
+                                                Width="{Binding BarWidth}" Height="6" CornerRadius="3"
+                                                HorizontalAlignment="Left" />
+                                    </Border>
+                                    <TextBlock Grid.Column="2" Classes="ConsumeValSoft"
+                                               Classes.is-low="{Binding IsLow}"
+                                               Text="{Binding ValueText}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
         </Border>
         <!-- 燃气 / 电热水器：目标水温与洗浴模式是每天都要动的两项，直接放首屏；
              当前水温并排显示，调温时不用再去别处找读数 -->
@@ -1654,26 +2900,6 @@
                 <Slider Classes="DrSlider" Minimum="0" Maximum="100" TickFrequency="1"
                         Value="{Binding DrawerDevice.SpeakerVolume, Mode=TwoWay}"
                         IsEnabled="{Binding DrawerDevice.IsOnline}" />
-            </StackPanel>
-        </Border>
-        <!-- 耗材：滤芯 / 刷头 / 电量，低于 20% 标琥珀色 -->
-        <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasConsumables}">
-            <StackPanel Spacing="8">
-                <TextBlock Text="耗材" FontSize="14" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextBrush}" />
-                <ItemsControl ItemsSource="{Binding DrawerDevice.Consumables}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="m:ConsumableState">
-                            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,4">
-                                <TextBlock Text="{Binding Desc}" FontSize="12.5"
-                                           TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource Text2Brush}" />
-                                <TextBlock Grid.Column="1" Text="{Binding ValueText}"
-                                           Classes="ConsumeVal" Classes.is-low="{Binding IsLow}" />
-                            </Grid>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
             </StackPanel>
         </Border>
         <!-- 窗帘 / 开窗器：可视化开合 + 电机控制；开合度滑杆只在规格支持 target-position 时出现。
@@ -2972,22 +4198,55 @@
                 </StackPanel>
             </Border>
         </StackPanel>
-        <!-- 快捷操作：规格里的无入参动作收成一格一钮（名称即按钮，点一次直接下发），
+        <!-- 快捷操作：主色大按钮 + 常用方钮 + 按语义分组的其余动作（名称即按钮，点一次直接下发），
              排在智能场景上面；不再压在高级设置底部逐行铺「名称 + 执行」 -->
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding HasAdvancedActions}"
                 IsEnabled="{Binding DrawerDevice.IsOnline}">
             <StackPanel Spacing="10">
-                <TextBlock Text="快捷操作" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                <ItemsControl ItemsSource="{Binding DrawerSpecAdvancedActions}"
-                              ItemTemplate="{StaticResource SpecActionTemplate}"
-                              Margin="0,0,-6,-6">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <UniformGrid Columns="{Binding DrawerSpecActionColumns}" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                </ItemsControl>
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                    <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                        <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource GeoBolt}"
+                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock Grid.Column="1" Text="快捷操作" FontSize="14" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                </Grid>
+                <!-- 主操作行：主色大按钮 + 最多两枚常用方钮；没有方钮时大按钮独占整行 -->
+                <Grid ColumnDefinitions="2*,1*,1*" ColumnSpacing="8" IsVisible="{Binding HasDrawerTwoPrimarySlots}">
+                    <ContentControl Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    VerticalAlignment="Stretch" Content="{Binding DrawerFeaturedAction}"
+                                    ContentTemplate="{StaticResource SpecHeroActionTemplate}" />
+                    <ContentControl Grid.Column="1" VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
+                                    Content="{Binding DrawerPrimarySlot1}"
+                                    ContentTemplate="{StaticResource SpecPrimaryTileTemplate}" />
+                    <ContentControl Grid.Column="2" VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
+                                    Content="{Binding DrawerPrimarySlot2}"
+                                    ContentTemplate="{StaticResource SpecPrimaryTileTemplate}" />
+                </Grid>
+                <Grid ColumnDefinitions="2*,1*" ColumnSpacing="8" IsVisible="{Binding HasDrawerOnePrimarySlot}">
+                    <ContentControl Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    VerticalAlignment="Stretch" Content="{Binding DrawerFeaturedAction}"
+                                    ContentTemplate="{StaticResource SpecHeroActionTemplate}" />
+                    <ContentControl Grid.Column="1" VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
+                                    Content="{Binding DrawerPrimarySlot1}"
+                                    ContentTemplate="{StaticResource SpecPrimaryTileTemplate}" />
+                </Grid>
+                <ContentControl HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                VerticalAlignment="Stretch" Content="{Binding DrawerFeaturedAction}"
+                                ContentTemplate="{StaticResource SpecHeroActionTemplate}"
+                                IsVisible="{Binding HasDrawerFeaturedOnly}" />
+                <!-- 其余动作：语义分组 + 双列图标行 -->
+                <StackPanel Spacing="0" Margin="0,2,0,-10">
+                    <ItemsControl ItemsSource="{Binding DrawerActionGroups}"
+                                  ItemTemplate="{StaticResource SpecActionGroupTemplate}" />
+                </StackPanel>
             </StackPanel>
         </Border>
         <!-- 智能场景：本设备参与的全部手动场景与自动化，默认折叠（标题行与高级设置同一套开合样式），
@@ -3098,6 +4357,38 @@
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
                     </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+<!-- 协议能力（调试）：所有第三方品牌统一走这一块——扫地机看能力位、涂鸦看功能点表、
+             空调与家电看能力清单 + 原始字段，默认收起，换型号 / 排障时展开对照，
+             不把内部字段摆在日常控制旁边 -->
+        <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasDebugInfo}">
+            <StackPanel Spacing="8">
+                <Button Classes="SectionHeader" Margin="-16,-15,-16,0" Padding="16,15,16,0"
+                        Command="{Binding ToggleProtocolDebugCommand}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="协议能力（调试）" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <Path Grid.Column="1" Width="8" Height="8" Stretch="Uniform" Margin="6,0,0,0"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
+                              VerticalAlignment="Center"
+                              IsVisible="{Binding !IsProtocolDebugExpanded}"
+                              Data="M4,3 L8,7 L4,11" />
+                        <Path Grid.Column="1" Width="8" Height="8" Stretch="Uniform" Margin="6,0,0,0"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
+                              VerticalAlignment="Center"
+                              IsVisible="{Binding IsProtocolDebugExpanded}"
+                              Data="M3,4 L7,8 L11,4" />
+                    </Grid>
+                </Button>
+                <StackPanel Spacing="6" IsVisible="{Binding IsProtocolDebugExpanded}">
+                    <TextBlock Classes="Hint" TextWrapping="Wrap"
+                               IsVisible="{Binding DrawerDevice.HasDebugFeatureText}"
+                               Text="{Binding DrawerDevice.DebugFeatureText}" />
+                    <TextBlock Classes="Hint" FontFamily="Consolas" FontSize="11" Opacity="0.72"
+                               TextWrapping="Wrap" IsVisible="{Binding DrawerDevice.HasDebugDetailText}"
+                               Text="{Binding DrawerDevice.DebugDetailText}" />
                 </StackPanel>
             </StackPanel>
         </Border>

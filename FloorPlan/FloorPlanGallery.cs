@@ -326,7 +326,7 @@ public static partial class FloorPlanSamples
             Name = "屏幕与主机",
             Items =
             {
-                new GalleryItem { Kind = FurnitureKind.Tv, Name = "壁挂电视", W = 1.25, D = 0.06, H = 0.72, Z = 1.10 },
+                new GalleryItem { Kind = FurnitureKind.Tv, Name = "壁挂电视", W = 1.44, D = 0.06, H = 0.81, Z = 1.10 },
                 new GalleryItem { Kind = FurnitureKind.Monitor, Name = "显示器", W = 0.60, D = 0.05, H = 0.40, Z = 0.74 },
                 new GalleryItem { Kind = FurnitureKind.PcCase, Name = "电脑主机", W = 0.45, D = 0.32, H = 0.50 },
             }

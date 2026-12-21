@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 using MiHomeHub.Widgets;
 using MiHomeHub.Services.Windows;
@@ -159,6 +159,13 @@ internal sealed class GlassBackdropHost : IDisposable
     internal Func<nint>? ZAnchorSource { get; set; }
 
     /// <summary>
+    /// true = 投影窗专用：永远沉到全部卡片和磨砂底板之下（比 <see cref="_desktopLayer"/> 更彻底：
+    /// 不要求锚点必须在 owner 之下，而是无条件插到 Z 序最深那张卡 / 底板的正下方）。
+    /// 投影夹在两张卡之间会把下面那张卡的内容压暗，沉底后只垫在最底下。
+    /// </summary>
+    internal bool SinkBelowCards { get; set; }
+
+    /// <summary>
     /// 统一层路径下是否由本宿主维护「全层共享」的圆角/模糊/投影参数。
     /// 桌面组件必须设 false：它只是后加入的一张卡片，外观继承分区当前设置即可；
     /// 否则组件与分区交替 Sync 会把全局参数来回覆盖（每次覆盖都会重设所有 panel 的裁剪与阴影）。
@@ -180,6 +187,21 @@ internal sealed class GlassBackdropHost : IDisposable
         _desktopLayer = desktopLayer;
         _cardProc = cardWndProc;
         _marginPx = _marginDip;
+    }
+
+    // 自画投影留白的窗口（UseShadowHost=false）：窗口四周那圈透明边不算玻璃，宿主只贴内侧卡片本体。
+    private double _insetDip;
+
+    /// <summary>设置向内收的透明留白（DIP）：拖动跟随、Z 重钉与 Sync 都按同一份内收矩形落位。</summary>
+    internal void SetInsetDip(double insetDip) => _insetDip = Math.Clamp(insetDip, 0d, 160d);
+
+    /// <summary>owner 窗口矩形 → 宿主窗口目标矩形：先向内扣掉透明留白，再按自身 margin 外扩。</summary>
+    private (int X, int Y, int W, int H) HostRectFor(int x, int y, int w, int h)
+    {
+        var inset = (int)Math.Round(_insetDip * _scale);
+        var margin = _marginPx;
+        return (x + inset - margin, y + inset - margin,
+            w - inset * 2 + margin * 2, h - inset * 2 + margin * 2);
     }
 
     /// <summary>
@@ -548,13 +570,19 @@ internal sealed class GlassBackdropHost : IDisposable
         {
             if (_unified) return false;
             if (!Win32.GetWindowRect(owner, out var r) || r.Right <= r.Left || r.Bottom <= r.Top) return false;
+            var inset = (int)Math.Round(_insetDip * (scale > 0.1 ? scale : 1.0));
+            var cardX = r.Left + inset;
+            var cardY = r.Top + inset;
+            var cardW = r.Right - r.Left - inset * 2;
+            var cardH = r.Bottom - r.Top - inset * 2;
+            if (cardW <= 0 || cardH <= 0) return false;
             // 这一拍建合成层时就把内容关掉（见 Sync 里的 _seatSuppressOnAttach）：
             // 落位只负责「摆好 + 采好背景」，任何一帧都不该让磨砂单独上屏。
             _seatSuppressOnAttach = true;
             bool ok;
             try
             {
-                ok = Sync(owner, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, scale,
+                ok = Sync(owner, cardX, cardY, cardW, cardH, scale,
                     (int)Math.Round(radiusDip), 0u);
             }
             finally
@@ -1302,18 +1330,18 @@ internal sealed class GlassBackdropHost : IDisposable
         if (_hwnd == nint.Zero || _owner == nint.Zero || !_shown || _repinning) return;
         if (!Win32.GetWindowRect(_owner, out var r)) return;
 
-        var margin = _marginPx;
+        var want = HostRectFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        if (want.W <= 0 || want.H <= 0) return;
         // 几何去重：矩形一致且落位正确就绝不再 SetWindowPos。
         // 每次 SetWindowPos 都逼 DWM 丢掉 HostBackdropBrush 采样重采，动画/系统过渡帧上
         // 重采会把错误画面冻进背景；FollowOwnerMove 已同帧对齐，这里再挪一次纯属强制重采。
         var geomSame = Win32.GetWindowRect(_hwnd, out var cur)
-            && cur.Left == r.Left - margin && cur.Top == r.Top - margin
-            && cur.Right == r.Right + margin && cur.Bottom == r.Bottom + margin;
+            && cur.Left == want.X && cur.Top == want.Y
+            && cur.Right == want.X + want.W && cur.Bottom == want.Y + want.H;
         if (geomSame && IsBehindAllCards()) return;
 
         var insertAfter = InsertAfterOf(_owner);
-        int px = r.Left - margin, py = r.Top - margin;
-        int pw = (r.Right - r.Left) + margin * 2, ph = (r.Bottom - r.Top) + margin * 2;
+        int px = want.X, py = want.Y, pw = want.W, ph = want.H;
         var sig = (insertAfter, px, py, pw, ph);
         // 状态签名去重：同一落位目标刚写过却仍未达标，再写一次只会逼 DWM 重采并可能
         // 触发又一轮 WM_WINDOWPOSCHANGED；不重复写，交给 DrainRepin 累计熔断。
@@ -1390,15 +1418,16 @@ internal sealed class GlassBackdropHost : IDisposable
 
         // 只挪位置/尺寸，不动 Z 序：owner 关系由 Sync 里的 insertAfter 一次性排好，
         // 这里再插手会把拖动中的面板顶掉（也避免 owner 链重排）。
-        var margin = _marginPx;
+        var want = HostRectFor(x, y, cx, cy);
+        if (want.W <= 0 || want.H <= 0) return;
         // 几何去重：矩形已一致就绝不 SetWindowPos（每次都逼 DWM 重采 HostBackdropBrush，
         // 过渡帧上重采会把错误画面冻进背景）。Avalonia 延迟落尺寸会重复发同矩形消息。
         if (Win32.GetWindowRect(_hwnd, out var curHost)
-            && curHost.Left == x - margin && curHost.Top == y - margin
-            && curHost.Right - curHost.Left == cx + margin * 2 && curHost.Bottom - curHost.Top == cy + margin * 2)
+            && curHost.Left == want.X && curHost.Top == want.Y
+            && curHost.Right - curHost.Left == want.W && curHost.Bottom - curHost.Top == want.H)
             return;
         Win32.SetWindowPos(_hwnd, nint.Zero,
-            x - margin, y - margin, cx + margin * 2, cy + margin * 2,
+            want.X, want.Y, want.W, want.H,
             Win32.SWP_NOZORDER | Win32.SWP_NOOWNERZORDER | Win32.SWP_NOACTIVATE);
     }
 
@@ -1570,6 +1599,13 @@ internal sealed class GlassBackdropHost : IDisposable
     /// </summary>
     private nint InsertAfterOf(nint owner)
     {
+        if (SinkBelowCards)
+        {
+            var bottom = ZAnchor;
+            if (bottom == nint.Zero || bottom == _hwnd || bottom == owner || !Win32.IsWindow(bottom)) return owner;
+            // 锚点是「卡片与磨砂底板里 Z 序最深的一扇」：插到它正下方 = 沉到整条卡片带最底
+            return IsBelow(bottom, owner) ? bottom : owner;
+        }
         if (!_desktopLayer) return owner;
         var anchor = ZAnchor;
         if (anchor == nint.Zero || anchor == owner || anchor == _hwnd || !Win32.IsWindow(anchor)) return owner;
@@ -1585,6 +1621,11 @@ internal sealed class GlassBackdropHost : IDisposable
     private bool IsBehindAllCards()
     {
         if (_hwnd == nint.Zero || _owner == nint.Zero) return false;
+        if (SinkBelowCards)
+        {
+            var bottom = ZAnchor;
+            return bottom != nint.Zero && bottom != _hwnd && IsAbove(bottom, _hwnd);
+        }
         if (!_desktopLayer) return Win32.GetWindow(_owner, Win32.GW_HWNDNEXT) == _hwnd;
         var anchor = ZAnchor;
         if (anchor == nint.Zero || anchor == _hwnd) return IsBelow(_hwnd, _owner);

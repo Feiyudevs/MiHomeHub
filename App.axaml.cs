@@ -602,6 +602,8 @@ public partial class App : Application
             return;
         }
         _trayIcon?.SetAlertDot(Services.AlertInbox.HasUnread);
+        // 最后一条消息被关掉 / 清空后托盘悬停面板跟着收起，不留一个空壳
+        if (Services.AlertInbox.Items.Count == 0) _alertHover?.HideHover();
     }
 
     /// <summary>鼠标移入托盘图标：在图标旁边弹出所有告警消息，鼠标移开后自动收起。</summary>
@@ -609,6 +611,12 @@ public partial class App : Application
     {
         if (Services.PrivacyLock.IsLocked) return;
         if (_trayMenu?.IsVisible == true) return;
+        // 没有消息就别弹空面板：鼠标滑过托盘图标不打扰
+        if (Services.AlertInbox.Items.Count == 0)
+        {
+            _alertHover?.HideHover();
+            return;
+        }
         if (main.DataContext is not MainViewModel vm) return;
         _alertHover ??= new AlertHoverWindow();
         var anchor = TrayMenuWindow.CursorPosition();

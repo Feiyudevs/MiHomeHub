@@ -112,6 +112,10 @@ public static class GlassBrushScope
         // 主窗内的浮层 / 抽屉 / 菜单（对齐 Zonex Popup #CC0D0F14）
         ("PopupBgBrush", "#D90D0F14", "#E6F7F9FC"),
         ("DrawerBgBrush", "#D90D0F14", "#E6F7F9FC"),
+        // 独立玻璃窗的整窗底：透明，露出窗口外壳那层 #33101018 轻暗玻璃；再叠一支 85% 黑底就压死了
+        ("WindowBodyBgBrush", "#000D0F14", "#00FFFFFF"),
+        // 监控类独立窗：画面本身带黑，整窗补一层约 60% 的深玻璃托住栏位，还留得透
+        ("MediaWindowBgBrush", "#99101018", "#CCFFFFFF"),
         ("MenuBgBrush", "#E60D0F14", "#EBFFFFFF"),
         ("MenuLineBrush", "#1FFFFFFF", "#140F172A"),
         ("ReviewPopupBrush", "#D90D0F14", "#EBFFFFFF"),

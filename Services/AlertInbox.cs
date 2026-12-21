@@ -117,6 +117,13 @@ public static class AlertInbox
         Changed?.Invoke();
     }
 
+    public static void CloseAll()
+    {
+        if (Items.Count == 0) return;
+        Items.Clear();
+        Changed?.Invoke();
+    }
+
     /// <summary>点消息本体：能跳转的先标已读再执行跳转动作。</summary>
     public static void JumpTo(AlertMessage item)
     {

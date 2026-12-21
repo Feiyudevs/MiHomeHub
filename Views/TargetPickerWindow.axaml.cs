@@ -110,20 +110,12 @@ public partial class TargetPickerWindow : Window
         Title = "绑定真实设备";
     }
 
-    /// <summary>模态用法：按父窗口尺寸收一收，居中于父窗口。</summary>
+    /// <summary>模态用法：保持固定设计尺寸（只按屏幕工作区收敛），居中于父窗口。</summary>
     public void FitTo(Window owner)
     {
-        var maxW = Math.Max(600, owner.ClientSize.Width - 40);
-        var maxH = Math.Max(460, owner.ClientSize.Height - 40);
-
-        var cardW = Math.Min(BaseCardWidth, maxW - CardInset);
-        var cardH = Math.Min(BaseCardHeight, maxH - CardInset);
-
-        Dialog.CardWidth = cardW;
-        Dialog.CardHeight = cardH;
-        Width = cardW + CardInset;
-        Height = cardH + CardInset;
-
+        // 不要跟宿主窗口大小收缩：宿主可能只是贴着内容的浮窗（如替换设备弹窗），
+        // 按它的高度再减一圈留白会把固定的列表卡片压得只剩一两行
+        FitToWorkArea();
         Position = owner.PointToScreen(new Point(
             (owner.ClientSize.Width - Width) / 2,
             (owner.ClientSize.Height - Height) / 2));

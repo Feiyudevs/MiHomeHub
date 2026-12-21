@@ -10,6 +10,7 @@ using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Rendering;
@@ -42,6 +43,26 @@ public class TrendChart : Control, ICustomHitTest
     private const double TransitionMs = 460;
 
     private int _hoverIndex = -1;
+
+    /// <summary>
+    /// 多线悬停气泡挂在窗口 OverlayLayer 上而不是画在控件里：
+    /// 设备再多也按一行一台完整列出，不会被卡片或图表边界裁掉。
+    /// </summary>
+    private HoverTipControl? _hoverTip;
+
+    private sealed class HoverTipControl : Control
+    {
+        public Action<DrawingContext>? Paint { get; set; }
+
+        public HoverTipControl()
+        {
+            IsHitTestVisible = false;
+            Focusable = false;
+            ZIndex = 200;
+        }
+
+        public override void Render(DrawingContext context) => Paint?.Invoke(context);
+    }
 
     /// <summary>当前真正画出来的一串（过渡中是插值结果）；null 时退回 <see cref="Values"/>。</summary>
     private IReadOnlyList<double>? _renderValues;
@@ -198,6 +219,13 @@ public class TrendChart : Control, ICustomHitTest
         if (change.Property == SeriesProperty)
         {
             InvalidateVisual();
+            if (_hoverIndex >= 0) UpdateHoverTip();
+            return;
+        }
+
+        if (change.Property == TipBackgroundProperty || change.Property == TipForegroundProperty)
+        {
+            if (_hoverIndex >= 0) UpdateHoverTip();
             return;
         }
 
@@ -220,6 +248,7 @@ public class TrendChart : Control, ICustomHitTest
                 // 隐藏时记下时刻，并顺手把没跑完的过渡收口（别在不可见时还在逐帧插值）
                 _hiddenSince = Environment.TickCount64;
                 FinishTransition();
+                HideHoverTip();
                 return;
             }
 
@@ -235,6 +264,7 @@ public class TrendChart : Control, ICustomHitTest
         base.OnDetachedFromVisualTree(e);
         // 离开页面就把没跑完的过渡收口到终值，回来时看到的是最新数据而不是半截
         FinishTransition();
+        HideHoverTip();
     }
 
     public IReadOnlyList<double>? Values
@@ -447,6 +477,7 @@ public class TrendChart : Control, ICustomHitTest
         {
             _hoverIndex = idx;
             InvalidateVisual();
+            UpdateHoverTip();
         }
     }
 
@@ -457,6 +488,7 @@ public class TrendChart : Control, ICustomHitTest
         {
             _hoverIndex = -1;
             InvalidateVisual();
+            HideHoverTip();
         }
     }
 
@@ -1317,7 +1349,6 @@ public class TrendChart : Control, ICustomHitTest
         var x = PadL + plotW * idx / (count - 1);
         var guidePen = HoverGuidePen(series[0].Stroke);
 
-        var entries = new List<(string Name, double Value, IBrush Brush)>();
         var points = new List<(double Y, IBrush Brush)>();
         foreach (var s in series)
         {
@@ -1333,7 +1364,6 @@ public class TrendChart : Control, ICustomHitTest
                 context.DrawLine(hpen, new Point(PadL, y), new Point(width - PadR, y));
             }
             points.Add((y, brush));
-            entries.Add((s.Name, v, brush));
         }
         context.DrawLine(guidePen, new Point(x, PadT), new Point(x, PadT + plotH));
         foreach (var (y, brush) in points)
@@ -1345,51 +1375,126 @@ public class TrendChart : Control, ICustomHitTest
             }
             context.DrawEllipse(brush, null, new Point(x, y), 2.6, 2.6);
         }
+        // 读数气泡不画在这里：统一挂到窗口 OverlayLayer（见 UpdateHoverTip），不被卡片边界裁掉
+    }
+
+    /// <summary>
+    /// 按当前悬停位置刷新多线读数气泡：一行一台完整列出，挂在窗口最上层
+    /// （OverlayLayer），可以超出卡片范围，只约束在窗口内。
+    /// </summary>
+    private void UpdateHoverTip()
+    {
+        var idx = _hoverIndex;
+        if (idx < 0 || !IsVisible || IsBars || IsDots || Series is not { Count: >= 2 } multi)
+        {
+            HideHoverTip();
+            return;
+        }
+
+        var width = Bounds.Width;
+        var height = Bounds.Height;
+        if (width < 8 || height < 8) { HideHoverTip(); return; }
+
+        var count = 0;
+        foreach (var s in multi) count = Math.Max(count, s.Values.Count);
+        if (count < 2 || idx >= count) { HideHoverTip(); return; }
+
+        var legend = LayoutLegend(multi, width);
+        var legendH = legend.Rows.Count > 0 && legend.Height <= height * 0.4 ? legend.Height : 0;
+        var areaH = height - legendH;
+        if (areaH < 12) areaH = height;
+        var plotW = width - PadL - PadR;
+        var plotH = areaH - PadT - PadB;
+        if (plotW <= 0 || plotH <= 0) { HideHoverTip(); return; }
+
+        var (min, max) = MultiRange(multi);
+        if (double.IsNaN(min)) { HideHoverTip(); return; }
+        Pad(ref min, ref max);
+
+        var entries = new List<(string Name, double Value, IBrush Brush)>();
+        var anchorY = PadT + plotH / 2;
+        foreach (var s in multi)
+        {
+            var v = idx < s.Values.Count ? s.Values[idx] : double.NaN;
+            if (double.IsNaN(v)) continue;
+            var y = PadT + plotH * (1 - (v - min) / (max - min));
+            anchorY = Math.Min(anchorY, y);
+            entries.Add((s.Name, v, s.Stroke ?? Brushes.Gray));
+        }
         entries.Sort((a, b) => b.Value.CompareTo(a.Value));
 
+        var x = PadL + plotW * idx / (count - 1);
         var fg = TipForeground ?? Brushes.White;
         var typeface = new Typeface(FontFamily.Default);
         var timeFt = new FormattedText($"{TimeLabel(idx, count)}" + (entries.Count == 0 ? "  无采样" : ""),
             CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, 10.5, fg);
         var lineH = Math.Max(13.0, timeFt.Height + 1);
-        var rows = new List<(FormattedText Text, IBrush Brush)>();
+        const double padX = 8, padY = 5, dotW = 9;
+        var rows = new List<FormattedText>(entries.Count);
         var contentW = timeFt.Width;
         foreach (var e in entries)
         {
             var ft = new FormattedText($"{e.Name}  {ValueLabel(e.Value)}", CultureInfo.CurrentCulture,
                 FlowDirection.LeftToRight, typeface, 10.5, fg);
-            rows.Add((ft, e.Brush));
-            contentW = Math.Max(contentW, ft.Width + 9);
+            rows.Add(ft);
+            contentW = Math.Max(contentW, ft.Width + dotW);
         }
-
-        const double padX = 8, padY = 5;
         var tw = contentW + padX * 2;
         var th = padY * 2 + timeFt.Height + (rows.Count > 0 ? rows.Count * lineH + 2 : 0);
-        // 气泡放到指针旁边而不是正压住落点，竖向辅助虚线才不会被挡掉
-        var left = TooltipLeft(x, tw, width);
 
-        // 气泡挨着最高的那个落点放，压到地方就翻到另一侧
-        var anchorY = PadT + plotH / 2;
-        foreach (var s in series)
-        {
-            var v = idx < s.Values.Count ? s.Values[idx] : double.NaN;
-            if (double.IsNaN(v)) continue;
-            anchorY = Math.Min(anchorY, PadT + plotH * (1 - (v - min) / (max - min)));
-        }
-        var top = anchorY - th - 8;
-        if (top < 0) top = anchorY + 8;
-        top = Math.Clamp(top, 0, Math.Max(0, totalH - th));
+        var overlay = OverlayLayer.GetOverlayLayer(this);
+        if (overlay is null) { HideHoverTip(); return; }
 
-        DrawTooltipBox(context, new Rect(left, top, tw, th), 8);
-        var textY = top + padY;
-        context.DrawText(timeFt, new Point(left + padX, textY));
-        textY += timeFt.Height + 2;
-        foreach (var (text, brush) in rows)
+        if (_hoverTip is null)
+            _hoverTip = new HoverTipControl();
+        _hoverTip.Width = tw;
+        _hoverTip.Height = th;
+        _hoverTip.Paint = ctx => PaintHoverTip(ctx, tw, th, timeFt, lineH, rows, entries);
+        if (!ReferenceEquals(_hoverTip.Parent, overlay))
+            overlay.Children.Add(_hoverTip);
+
+        // 位置：贴在辅助竖线旁边，优先放在最高落点上方，窗口里放不下就翻到另一侧
+        var origin = this.TranslatePoint(new Point(0, 0), overlay) ?? default;
+        var overlayW = overlay.Bounds.Width > 0 ? overlay.Bounds.Width : width;
+        var overlayH = overlay.Bounds.Height > 0 ? overlay.Bounds.Height : height;
+        const double margin = 6, gap = 12;
+        var ax = origin.X + x;
+        var ay = origin.Y + anchorY;
+
+        var left = ax + gap;
+        if (left + tw > overlayW - margin) left = ax - gap - tw;
+        left = Math.Clamp(left, margin, Math.Max(margin, overlayW - tw - margin));
+
+        var top = ay - th - 10;
+        if (top < margin) top = ay + 10;
+        top = Math.Clamp(top, margin, Math.Max(margin, overlayH - th - margin));
+
+        Canvas.SetLeft(_hoverTip, left);
+        Canvas.SetTop(_hoverTip, top);
+        _hoverTip.IsVisible = true;
+        _hoverTip.InvalidateVisual();
+    }
+
+    private void HideHoverTip()
+    {
+        if (_hoverTip is null) return;
+        if (_hoverTip.Parent is OverlayLayer overlay) overlay.Children.Remove(_hoverTip);
+        _hoverTip.Paint = null;
+    }
+
+    private void PaintHoverTip(DrawingContext context, double tw, double th, FormattedText timeFt, double lineH,
+        List<FormattedText> rows, List<(string Name, double Value, IBrush Brush)> entries)
+    {
+        const double padX = 8, padY = 5, dotW = 9, dotR = 2.6;
+        DrawTooltipBox(context, new Rect(0, 0, tw, th), 8);
+        context.DrawText(timeFt, new Point(padX, padY));
+        var y = padY + timeFt.Height + 2;
+        for (var i = 0; i < rows.Count; i++)
         {
-            const double dotR = 2.6;
-            context.DrawEllipse(brush, null, new Point(left + padX + dotR, textY + text.Height / 2), dotR, dotR);
-            context.DrawText(text, new Point(left + padX + 9, textY));
-            textY += lineH;
+            var text = rows[i];
+            context.DrawEllipse(entries[i].Brush, null, new Point(padX + dotR, y + text.Height / 2), dotR, dotR);
+            context.DrawText(text, new Point(padX + dotW, y));
+            y += lineH;
         }
     }
 

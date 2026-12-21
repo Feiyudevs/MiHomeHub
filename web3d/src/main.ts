@@ -202,6 +202,30 @@ interface SpaceEntry {
 let spaces: SpaceEntry[] = [];
 /** 首屏还没建好 viewer 时先接住的方案，等 boot 完再搭。 */
 let pendingPlan: PlanDocument | null = null;
+/**
+ * 嵌进软件时首屏户型由宿主在 ready 后直接经桥推来（见 loadInitialPlan）：
+ * 页面托管在私有协议下（macOS 的 mhh://）时 fetch 读不了同目录文件，不能靠读盘。
+ */
+let hostPlanResolver: ((plan: PlanDocument | null) => void) | null = null;
+
+function deliverHostPlan(plan: PlanDocument): boolean {
+  const resolve = hostPlanResolver;
+  if (!resolve) return false;
+  hostPlanResolver = null;
+  resolve(plan);
+  return true;
+}
+
+function waitForHostPlan(timeoutMs: number): Promise<PlanDocument | null> {
+  return new Promise((resolve) => {
+    hostPlanResolver = resolve;
+    window.setTimeout(() => {
+      if (hostPlanResolver !== resolve) return;
+      hostPlanResolver = null;
+      resolve(null);
+    }, timeoutMs);
+  });
+}
 
 const tip = document.createElement('div');
 tip.className = 'device-tip';
@@ -885,7 +909,10 @@ function bindHostBridge(): void {
       case 'plan':
         if (message.json) {
           try {
-            void applyPlanWithLoading(normalizePlan(message.json), '正在切换户型');
+            const next = normalizePlan(message.json);
+            // 首屏那份交给 loadInitialPlan 统一收尾（它负责收起加载遮罩）
+            if (deliverHostPlan(next)) break;
+            void applyPlanWithLoading(next, '正在切换户型');
           } catch (error) {
             console.error(error);
           }
@@ -895,7 +922,9 @@ function bindHostBridge(): void {
         // 实时预览窗专用：不亮遮罩、不重置镜头，静默把最新户型落进场景
         if (message.json) {
           try {
-            applyLivePlan(normalizePlan(message.json));
+            const next = normalizePlan(message.json);
+            if (deliverHostPlan(next)) break;
+            applyLivePlan(next);
           } catch (error) {
             console.error(error);
           }
@@ -932,14 +961,21 @@ async function loadInitialPlan(): Promise<void> {
   const epoch = planEpoch;
   const params = new URLSearchParams(location.search);
   const requested = params.get('plan');
-  const candidates = [requested, 'plan.local.json', 'plan.json'].filter(
-    (value): value is string => !!value,
-  );
 
   let plan: PlanDocument | null = null;
-  for (const url of candidates) {
-    plan = await tryFetchPlan(url);
-    if (plan || pendingPlan) break;
+  if (embedded && hostBridge) {
+    // 内嵌软件：宿主手里就是当前这套户型，ready 后直接经桥推过来，不再读盘。
+    // macOS 的 WKWebView 用 mhh:// 私有协议托管页面，fetch 读不到同目录文件，
+    // 以前一失败就退回下面的内置一居室样张，3D 里看着挤成一团。
+    plan = await waitForHostPlan(6000);
+  } else {
+    const candidates = [requested, 'plan.local.json', 'plan.json'].filter(
+      (value): value is string => !!value,
+    );
+    for (const url of candidates) {
+      plan = await tryFetchPlan(url);
+      if (plan || pendingPlan) break;
+    }
   }
 
   // 页面刚起来就收到宿主的切换指令时，以宿主推来的这套为准。

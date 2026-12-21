@@ -51,7 +51,7 @@
             </Button>
             <Button Classes="MItem" Tag="camptz" Click="OnItemClick"
                     IsVisible="{Binding CameraPtzActionText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                <Grid ColumnDefinitions="13,*">
+                <Grid ColumnDefinitions="13,*,13">
                     <Viewbox Width="13" Height="13" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Panel Width="24" Height="24">
@@ -60,11 +60,18 @@
                         </Panel>
                     </Viewbox>
                     <TextBlock Grid.Column="1" Text="{Binding CameraPtzActionText}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <Viewbox Grid.Column="2" Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                             IsVisible="{Binding CameraPtzOn}">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc MCheck" Stretch="None" Data="M5,12.6 L10,17.6 L19,7.2" />
+                        </Panel>
+                    </Viewbox>
                 </Grid>
             </Button>
             <Button Classes="MItem" Tag="camlens" Click="OnItemClick"
                     IsVisible="{Binding CameraLensActionText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                <Grid ColumnDefinitions="13,*">
+                <Grid ColumnDefinitions="13,*,13">
                     <Viewbox Width="13" Height="13" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Panel Width="24" Height="24">
@@ -73,6 +80,13 @@
                         </Panel>
                     </Viewbox>
                     <TextBlock Grid.Column="1" Text="{Binding CameraLensActionText}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <Viewbox Grid.Column="2" Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                             IsVisible="{Binding CameraLensOn}">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc MCheck" Stretch="None" Data="M5,12.6 L10,17.6 L19,7.2" />
+                        </Panel>
+                    </Viewbox>
                 </Grid>
             </Button>
             <Button Classes="MItem" Tag="camopen" Click="OnItemClick" IsVisible="{Binding IsCamera}">
@@ -145,6 +159,26 @@
             <Border Height="1" Background="#24FFFFFF" Margin="8,4" />
             <!-- ===== 布局与外观 ===== -->
             <TextBlock Classes="MenuSection" Text="布局与外观" />
+            <!-- 移入展开：固定列在菜单里，打开时在最右边打勾；只有能折叠展开的分区才显示 -->
+            <Button Classes="MItem" Tag="hoverexpand" Click="OnItemClick" IsVisible="{Binding CanHoverExpand}">
+                <Grid ColumnDefinitions="13,*,13">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None"
+                                  Data="M3,5 H21 V19 H3 Z M7,12 H17 M13,8 L17,12 L13,16" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="移入展开" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <Viewbox Grid.Column="2" Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                             IsVisible="{Binding HoverExpandOn}">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc MCheck" Stretch="None" Data="M5,12.6 L10,17.6 L19,7.2" />
+                        </Panel>
+                    </Viewbox>
+                </Grid>
+            </Button>
             <!-- 置顶 / 放回桌面层：收进菜单，标题栏不再常驻图钉按钮 -->
             <Button Classes="MItem" Tag="topmost" Click="OnItemClick">
                 <Grid ColumnDefinitions="13,*">

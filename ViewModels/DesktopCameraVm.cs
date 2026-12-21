@@ -146,8 +146,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     public override string CameraTalkActionText => TalkSupported ? TalkLabel : "";
     public override bool CameraTalkEnabled => CanTalk;
-    public override string CameraPtzActionText => CanTogglePtz ? (Ptz.Enabled ? "云台方向键 · 开" : "云台方向键 · 关") : "";
-    public override string CameraLensActionText => ShowLensToggle ? (Lens.Enabled ? "双镜头切换键 · 开" : "双镜头切换键 · 关") : "";
+    public override string CameraPtzActionText => CanTogglePtz ? "云台方向键" : "";
+    public override bool CameraPtzOn => CanTogglePtz && Ptz.Enabled;
+    public override string CameraLensActionText => ShowLensToggle ? "双镜头切换键" : "";
+    public override bool CameraLensOn => ShowLensToggle && Lens.Enabled;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(TalkLabel))]
@@ -213,12 +215,18 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 OnPropertyChanged(nameof(ShowLensInline));
             }
             if (e.PropertyName is nameof(CameraLensSwitch.Visible) or nameof(CameraLensSwitch.Enabled))
+            {
                 OnPropertyChanged(nameof(CameraLensActionText));
+                OnPropertyChanged(nameof(CameraLensOn));
+            }
         };
         Ptz.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(CameraPtzPad.Enabled))
+            {
                 OnPropertyChanged(nameof(CameraPtzActionText));
+                OnPropertyChanged(nameof(CameraPtzOn));
+            }
         };
         main.PropertyChanged += OnMainChanged;
         // 同一个摄像头的独立窗开 / 关都要回到这张卡：开了就让位，关了接着播
@@ -1625,7 +1633,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
                      nameof(ShowLensSwitch), nameof(CanToggleLens), nameof(ShowLensToggle),
                      nameof(ShowTalkInline), nameof(ShowPtzInline), nameof(ShowLensInline),
                      nameof(CameraTalkActionText), nameof(CameraTalkEnabled),
-                     nameof(CameraPtzActionText), nameof(CameraLensActionText)
+                     nameof(CameraPtzActionText), nameof(CameraPtzOn), nameof(CameraLensActionText), nameof(CameraLensOn)
                  })
         {
             OnPropertyChanged(name);

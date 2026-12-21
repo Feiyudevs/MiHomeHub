@@ -14,6 +14,9 @@ public interface IDesktopWindow
 {
     nint Handle { get; }
 
+    /// <summary>磨砂底板窗口句柄（没有宿主时为零）；投影沉底锚点把底板也算进卡片带。</summary>
+    nint HostHandle { get; }
+
     bool IsExiled { get; }
 
     /// <summary>底下的 Avalonia 窗，宿主统一订阅 Closed。</summary>
@@ -32,6 +35,12 @@ public interface IDesktopWindow
     void ReapplyAppearance();
 
     void ApplyChrome();
+
+    /// <summary>把玻璃宿主与投影重新钉回全部卡片之下：其它卡片新上桌或改序后由宿主统一调用。</summary>
+    void RepinGlass();
+
+    /// <summary>正在拖动 / 缩放 / 展开高度动画：这期间桌面层巡检不能重排卡片 Z 序。</summary>
+    bool IsManipulating { get; }
 
     void BringToFrontTemporarily();
 

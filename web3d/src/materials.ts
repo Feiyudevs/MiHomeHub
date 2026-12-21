@@ -173,19 +173,22 @@ export class Materials {
       opacity: 0.55,
       side: THREE.DoubleSide,
     });
-    // 3D 落地窗帘：布帘不透明，纱帘用低透明度叠在室内侧，两层一眼能分清。
+    // 3D 落地窗帘：布帘不透明；纱帘半透明 + 交叉网纹，一眼看出是一层透光的纱。
     this.curtainBlackout = new THREE.MeshStandardMaterial({
       color: 0xb3bfd4,
       roughness: 0.95,
       metalness: 0,
       side: THREE.DoubleSide,
     });
+    const sheerTex = makeSheerCurtainTexture();
+    this.textures.set('curtain-sheer', sheerTex);
     this.curtainSheer = new THREE.MeshStandardMaterial({
-      color: 0xdae2ef,
+      color: 0xffffff,
+      map: sheerTex,
       roughness: 0.9,
       metalness: 0,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.95,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -512,6 +515,42 @@ function makeWallFadeTexture(): THREE.CanvasTexture {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 4, 256);
   return new THREE.CanvasTexture(canvas);
+}
+
+/**
+ * 纱帘贴图：薄纱底 + 交错成 X 型的菱形网眼，平铺后一眼能认出这是透光的纱，不会和布帘混在一起。
+ * 贴图自带透明通道，网格线比底纱亮得多，在深色玻璃盒和夜色里也看得清。
+ */
+function makeSheerCurtainTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  // 底纱：淡淡的冷白，透出后面的窗与墙
+  ctx.fillStyle = 'rgba(222, 233, 248, 0.34)';
+  ctx.fillRect(0, 0, size, size);
+  // 交叉网纹：两组 45° 斜线铺满整块，重复平铺后每格都是一个 X 型网眼
+  const step = 64;
+  ctx.strokeStyle = 'rgba(250, 253, 255, 0.95)';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'square';
+  for (let k = -size; k <= size * 2; k += step) {
+    ctx.beginPath();
+    ctx.moveTo(k, 0);
+    ctx.lineTo(k + size, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(k, 0);
+    ctx.lineTo(k - size, size);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
 }
 
 function makeContactTexture(): THREE.CanvasTexture {

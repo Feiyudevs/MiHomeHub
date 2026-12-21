@@ -242,6 +242,63 @@
             <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
         </Style>
 
+        <!-- 米家图标网格的格子：圆角小方块，上面图标下面名称；选中走强调浅底 + 描边；
+             悬停只叠固定覆盖层过渡 Opacity，不做深浅底色插值 -->
+        <Style Selector="Button.IconChoice">
+            <Setter Property="Width" Value="62" />
+            <Setter Property="Height" Value="62" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource CardSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="12">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="11" Background="{DynamicResource Surface5Brush}"
+                                    Opacity="0" IsHitTestVisible="False" Margin="1" />
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.IconChoice /template/ Border#Hov">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.IconChoice:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="0.55" />
+        </Style>
+        <Style Selector="Button.IconChoice.on">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="TextBlock.ChoiceLbl">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Button.IconChoice.on TextBlock.ChoiceLbl">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Path.ChoiceGlyph">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Button.IconChoice.on Path.ChoiceGlyph">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+
     </UserControl.Styles>
 
     <ctl:DialogPopup CardWidth="672" CardMaxHeight="740"
@@ -386,13 +443,42 @@
                                  Text="{Binding SceneEditAliases, Mode=TwoWay}" Height="36"
                                  Watermark="对小爱说的短语，多个用逗号分隔" />
 
-                        <!-- 米家图标：和基础信息卡左上角的预览联动 -->
-                        <TextBlock Grid.Row="1" Text="米家图标" FontSize="12.5" VerticalAlignment="Center"
+                        <!-- 米家图标：网格式平铺，点一格直接选中，和基础信息卡左上角的预览联动 -->
+                        <TextBlock Grid.Row="1" Text="米家图标" FontSize="12.5" VerticalAlignment="Top"
+                                   Margin="0,4,0,0"
                                    Foreground="{DynamicResource Text2Brush}" />
-                        <ctl:OptionPicker Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
-                                          Width="160" HorizontalAlignment="Left"
-                                          Options="{Binding SceneEditIconOptions}"
-                                          SelectedValue="{Binding SceneEditPresetIconValue, Mode=TwoWay}" />
+                        <ItemsControl Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                                      ItemsSource="{Binding SceneEditIconOptions}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:OptionItem">
+                                    <Button Classes="IconChoice" Classes.on="{Binding IsSelected}"
+                                            Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).PickSceneIconCommand}"
+                                            CommandParameter="{Binding}"
+                                            ToolTip.Tip="{Binding Label}">
+                                        <StackPanel Spacing="3" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="30" Height="30" HorizontalAlignment="Center">
+                                                <Image Source="{Binding Icon}" Width="28" Height="28"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       RenderOptions.BitmapInterpolationMode="HighQuality"
+                                                       IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                                       IsHitTestVisible="False" />
+                                                <Path Classes="ChoiceGlyph" Width="20" Height="20" Stretch="Uniform"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                      Data="{Binding IconGeometry}"
+                                                      IsVisible="{Binding IconGeometry, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                            </Panel>
+                                            <TextBlock Classes="ChoiceLbl" Text="{Binding Label}" />
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
 
                         <!-- 显示位置：全屋页 -->
                         <TextBlock Grid.Row="2" Text="显示在全屋页" FontSize="12.5" VerticalAlignment="Center"

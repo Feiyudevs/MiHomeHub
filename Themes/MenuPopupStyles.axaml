@@ -85,6 +85,13 @@
     <Style Selector="Button.MItem:pointerover Path.MIc">
         <Setter Property="Stroke" Value="#E0FFFFFF" />
     </Style>
+    <!-- 行尾状态对勾：开关类菜单项打开时在最右边点亮一枚白勾，文案本身不再带「· 开 / · 关」 -->
+    <Style Selector="Button.MItem Path.MCheck">
+        <Setter Property="Stroke" Value="#F0FFFFFF" />
+    </Style>
+    <Style Selector="Button.MItem:pointerover Path.MCheck">
+        <Setter Property="Stroke" Value="#FFFFFFFF" />
+    </Style>
     <!-- 分组小标题：长菜单按类别分段，字号比菜单项小一档、颜色弱一档，只作分隔不抢视线 -->
     <Style Selector="TextBlock.MenuSection">
         <Setter Property="FontSize" Value="10" />

@@ -24,6 +24,7 @@ public partial class HomeView : UserControl
         if (DataContext is MainViewModel vm) vm.SelectedNavIndex = 2;
     }
 
+    
     private void OnGotoRooms(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.ShowAllDevices();

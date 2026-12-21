@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.Services.DeviceState;
 
@@ -82,6 +83,11 @@ public static class DeviceStateReader
                     if (CardMetricsCatalog.FindSelectedMetric(safetySpec, safetyName) is { } safetyProp)
                         Add((did, safetyProp.Siid, safetyProp.Piid));
 
+            // 家电（电饭煲 / 蒸烤箱 / 洗衣机 / 洗碗机…）：工作状态与剩余时间每拍都读，
+            // 不跟抽屉开没开走，工作结束 / 状态转完成时才能马上弹完成提醒
+            if (d.ApplianceWorkSchema is { Valid: true } applianceWork)
+                foreach (var (siid, piid) in applianceWork.PollKeys()) Add((did, siid, piid));
+
             // 门窗传感器：接触状态与光照每拍读一次（默认外显在卡片上，抽屉状态卡也要跟手）
             if (d.IsContactSensor && d.Spec is { } contactSpec)
             {
@@ -96,6 +102,10 @@ public static class DeviceStateReader
                 if (ac.TempPiid > 0) Add((did, ac.TempSiid, ac.TempPiid));
                 if (ac.FanPiid > 0) Add((did, ac.FanSiid, ac.FanPiid));
             }
+
+            // 扫地机：状态、运行位与电量都来自同一次 get_status，读电量键即可触发这一拍回读
+            if (d.IsVacuum)
+                Add((did, ThirdPartyProjection.VacuumBatterySiid, ThirdPartyProjection.VacuumBatteryPiid));
 
             // 用电卡要的是全屋所有报功率的设备：空调、浴霸这类默认外显温湿度，
             // 以前从没请求过 electric-power，整台设备就被漏在「全部设备（叠加）」之外。
@@ -124,6 +134,8 @@ public static class DeviceStateReader
                 // 浴霸顶部功能按钮（照明 / 夜灯 / 取暖 / 吹风 / 换气）跟着每拍回读
                 if (d.IsBathHeater && d.BathSchema is { } bath)
                     foreach (var (siid, piid) in bath.PollKeys()) Add((did, siid, piid));
+                // 设备自带的照明开关（净烟机等）跟着每拍回读
+                foreach (var auxLight in d.AuxLights) Add((did, auxLight.Siid, auxLight.Piid));
                 // 晾衣架高度：手机端把衣架升 / 降过，本机的读数要跟上
                 if (d.AirerSchema is { HasPosition: true } airer)
                     Add((did, airer.PositionSiid, airer.PositionPiid));

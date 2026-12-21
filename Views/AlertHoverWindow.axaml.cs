@@ -53,17 +53,22 @@ public partial class AlertHoverWindow : Window
             Dispatcher.UIThread.Post(() => ShowHover(vm, screen, anchor, iconRect));
             return;
         }
-        DataContext = vm;
-        _iconRect = iconRect;
-        _shownAt = Environment.TickCount64;
-        _anchor = anchor;
-        _screen = screen;
-        if (!IsVisible)
+        var wasVisible = IsVisible;
+        if (!wasVisible)
         {
+            // 只在真正弹出那一刻定位：鼠标在图标上移动会反复触发 Hovered，
+            // 已显示时再按光标重排会让整张卡片跟着指针左右晃
+            DataContext = vm;
+            _iconRect = iconRect;
+            _shownAt = Environment.TickCount64;
+            _anchor = anchor;
+            _screen = screen;
             Show();
             UpdateLayout();
+            PlaceNear();
         }
-        PlaceNear();
+        // 底色交给卡片自己的主题画刷（CardSolidBrush）：固定不闪，浅色主题下也不会
+        // 变成深底配深色文字。不再每次弹出重新抓屏磨砂，背景不会再随桌面变化
         if (!_leaveTimer.IsEnabled) _leaveTimer.Start();
     }
 

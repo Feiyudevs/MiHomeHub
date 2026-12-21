@@ -372,7 +372,17 @@
                                     <TextBlock Grid.Column="0" Classes="DevMeta" Text="{Binding RoomName}"
                                                FontSize="11" Margin="0,0,6,2" VerticalAlignment="Center"
                                                TextTrimming="CharacterEllipsis"
-                                               IsVisible="{Binding ShowCardRoom}" />
+                                               IsVisible="{Binding ShowCardRoomText}" />
+                                    <!-- 第三方标识就顶在房间的位置：这行原本写的房间名对第三方设备恒为「第三方」，
+                                         标识和房间名并排会重复一遍，所以二选一 -->
+                                    <Border Grid.Column="0" CornerRadius="8" Padding="6,1.5" Margin="0,0,6,2"
+                                            VerticalAlignment="Center"
+                                            Background="{DynamicResource PurpleSoftBrush}"
+                                            IsVisible="{Binding ShowThirdPartyBadge}"
+                                            ToolTip.Tip="{Binding ThirdPartyTip}">
+                                        <TextBlock Text="第三方" FontSize="9.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource PurpleBrush}" />
+                                    </Border>
                                     <ItemsControl Grid.Column="1" ItemsSource="{Binding CardMetricTags}"
                                                   VerticalAlignment="Center">
                                         <ItemsControl.ItemsPanel>
@@ -399,10 +409,11 @@
                         <Grid Grid.Column="2" MinWidth="32">
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                           Classes.key="{Binding CardPowerIsKey}"
+                                          Classes.lamp="{Binding IsLightLike}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
                                           Margin="0"
                                           IsVisible="{Binding ShowCardPower}"
-                                          IsChecked="{Binding IsOn}" IsEnabled="{Binding !IsBusy}"
+                                          IsChecked="{Binding CardPowerChecked}" IsEnabled="{Binding !IsBusy}"
                                           ToolTip.Tip="{Binding CardPowerTip}"
                                           Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).ToggleSwitchCommand}"
                                           CommandParameter="{Binding}" />
@@ -515,7 +526,7 @@
             </DataTemplate>
 
             <!-- 场景迷你卡（首页条）：横向「图标 / 名称+摘要 / 执行」三列，与场景大卡同构；
-                 点卡片本身不执行，只有右侧播放按钮执行 -->
+                 点卡片本身进编辑弹窗，右侧播放按钮才执行 -->
             <DataTemplate x:Key="SceneMiniTemplate" x:DataType="m:SceneCardItem">
                 <!-- 场景首次拉取是「一整块」到货的，铺上来的那一下加一层轻上浮淡入，
                      不然一排卡片会像被同时按下开关一样硬闪出来 -->
@@ -523,8 +534,9 @@
                         ctl:CardEnter.Enabled="True"
                         Background="{DynamicResource CardBrush}"
                         ctl:LazyContextMenu.MenuTemplate="{StaticResource SceneIconMenuTemplate}"
-                        ToolTip.Tip="点右侧播放钮执行，右键可编辑、以此新建或删除"
-                        BoxShadow="{DynamicResource CardShadow}">
+                        Cursor="Hand"
+                        BoxShadow="{DynamicResource CardShadow}"
+                        ctl:TapCommand.Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).OpenSceneEditorCommand}">
                     <Panel>
                         <Border CornerRadius="16" Background="{Binding GlowBrush}" IsHitTestVisible="False"/>
                         <Grid ColumnDefinitions="Auto,*,Auto" Margin="14,11">

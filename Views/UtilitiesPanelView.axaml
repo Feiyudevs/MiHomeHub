@@ -1,0 +1,552 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.UtilitiesPanelView"
+             x:DataType="vm:MainViewModel">
+    <UserControl.Resources>
+        <DataTemplate x:Key="UtilityAccountDetailTemplate" x:DataType="vm:MainViewModel">
+            <Border Classes="CompTile" Padding="0" Margin="0,4,0,0" ClipToBounds="True"
+                    IsVisible="{Binding HasSelectedUtilityDetail}">
+                <StackPanel>
+                    <Border Padding="14,12" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Spacing="3">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.Title}" FontSize="14" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                                    <Border Classes="UtilityPill"
+                                            Classes.ok="{Binding SelectedUtilityDetail.StatusOk}"
+                                            Classes.warn="{Binding SelectedUtilityDetail.StatusWarn}"
+                                            Classes.danger="{Binding SelectedUtilityDetail.StatusDanger}">
+                                        <TextBlock Text="{Binding SelectedUtilityDetail.Status}" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding SelectedUtilityDetail.Updated}" Classes="Hint Sub" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="1" Text="{Binding SelectedUtilityDetail.AccountLine}"
+                                       Classes="Hint Sub" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+
+                    <StackPanel Spacing="10" Margin="14,12">
+                        <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="8">
+                            <Border Classes="CompTile" Padding="10,8">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.CurrentBillLabel}" Classes="Hint Sub" />
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.CurrentBillText}" FontSize="15" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Classes="CompTile" Padding="10,8">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="账户余额" Classes="Hint Sub" />
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.BalanceText}" FontSize="15" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Classes="CompTile" Padding="10,8">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="当前欠费" Classes="Hint Sub" />
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.ArrearsText}" FontSize="15" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="3" Classes="CompTile" Padding="10,8">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="今年用电" Classes="Hint Sub" />
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.YearUsageText}" FontSize="15" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <Border Background="{DynamicResource DangerSoftBrush}" CornerRadius="10" Padding="12,8"
+                                IsVisible="{Binding SelectedUtilityDetail.HasHint}">
+                            <TextBlock Text="{Binding SelectedUtilityDetail.Hint}" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource DangerBrush}" />
+                        </Border>
+
+                        <Border Classes="TabBar">
+                            <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding UtilityDetailTab}" Spacing="4">
+                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
+                                        Tag="0" Click="OnUtilityDetailClick" Content="基本信息" />
+                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
+                                        Tag="1" Click="OnUtilityDetailClick" Content="逐日用电" />
+                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=2}"
+                                        Tag="2" Click="OnUtilityDetailClick" Content="月度账单" />
+                                <Button Classes="Tab" Classes.on="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=3}"
+                                        Tag="3" Click="OnUtilityDetailClick" Content="缴费记录" />
+                            </ctl:SlidingTabPanel>
+                        </Border>
+
+                        <!-- 基本信息 -->
+                        <Grid ColumnDefinitions="84,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="10"
+                              IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=0}">
+                            <TextBlock Text="户号" Classes="Hint Sub" />
+                            <TextBlock Grid.Column="1" Text="{Binding SelectedUtilityDetail.AccountLine}" FontSize="12.5"
+                                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="1" Text="地址" Classes="Hint Sub" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedUtilityDetail.Region}" FontSize="12.5"
+                                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="2" Text="到期日" Classes="Hint Sub" />
+                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedUtilityDetail.DueDateText}" FontSize="12.5"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Grid.Row="3" Text="最近缴费" Classes="Hint Sub" />
+                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedUtilityDetail.LastPaymentText}" FontSize="12.5"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Grid.Row="4" Text="数据来源" Classes="Hint Sub" />
+                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SelectedUtilityDetail.SourceText}" FontSize="12.5"
+                                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                        </Grid>
+
+                        <!-- 逐日用电：月历视图，按电量渐变上色，可翻月 -->
+                        <StackPanel Spacing="10"
+                                    IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=1}">
+                            <!-- 翻月：上一月 / 当前月份（加载时转圈） / 下一月 -->
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <Button Classes="BtnGhost" Width="34" Height="32" Padding="0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                        Tag="-1" Click="OnUtilityCalendarMonthClick" ToolTip.Tip="上一月"
+                                        IsEnabled="{Binding CanGoPrevUtilityMonth}">
+                                    <Viewbox Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Data="M 14 4 L 6 12 L 14 20" Stroke="{DynamicResource Text2Brush}"
+                                              StrokeThickness="2.4" StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Viewbox>
+                                </Button>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.CalendarMonthText}"
+                                               FontSize="13.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}"
+                                               VerticalAlignment="Center" />
+                                    <Path Classes="Spinner" Classes.run="{Binding UtilityCalendarLoading}"
+                                          IsVisible="{Binding UtilityCalendarLoading}"
+                                          Width="15" Height="15" Data="{StaticResource GeoSpinner}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                          StrokeLineCap="Round" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <Button Grid.Column="2" Classes="BtnGhost" Width="34" Height="32" Padding="0"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                        Tag="1" Click="OnUtilityCalendarMonthClick" ToolTip.Tip="下一月"
+                                        IsEnabled="{Binding CanGoNextUtilityMonth}">
+                                    <Viewbox Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Data="M 10 4 L 18 12 L 10 20" Stroke="{DynamicResource Text2Brush}"
+                                              StrokeThickness="2.4" StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Viewbox>
+                                </Button>
+                            </Grid>
+                            <TextBlock Text="{Binding SelectedUtilityDetail.DailySummary}" FontSize="12"
+                                       Foreground="{DynamicResource Text2Brush}"
+                                       IsVisible="{Binding !UtilityCalendarLoading}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding UtilityCalendarLoading}">
+                                <Path Classes="Spinner" Classes.run="{Binding UtilityCalendarLoading}"
+                                      Width="14" Height="14" Data="{StaticResource GeoSpinner}"
+                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                      StrokeLineCap="Round" VerticalAlignment="Center" />
+                                <TextBlock Text="正在加载该月逐日用电…" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                            </StackPanel>
+
+                            <!-- 电价与阶梯计费 -->
+                            <Border Classes="CompTile" Padding="12,10"
+                                    IsVisible="{Binding SelectedUtilityDetail.HasTariff}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="电价与阶梯计费" FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.TariffItems}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:UtilityTariffItemVm">
+                                                <Border Classes="CompTile" Padding="10,7" Margin="0,0,8,8" MinWidth="118">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="{Binding Label}" Classes="Hint Sub" FontSize="10.5" />
+                                                        <TextBlock Text="{Binding Value}" FontSize="13" FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource TextBrush}" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+
+                            <Grid ColumnDefinitions="*,*,*,*,*,*,*" ColumnSpacing="6">
+                                <TextBlock Text="一" Classes="Hint Sub" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="二" Classes="Hint Sub" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Text="三" Classes="Hint Sub" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="3" Text="四" Classes="Hint Sub" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="4" Text="五" Classes="Hint Sub" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="5" Text="六" Classes="Hint Sub" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="6" Text="日" Classes="Hint Sub" HorizontalAlignment="Center" />
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.CalendarCells}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Columns="7" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:UtilityCalendarCellVm">
+                                        <Border Classes="UtilityCalDay" Height="66" Margin="0,0,6,6"
+                                                Classes.today="{Binding IsToday}" Classes.blank="{Binding IsBlank}"
+                                                ToolTip.ServiceEnabled="{Binding HasTooltip}" ToolTip.Tip="{Binding ToolTipText}">
+                                            <Grid>
+                                                <Border Background="{Binding Background}" />
+                                                <StackPanel Margin="4,5" Spacing="1" IsVisible="{Binding !IsBlank}">
+                                                    <TextBlock Text="{Binding DayText}" FontSize="13" FontWeight="SemiBold"
+                                                               HorizontalAlignment="Center"
+                                                               Foreground="{Binding Foreground}" />
+                                                    <TextBlock Text="{Binding ValueText}" FontSize="10.5"
+                                                               HorizontalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Foreground="{Binding Foreground}" />
+                                                    <TextBlock Text="{Binding TempText}" FontSize="9.5"
+                                                               HorizontalAlignment="Center"
+                                                               Foreground="{Binding Foreground}" Opacity="0.75"
+                                                               IsVisible="{Binding TempText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <!-- 日用电量图例：绿 → 黄绿 → 黄 → 橙 → 橙红 → 红 -->
+                            <StackPanel Spacing="4">
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                    <TextBlock Text="日用电量图例" Classes="Hint Sub" VerticalAlignment="Center" />
+                                    <Border Grid.Column="1" Height="10" CornerRadius="5" ClipToBounds="True" VerticalAlignment="Center">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
+                                                <GradientStop Offset="0" Color="#05E75F" />
+                                                <GradientStop Offset="0.2" Color="#CBEB5C" />
+                                                <GradientStop Offset="0.4" Color="#FFE421" />
+                                                <GradientStop Offset="0.6" Color="#FFB701" />
+                                                <GradientStop Offset="0.8" Color="#FF4900" />
+                                                <GradientStop Offset="1" Color="#E10135" />
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
+                                </Grid>
+                                <Grid ColumnDefinitions="*,*,*,*,*,*">
+                                    <TextBlock Text="{Binding SelectedUtilityDetail.LegendTick0}" FontSize="10.5"
+                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Left" />
+                                    <TextBlock Grid.Column="1" Text="{Binding SelectedUtilityDetail.LegendTick1}" FontSize="10.5"
+                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="{Binding SelectedUtilityDetail.LegendTick2}" FontSize="10.5"
+                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
+                                    <TextBlock Grid.Column="3" Text="{Binding SelectedUtilityDetail.LegendTick3}" FontSize="10.5"
+                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
+                                    <TextBlock Grid.Column="4" Text="{Binding SelectedUtilityDetail.LegendTick4}" FontSize="10.5"
+                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Center" />
+                                    <TextBlock Grid.Column="5" Text="{Binding SelectedUtilityDetail.LegendTick5}" FontSize="10.5"
+                                               Foreground="{DynamicResource Text2Brush}" HorizontalAlignment="Right" />
+                                </Grid>
+                                <TextBlock Text="颜色按 5 等分档取色：越低越绿、越高越红，灰色为暂无数据（单位：千瓦时 / 度）"
+                                           Classes="Hint Sub" FontSize="10.5" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <TextBlock Text="该月暂无逐日用电数据" Classes="Hint Sub"
+                                       IsVisible="{Binding SelectedUtilityDetail.ShowNoDaily}" />
+                        </StackPanel>
+
+                        <!-- 月度账单：网格 -->
+                        <StackPanel Spacing="8"
+                                    IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=2}">
+                            <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.Bills}"
+                                          IsVisible="{Binding SelectedUtilityDetail.HasBills}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Columns="3" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:UtilityDetailBillVm">
+                                        <Border Classes="CompTile" Margin="0,0,8,8" Padding="12,10">
+                                            <StackPanel Spacing="6">
+                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                                    <TextBlock Text="{Binding PeriodText}" FontSize="12.5" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextBrush}" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding AmountText}" FontSize="13"
+                                                               FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+                                                </Grid>
+                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                                    <TextBlock Text="{Binding UsageText}" Classes="Hint Sub"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="Hint Sub" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="接口暂未返回月度账单" Classes="Hint Sub"
+                                       IsVisible="{Binding SelectedUtilityDetail.ShowNoBills}" />
+                        </StackPanel>
+
+                        <!-- 缴费记录：网格 -->
+                        <StackPanel Spacing="8"
+                                    IsVisible="{Binding UtilityDetailTab, Converter={StaticResource IntEq}, ConverterParameter=3}">
+                            <ItemsControl ItemsSource="{Binding SelectedUtilityDetail.Payments}"
+                                          IsVisible="{Binding SelectedUtilityDetail.HasPayments}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Columns="3" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:UtilityDetailPaymentVm">
+                                        <Border Classes="CompTile" Margin="0,0,8,8" Padding="12,10">
+                                            <StackPanel Spacing="6">
+                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                                    <TextBlock Text="{Binding DateText}" FontSize="12.5" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextBrush}" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding AmountText}" FontSize="13"
+                                                               FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+                                                </Grid>
+                                                <TextBlock Text="{Binding NoteText}" Classes="Hint Sub"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="暂无缴费记录" Classes="Hint Sub"
+                                       IsVisible="{Binding SelectedUtilityDetail.ShowNoPayments}" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+    <UserControl.Styles>
+        <!-- 分区卡：与设置页同一套次级卡片样式 -->
+        <Style Selector="Border.CompTile">
+            <Setter Property="Background" Value="{DynamicResource PickCardBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="14,13" />
+        </Style>
+        <Style Selector="Border.CompTile.selected">
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 水电燃气账户的状态小胶囊：按实时 / 提醒 / 异常三档上色 -->
+        <Style Selector="Border.UtilityPill">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.UtilityPill TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.UtilityPill.ok">
+            <Setter Property="Background" Value="{DynamicResource GreenSoftBrush}" />
+        </Style>
+        <Style Selector="Border.UtilityPill.ok TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource GreenBrush}" />
+        </Style>
+        <Style Selector="Border.UtilityPill.warn">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+        </Style>
+        <Style Selector="Border.UtilityPill.warn TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
+        </Style>
+        <Style Selector="Border.UtilityPill.danger">
+            <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
+        </Style>
+        <Style Selector="Border.UtilityPill.danger TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+        </Style>
+        <!-- 逐日用电日历格：有数据的格子用主色深浅表示用电高低，今天描边强调 -->
+        <Style Selector="Border.UtilityCalDay">
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="ClipToBounds" Value="True" />
+            <Setter Property="Background" Value="{DynamicResource PickCardBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="Border.UtilityCalDay.today">
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+        </Style>
+        <Style Selector="Border.UtilityCalDay.blank">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+    </UserControl.Styles>
+    <StackPanel Spacing="14">
+<StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="水电燃气" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                        <Border Grid.Column="1" Classes="TabBar" VerticalAlignment="Center">
+                            <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding UtilityPanelTab}" Spacing="4">
+                                <Button Classes="Tab" Classes.on="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
+                                        Tag="0" Click="OnUtilityPanelClick" Content="南方电网" />
+                                <Button Classes="Tab" Classes.on="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
+                                        Tag="1" Click="OnUtilityPanelClick" Content="国家电网" />
+                            </ctl:SlidingTabPanel>
+                        </Border>
+                        <Button Grid.Column="3" Classes="BtnGhost" Height="32" Content="刷新全部"
+                                VerticalAlignment="Center" Command="{Binding RefreshUtilitiesCommand}" />
+                    </Grid>
+
+                    <!-- 国家电网 -->
+                    <StackPanel Spacing="12"
+                                IsVisible="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=1}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <Border Classes="SetIc" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource Accent2Brush}" Data="{StaticResource GeoBolt}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <TextBlock Grid.Column="1" Text="国家电网 · 95598" FontSize="13.5" FontWeight="Medium"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            <Border Grid.Column="2" Classes="CompTile" Padding="10,6" IsVisible="{Binding SgccLoggedIn}"
+                                    VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="已经登录，可以退出登录" FontSize="12.5" FontWeight="Medium"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="{Binding SgccLoginSummary}" Classes="Hint Sub" />
+                                    </StackPanel>
+                                    <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12"
+                                            Content="{Binding SgccAddButtonText}" Command="{Binding ToggleSgccAddAccountCommand}" />
+                                    <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12" Content="退出登录"
+                                            Command="{Binding LogoutSgccCommand}" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <StackPanel Spacing="12" IsVisible="{Binding ShowSgccLoginForm}">
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="95598 账号 / 手机号" Classes="Hint Sub" />
+                                    <TextBox Height="36" FontSize="12.5" Watermark="输入账号或手机号"
+                                             Text="{Binding SgccAccount}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="6">
+                                    <TextBlock Text="密码" Classes="Hint Sub" />
+                                    <TextBox Height="36" FontSize="12.5" PasswordChar="●" Watermark="输入登录密码"
+                                             Text="{Binding SgccPassword}" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text="{Binding SgccLoginStatus}" Classes="Hint Sub" TextWrapping="Wrap"
+                                       IsVisible="{Binding SgccLoginStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <TextBlock Text="只查询本人或已授权户号；凭据加密保存在本机，不随备份迁移、不上传"
+                                           Classes="Hint Sub" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Classes="BtnPrimary" Height="36" MinWidth="112" Content="登录并添加"
+                                        IsEnabled="{Binding !SgccBusy}"
+                                        Command="{Binding LoginSgccCommand}" />
+                            </Grid>
+                        </StackPanel>
+                        <StackPanel Spacing="8" IsVisible="{Binding HasSgccAccounts}">
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                                <StackPanel Spacing="5">
+                                    <TextBlock Text="登录账号" Classes="Hint Sub" />
+                                    <ctl:OptionPicker Classes="wide"
+                                                      Options="{Binding SgccLoginAccountOptions}"
+                                                      SelectedValue="{Binding SelectedSgccLoginKey, Mode=TwoWay}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="5">
+                                    <TextBlock Text="缴费户号" Classes="Hint Sub" />
+                                    <ctl:OptionPicker Classes="wide"
+                                                      Options="{Binding SgccUtilityAccounts}"
+                                                      SelectedValue="{Binding SelectedSgccAccountKey, Mode=TwoWay}" />
+                                </StackPanel>
+                            </Grid>
+                            <ContentControl Content="{Binding}"
+                                            ContentTemplate="{StaticResource UtilityAccountDetailTemplate}"
+                                            IsVisible="{Binding HasSelectedSgccDetail}" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 南方电网 -->
+                    <StackPanel Spacing="12"
+                                IsVisible="{Binding UtilityPanelTab, Converter={StaticResource IntEq}, ConverterParameter=0}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}" VerticalAlignment="Center">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoBolt}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <TextBlock Grid.Column="1" Text="南方电网" FontSize="13.5" FontWeight="Medium"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            <Border Grid.Column="2" Classes="CompTile" Padding="10,6" IsVisible="{Binding CsgLoggedIn}"
+                                    VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="已经登录，可以退出登录" FontSize="12.5" FontWeight="Medium"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="{Binding CsgLoginSummary}" Classes="Hint Sub" />
+                                    </StackPanel>
+                                    <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12"
+                                            Content="{Binding CsgAddButtonText}" Command="{Binding ToggleCsgAddAccountCommand}" />
+                                    <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12" Content="退出登录"
+                                            Command="{Binding LogoutCsgCommand}" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <StackPanel Spacing="10" IsVisible="{Binding ShowCsgLoginForm}">
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="手机号" Classes="Hint Sub" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox Height="36" FontSize="12.5" Watermark="输入手机号"
+                                                 Text="{Binding CsgPhone}" />
+                                        <Button Grid.Column="1" Classes="BtnGhost" Height="36" MinWidth="104"
+                                                Content="{Binding CsgSmsButtonText}" IsEnabled="{Binding CsgSmsCanSend}"
+                                                Command="{Binding SendCsgLoginCodeCommand}" />
+                                    </Grid>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="6">
+                                    <TextBlock Text="短信验证码" Classes="Hint Sub" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox Height="36" FontSize="12.5" Watermark="输入短信验证码"
+                                                 Text="{Binding CsgSmsCode}" />
+                                        <Button Grid.Column="1" Classes="BtnPrimary" Height="36" MinWidth="104" Content="登录并添加"
+                                                Command="{Binding LoginCsgCommand}" />
+                                    </Grid>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text="{Binding CsgSmsStatus}" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource Text2Brush}"
+                                       IsVisible="{Binding CsgSmsStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        </StackPanel>
+                        <StackPanel Spacing="8" IsVisible="{Binding HasCsgAccounts}">
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                                <StackPanel Spacing="5">
+                                    <TextBlock Text="登录账号" Classes="Hint Sub" />
+                                    <ctl:OptionPicker Classes="wide"
+                                                      Options="{Binding CsgLoginAccountOptions}"
+                                                      SelectedValue="{Binding SelectedCsgLoginKey, Mode=TwoWay}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="5">
+                                    <TextBlock Text="缴费户号" Classes="Hint Sub" />
+                                    <ctl:OptionPicker Classes="wide"
+                                                      Options="{Binding CsgUtilityAccounts}"
+                                                      SelectedValue="{Binding SelectedCsgAccountKey, Mode=TwoWay}" />
+                                </StackPanel>
+                            </Grid>
+                            <ContentControl Content="{Binding}"
+                                            ContentTemplate="{StaticResource UtilityAccountDetailTemplate}"
+                                            IsVisible="{Binding HasSelectedCsgDetail}" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <TextBlock Text="{Binding UtilityNotice}" Classes="Hint Sub" TextWrapping="Wrap"
+                               IsVisible="{Binding UtilityNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                </StackPanel>
+    </StackPanel>
+</UserControl>

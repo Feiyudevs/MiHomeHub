@@ -111,6 +111,7 @@
             <PathGeometry x:Key="GeoBed">M4,17 H20 V11 H4 Z M7,11 V5 M17,11 V5 M8,17 H16</PathGeometry>
             <PathGeometry x:Key="GeoDining">M3,16 H21 V13 H3 Z M6,13 V8 M18,13 V8 M9,13 L15,7</PathGeometry>
             <PathGeometry x:Key="GeoKitchen">M5,6 H19 V16 H5 Z M8,6 V3 M16,6 V3 M10,16 L12,20 L14,16</PathGeometry>
+            <PathGeometry x:Key="GeoBowl">M4,11 H20 L18.6,17.2 A2.6,2.6 0 0 1 16,19.4 H8 A2.6,2.6 0 0 1 5.4,17.2 Z M8.6,8.4 Q9.6,6.6 8.9,4.8 M12.4,8.4 Q13.4,6.6 12.7,4.8 M16.2,8.4 Q17.2,6.6 16.5,4.8</PathGeometry>
             <PathGeometry x:Key="GeoStudy">M3,17 H21 V10 H3 Z M8,10 L18,5 M10,17 H16</PathGeometry>
             <PathGeometry x:Key="GeoToilet">M8,15 H16 V19 H8 Z M12,15 V9 M11,9 H13 M12,9 V4</PathGeometry>
             <PathGeometry x:Key="GeoBath">M6,17 H18 V14 H6 Z M14,14 V8 M12,8 A3,3 0 1 0 15,8 M14,8 V4</PathGeometry>

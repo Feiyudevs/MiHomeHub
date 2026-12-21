@@ -420,6 +420,15 @@ function panelGeometry(height: number, width: number, role: CurtainRole): THREE.
   }
 
   geometry.translate(0.5, height / 2, 0);
+  if (role === 'Sheer') {
+    // 纱帘铺交叉网纹：UV 按真实尺寸摊开，网眼大小不随窗帘宽窄变形，纵向也不拉长。
+    const uv = geometry.attributes.uv as THREE.BufferAttribute;
+    const tile = 0.13;
+    for (let i = 0; i < uv.count; i += 1) {
+      uv.setXY(i, uv.getX(i) * (panelWidth / tile), uv.getY(i) * (height / tile));
+    }
+    uv.needsUpdate = true;
+  }
   geometry.computeVertexNormals();
   return geometry;
 }

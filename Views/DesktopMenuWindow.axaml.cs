@@ -140,6 +140,10 @@ public partial class DesktopMenuWindow : Window
                 Close();
                 DesktopHost.CreateCameraZone(vm);
                 break;
+            case "hoverexpand":
+                Close();
+                vm.ToggleHoverExpandCommand.Execute(null);
+                break;
             case "topmost":
                 Close();
                 vm.ToggleTopmostCommand.Execute(null);

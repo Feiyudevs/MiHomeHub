@@ -19,6 +19,19 @@
                 </ControlTemplate>
             </Setter>
         </Style>
+        <!-- 「场景」段落标题前的小图标：24 网格塞进 Viewbox 缩到 15，和标题中线对齐 -->
+        <Style Selector="Viewbox.SecIc">
+            <Setter Property="Width" Value="15" />
+            <Setter Property="Height" Value="15" />
+            <Setter Property="Stretch" Value="Uniform" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Path.SecIc">
+            <Setter Property="StrokeThickness" Value="2.1" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
     </UserControl.Styles>
     <!-- 右 16 内距 + 底 20 内距：右侧是给页面滚动条让出的空白（Carousel 右外距 6 + 16 = 原 22，正文宽度不变），
          底部留白只在滚到末尾时露出来，静止时不占版面 -->
@@ -152,6 +165,24 @@
             </StackPanel>
         </Grid>
     </Border>
+    <!-- 手动场景：米家设置里「显示在房间页」勾了当前房间的场景，和首页快捷场景同一张迷你卡，点播放直接执行 -->
+    <StackPanel IsVisible="{Binding HasRoomScenes}" Margin="0,0,8,14">
+        <StackPanel Orientation="Horizontal" Spacing="7" Margin="8,0,0,2" VerticalAlignment="Center">
+            <Viewbox Classes="SecIc">
+                <Panel Width="24" Height="24">
+                    <Path Classes="SecIc" Data="{StaticResource GeoScene}" />
+                </Panel>
+            </Viewbox>
+            <TextBlock Classes="SecTitle" Text="场景" Margin="0" VerticalAlignment="Center" />
+        </StackPanel>
+        <ItemsControl ItemsSource="{Binding RoomSceneItems}" ItemTemplate="{StaticResource SceneMiniTemplate}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <ctl:AdaptiveGridPanel MinItemWidth="220" Spacing="0" MaxRows="2" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+        </ItemsControl>
+    </StackPanel>
     <ItemsControl ItemsSource="{Binding SkeletonSlots}"
                   ItemTemplate="{StaticResource SkeletonCardTemplate}"
                   IsVisible="{Binding ShowSkeleton}">

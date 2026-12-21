@@ -475,12 +475,15 @@ public class CookingPanelTests
     }
 
     [Fact]
-    public void Cooking_PolledOnlyWhenDrawerOpen()
+    public void Cooking_StatusAndLeftTimeAlwaysPolled_ModeOnlyWhenDrawerOpen()
     {
         var d = Parse(CookerSpec, "urn:miot-spec-v2:device:cooker:0000A00B:test-cooker:1");
 
+        // 工作完成提醒要靠状态与剩余时间：抽屉关着也要每拍读这两项
         var closed = DeviceStateReader.BuildQuery(new[] { d }, null, includeMetrics: false, now: 1000);
-        Assert.DoesNotContain(("dev.1", 2, 1), closed);
+        Assert.Contains(("dev.1", 2, 1), closed); // 状态
+        Assert.Contains(("dev.1", 2, 7), closed); // 剩余时间
+        Assert.DoesNotContain(("dev.1", 2, 21), closed); // 烹饪模式仍只在抽屉打开时读
 
         var open = DeviceStateReader.BuildQuery(new[] { d }, d, includeMetrics: false, now: 1000);
         Assert.Contains(("dev.1", 2, 1), open);  // 状态

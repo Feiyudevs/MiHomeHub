@@ -72,7 +72,7 @@ public static class ImagePresets
     /// <remarks>2026-12 更新：Seedream 5.5 / Wan 2.7 / FLUX.2 / GPT-Image 2.6，旧的 3.0、DALL·E 3 已经下线。</remarks>
     public static IReadOnlyList<ImagePresetInfo> All { get; } =
     [
-        new(Ark, "Volcengine Ark",
+        new(Ark, "火山方舟",
             "https://ark.cn-beijing.volces.com/api/v3",
             ["doubao-seedream-5-5-261028", "doubao-seedream-5-0-pro-260628",
              "doubao-seedream-5-0-flash-260915", "doubao-seedream-4-0-20260415"],
@@ -83,7 +83,7 @@ public static class ImagePresets
                 ["doubao-seedream-5-0-flash-260915"] = "Seedream 5.0 Flash",
                 ["doubao-seedream-4-0-20260415"] = "Seedream 4.0",
             }),
-        new(DashScope, "Qwen Wan",
+        new(DashScope, "通义万相",
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
             ["wan2.7-image-pro", "wan2.7-image", "z-image-turbo", "wan2.6-t2i"],
             new Dictionary<string, string>
@@ -93,7 +93,7 @@ public static class ImagePresets
                 ["z-image-turbo"] = "Z-Image Turbo",
                 ["wan2.6-t2i"] = "Wan 2.6",
             }),
-        new(SiliconFlow, "SiliconFlow",
+        new(SiliconFlow, "硅基流动",
             "https://api.siliconflow.cn/v1",
             ["black-forest-labs/FLUX.2-pro", "black-forest-labs/FLUX.2-flex",
              "Tongyi-MAI/Z-Image-Turbo", "Qwen/Qwen-Image"],
@@ -104,7 +104,7 @@ public static class ImagePresets
                 ["Tongyi-MAI/Z-Image-Turbo"] = "Z-Image Turbo",
                 ["Qwen/Qwen-Image"] = "Qwen Image",
             }),
-        new(Google, "Google Gemini",
+        new(Google, "Google · Gemini",
             "https://generativelanguage.googleapis.com/v1beta",
             ["gemini-nano-banana-3", "gemini-nano-banana-2.1",
              "gemini-3-pro-image", "gemini-3.1-flash-image"],
@@ -151,7 +151,7 @@ public static class ImagePresets
                 ["nano-banana"] = "Nano Banana",
                 ["nano-banana-fast"] = "Nano Banana Fast",
             }),
-        new(Custom, "Custom",
+        new(Custom, "自定义接口",
             "",
             []),
     ];

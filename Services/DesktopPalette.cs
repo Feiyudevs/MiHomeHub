@@ -140,6 +140,17 @@ internal static class DesktopPalette
         return new SolidColorBrush(Color.FromArgb(a, 231, 235, 243));
     }
 
+    /// <summary>
+    /// 浅色卡面下灯光分区「全开 / 全关」胶囊底（深色档走主题里 10% 白）：
+    /// 比电源键更淡，跟着卡面浓度走，低浓度时几乎看不出是一块底。
+    /// </summary>
+    public static IBrush? PaperPillBrush(DesktopAppearance look)
+    {
+        if (!IsLight(look)) return null;
+        var a = (byte)Math.Clamp(Math.Round(255 * (0.10 + 0.18 * CardDensity(look))), 0, 255);
+        return new SolidColorBrush(Color.FromArgb(a, 231, 235, 243));
+    }
+
     /// <summary>悬停抬亮一档的底色（图标格、标题栏按钮用）；低浓度下也要看得见。</summary>
     public static IBrush HoverBrush(DesktopAppearance look)
     {

@@ -1,4 +1,4 @@
-<Window xmlns="https://github.com/avaloniaui"
+<ctl:SurfaceWindow xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
@@ -7,29 +7,49 @@
         Title="AI 小爱管家"
         Width="840" Height="720"
         MinWidth="800" MinHeight="560"
-        Background="{DynamicResource DrawerBgBrush}"
+        SurfaceCornerRadius="20"
+        ShadowMargin="34"
         CanResize="True"
         ShowInTaskbar="True"
         Topmost="{Binding IsPinned}"
         WindowStartupLocation="Manual"
-        ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaChromeHints="NoChrome"
-        ExtendClientAreaTitleBarHeightHint="-1"
         RenderOptions.TextRenderingMode="Antialias"
         KeyDown="OnWindowKeyDown">
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
 
-        <!-- 独立窗口：整窗就是一张卡片，去掉圆角描边与投影，贴着窗口边铺满 -->
+        <!-- 独立窗口：整窗就是一张卡片，圆角与投影由外层的 SurfaceWindow 负责，内容铺满不留内边距；
+             毛玻璃主题下底色调透明，直接透出窗口外壳那层轻暗磨砂，不另叠黑底 -->
         <Style Selector="Border.DialogCard">
+            <Setter Property="Background" Value="{DynamicResource WindowBodyBgBrush}" />
             <Setter Property="CornerRadius" Value="0" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
         </Style>
-        <!-- 右上角三枚窗口钮同一档：关闭钮沿用模板里的那枚，也收到 28 -->
+        <!-- 独立窗体不需要弹窗遮罩，免得方角压到圆角外壳外面 -->
+        <Style Selector="ctl|DialogPopup /template/ Border.Mask">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <!-- 右上角窗口钮：与图标钮同一档 28×28，关闭钮沿用模板里的那枚 -->
         <Style Selector="ctl|DialogPopup /template/ Button.ThemeBtn">
             <Setter Property="Width" Value="28" />
             <Setter Property="Height" Value="28" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Foreground" Value="{DynamicResource TitleIconBrush}" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="8" Background="Transparent">
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path Data="{StaticResource GeoClose}"
+                                      StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </Panel>
+                        </Viewbox>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
         </Style>
 
         <Style Selector="Button.AiSend">
@@ -93,11 +113,11 @@
                 </Animation>
             </Style.Animations>
         </Style>
-        <!-- 底栏模式切换 / 模型下拉 / 历史：同一个圆角、同一层底色描边，排一起像一组 -->
+        <!-- 底栏模式切换 / 模型下拉 / 历史：同一高度与底色，左右两颗跟中间下拉一样做成胶囊 -->
         <Style Selector="Border.BarTrack">
             <Setter Property="Height" Value="30" />
             <Setter Property="Padding" Value="2" />
-            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="CornerRadius" Value="15" />
             <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -105,7 +125,7 @@
         </Style>
         <Style Selector="Button.BarSeg">
             <Setter Property="Height" Value="24" />
-            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Padding" Value="11,0" />
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
@@ -117,9 +137,9 @@
             <Setter Property="Template">
                 <ControlTemplate>
                     <Panel>
-                        <Border Name="Bd" CornerRadius="5" Background="{TemplateBinding Background}" />
+                        <Border Name="Bd" CornerRadius="12" Background="{TemplateBinding Background}" />
                         <!-- 悬停只淡一层固定白，不做背景色插值，避免闪 -->
-                        <Border Name="Hov" CornerRadius="5" Background="#0AFFFFFF" Opacity="0" />
+                        <Border Name="Hov" CornerRadius="12" Background="#0AFFFFFF" Opacity="0" />
                         <ContentPresenter Content="{TemplateBinding Content}"
                                           Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -141,8 +161,8 @@
         </Style>
         <Style Selector="Button.BarBtn">
             <Setter Property="Height" Value="30" />
-            <Setter Property="Padding" Value="10,0,11,0" />
-            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Padding" Value="11,0,12,0" />
+            <Setter Property="CornerRadius" Value="15" />
             <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -153,11 +173,11 @@
             <Setter Property="Template">
                 <ControlTemplate>
                     <Panel>
-                        <Border CornerRadius="7"
+                        <Border CornerRadius="{TemplateBinding CornerRadius}"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}" />
-                        <Border CornerRadius="7" Background="#0AFFFFFF" Opacity="0" Name="Hov" />
+                        <Border CornerRadius="{TemplateBinding CornerRadius}" Background="#0AFFFFFF" Opacity="0" Name="Hov" />
                         <ContentPresenter Content="{TemplateBinding Content}"
                                           Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -170,11 +190,18 @@
         <Style Selector="Button.BarBtn:pointerover /template/ Border#Hov">
             <Setter Property="Opacity" Value="1" />
         </Style>
-        <!-- 这扇窗的标题栏更紧：36 高收到 28，图标随之缩到 13，右上角不再是一排大块头 -->
+        <!-- 这扇窗的标题栏更紧：36 高收到 28，右上角不再是一排大块头 -->
         <Style Selector="Button.HeaderAct">
             <Setter Property="Height" Value="26" />
             <Setter Property="Padding" Value="4,0" />
             <Setter Property="FontSize" Value="12" />
+        </Style>
+        <!-- 标题栏图标钮：28×28 统一点击区，图标与主窗窗口钮同用 24 网格圆头线标 -->
+        <Style Selector="Button.HeadIcon">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource TitleIconBrush}" />
         </Style>
 
         <!-- 底栏小字入口：无底色无描边，只当文字链接用，不和标题栏的图标挤在一排 -->
@@ -818,28 +845,28 @@
             </ctl:DialogPopup.HeaderLead>
 
             <ctl:DialogPopup.HeaderActions>
-                <StackPanel Orientation="Horizontal" Spacing="3">
+                <StackPanel Orientation="Horizontal" Spacing="2">
                     <!-- 新建 / 记录 / 清空：对话与绘图共用这一组，动作落在当前页签上 -->
-                    <StackPanel Orientation="Horizontal" Spacing="3">
-                        <Button Classes="HeaderAct" Command="{Binding NewChatCommand}"
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button Classes="HeaderAct HeadIcon" Command="{Binding NewChatCommand}"
                                 ToolTip.Tip="{Binding NewActionTip}">
-                            <Viewbox Width="13" Height="13" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
-                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                    <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                           Data="{StaticResource GeoPlus}" />
                                 </Panel>
                             </Viewbox>
                         </Button>
-                        <Button Classes="HeaderAct" Command="{Binding ClearCommand}"
+                        <Button Classes="HeaderAct HeadIcon" Command="{Binding ClearCommand}"
                                 IsVisible="{Binding CanClearCurrent}"
                                 IsEnabled="{Binding !IsHistoryOpen}"
                                 ToolTip.Tip="{Binding ClearActionTip}">
-                            <Viewbox Width="13" Height="13" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
-                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                    <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                           Data="{StaticResource GeoBroom}" />
                                 </Panel>
@@ -848,48 +875,60 @@
                         </StackPanel>
 
                     <!-- 设置：两个工作区共用同一枚，按当前页分流到对话模型 / 绘图模型设置，顶部还能切到语音识别与AI能力 -->
-                    <Button Classes="HeaderAct" Command="{Binding OpenModelSettingsCommand}" ToolTip.Tip="管家设置">
-                        <Viewbox Width="13" Height="13" Stretch="Uniform"
+                    <Button Classes="HeaderAct HeadIcon" Command="{Binding OpenModelSettingsCommand}" ToolTip.Tip="管家设置">
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
-                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                       Data="{StaticResource GeoSliders}" />
                             </Panel>
                         </Viewbox>
                     </Button>
-                    <Button Classes="HeaderAct" Classes.pin="{Binding IsPinned}"
+                    <Button Classes="HeaderAct HeadIcon" Classes.pin="{Binding IsPinned}"
                             Command="{Binding TogglePinCommand}" ToolTip.Tip="置顶 / 放回">
-                        <Viewbox Width="13" Height="13" Stretch="Uniform"
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
-                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                       Data="{StaticResource GeoPin}" />
                             </Panel>
                         </Viewbox>
                     </Button>
 
-                    <!-- 窗口钮：独立窗口自带最小化 / 最大化，关闭沿用标题栏最右侧那枚 -->
-                    <Button Classes="HeaderAct" Click="OnMinimizeClick" ToolTip.Tip="最小化">
-                        <Path Data="M0,5 L10,5" Width="10" Height="10" Stretch="None"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.3"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <!-- 与窗口钮隔一道细线：动作和应用操作别挤成一串 -->
+                    <Border Width="1" Height="16" Margin="4,0" Background="#1AFFFFFF"
+                            VerticalAlignment="Center" />
+                    <!-- 窗口钮：与主窗口同一套 24 网格圆头线标 -->
+                    <Button Classes="HeaderAct HeadIcon" Click="OnMinimizeClick" ToolTip.Tip="最小化">
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="2.06" StrokeLineCap="Round"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="{StaticResource GeoMin}" />
+                            </Panel>
+                        </Viewbox>
                     </Button>
-                    <Button Classes="HeaderAct" Click="OnToggleMaximizeClick" ToolTip.Tip="最大化">
-                        <Path x:Name="MaxGlyph" Data="M0,0 L10,0 L10,10 L0,10 Z"
-                              Width="10" Height="10" Stretch="None"
-                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.3"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Button Classes="HeaderAct HeadIcon" Click="OnToggleMaximizeClick" ToolTip.Tip="最大化">
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path x:Name="MaxGlyph" Data="{StaticResource GeoMax}"
+                                      StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </Panel>
+                        </Viewbox>
                     </Button>
                 </StackPanel>
             </ctl:DialogPopup.HeaderActions>
 
             <Panel>
                 <!-- ======== 统一对话流：对话与绘图共用一条消息列表，按出现顺序混排 ======== -->
-                <Panel>
+                <!-- 设置 / 能力清单打开时整页浮层直接顶替这块主内容（底栏也一起收起），
+                     底层只留窗口同一片毛玻璃底，不再另铺不透明深色 -->
+                <Panel IsVisible="{Binding !IsFullOverlayOpen}">
 <StackPanel IsVisible="{Binding ShowChatUnconfigured}" VerticalAlignment="Center"
                             HorizontalAlignment="Center" Spacing="12" Margin="24,36,24,36" MaxWidth="430">
                     <Border Width="72" Height="72" CornerRadius="36" ClipToBounds="True"
@@ -1651,7 +1690,6 @@
                 <Panel>
                 <!-- 能力清单：整页说明 AI 能做什么、做不到什么，标题栏「能做什么」与欢迎卡都可进 -->
                 <Border IsVisible="{Binding IsCapabilityOpen}"
-                        Background="{DynamicResource DrawerBgBrush}"
                         CornerRadius="0,0,23,23">
                     <Grid RowDefinitions="Auto,Auto,*">
                         <Grid Margin="22,14,22,0" ColumnDefinitions="*,Auto">
@@ -1769,7 +1807,6 @@
 
                 <!-- 对话模型设置：和绘图设置同一层浮层、同一套表单，不再跳到主设置窗口 -->
                 <Border IsVisible="{Binding Config.IsConfigOpen}"
-                        Background="{DynamicResource DrawerBgBrush}"
                         CornerRadius="0,0,23,23">
                     <Grid RowDefinitions="Auto,Auto,*">
                         <Grid Margin="22,14,22,0" ColumnDefinitions="*,Auto">
@@ -1926,7 +1963,6 @@
 
                 <!-- 绘图模型设置：和记录页同一层浮层，关掉就回绘图页 -->
                 <Border IsVisible="{Binding Draw.IsConfigOpen}"
-                        Background="{DynamicResource DrawerBgBrush}"
                         CornerRadius="0,0,23,23">
                     <Grid RowDefinitions="Auto,Auto,*">
                         <Grid Margin="22,14,22,0" ColumnDefinitions="*,Auto">
@@ -2097,7 +2133,6 @@
 
                 <!-- 语音识别设置：和对话 / 绘图模型设置同一层浮层，凭证走同一份 speech.json -->
                 <Border IsVisible="{Binding Speech.IsConfigOpen}"
-                        Background="{DynamicResource DrawerBgBrush}"
                         CornerRadius="0,0,23,23">
                     <Grid RowDefinitions="Auto,Auto,*">
                         <Grid Margin="22,14,22,0" ColumnDefinitions="*,Auto">
@@ -2230,7 +2265,6 @@
 
                 <!-- 功能开关：AI 管家能做的事一项项列出来，每项一个开关，同时也是能力清单 -->
                 <Border IsVisible="{Binding Features.IsConfigOpen}"
-                        Background="{DynamicResource DrawerBgBrush}"
                         CornerRadius="0,0,23,23">
                     <Grid RowDefinitions="Auto,Auto,*">
                         <Grid Margin="22,14,22,0" ColumnDefinitions="*,Auto">
@@ -2270,16 +2304,16 @@
                                       HorizontalScrollBarVisibility="Disabled">
                             <StackPanel MaxWidth="880" HorizontalAlignment="Center" VerticalAlignment="Top"
                                         Spacing="12">
-                                <!-- 能力卡片：两列排，一屏看全；总开关已归到「控制与场景」卡片里 -->
-                                <ItemsControl ItemsSource="{Binding Features.Groups}" Margin="-5,0">
+                                <!-- 能力卡片：一张卡片占一行，卡片内的能力项两列排 -->
+                                <ItemsControl ItemsSource="{Binding Features.Groups}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
-                                            <UniformGrid Columns="2" />
+                                            <StackPanel />
                                         </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:AiFeatureGroupVm">
-                                            <Border Margin="5,5,5,7"
+                                            <Border Margin="0,0,0,12"
                                                     Background="{DynamicResource CardBrush}"
                                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                                     CornerRadius="14" Padding="16,13">
@@ -2293,10 +2327,15 @@
                                                                    Opacity="0.78"
                                                                    TextWrapping="Wrap" />
                                                     </StackPanel>
-                                                    <ItemsControl ItemsSource="{Binding Items}">
+                                                    <ItemsControl ItemsSource="{Binding Items}" Margin="0,0,-20,0">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <UniformGrid Columns="2" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
                                                         <ItemsControl.ItemTemplate>
                                                             <DataTemplate x:DataType="vm:AiFeatureSwitchVm">
-                                                                <Grid ColumnDefinitions="*,Auto" Margin="0,4">
+                                                                <Grid ColumnDefinitions="*,Auto" Margin="0,4,20,4">
                                                                     <StackPanel Spacing="1" Margin="0,0,14,0"
                                                                                 VerticalAlignment="Center">
                                                                         <TextBlock Text="{Binding Title}" FontSize="13"
@@ -2343,6 +2382,7 @@
 
             <!-- 输入区放在弹窗的常驻底栏，正文怎么滚都在 -->
             <ctl:DialogPopup.Footer>
+                <Panel IsVisible="{Binding !IsFullOverlayOpen}">
                 <!-- 对话与绘图共用同一块底栏：外框、留白、圆角都一致，
                      里面只换排布——对话是一行输入，绘图是提示词加一行画幅选项 -->
                 <Border IsVisible="{Binding ShowComposer}" Margin="28,2,22,18" Padding="0,6,0,0">
@@ -2663,17 +2703,18 @@
 
                         </StackPanel>
                 </Border>
+                </Panel>
             </ctl:DialogPopup.Footer>
         </ctl:DialogPopup>
 
     <!-- 历史记录侧边栏：提到弹窗外层，从窗口最顶铺到底盖住标题栏；点左侧暗底或返回钮收起 -->
         <Panel IsVisible="{Binding IsHistoryOpen}">
-                        <Border Background="#40000000" CornerRadius="23" Tapped="OnHistoryScrimTapped" />
+                        <Border Background="#40000000" CornerRadius="19" Tapped="OnHistoryScrimTapped" />
                         <Border x:Name="HistPage" Focusable="True" Width="340"
                                 HorizontalAlignment="Right"
                                 Background="{DynamicResource DrawerBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0"
-                                CornerRadius="0,23,23,0"
+                                CornerRadius="0,19,19,0"
                                 BoxShadow="-14 0 30 0 #40000000">
                         <Grid RowDefinitions="Auto,Auto,*,Auto">
                             <!-- 页头：返回 + 标题 + 段数，右侧两片分栏 -->
@@ -2954,4 +2995,4 @@
             </Button>
         </Panel>
     </Grid>
-</Window>
+</ctl:SurfaceWindow>

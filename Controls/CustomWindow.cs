@@ -927,6 +927,8 @@ public class CustomWindow : Window
         // 必须在 CallWindowProc 之前：放行主窗后再搬，DWM 已经按旧位置合成过一帧。
         if (uMsg == DesktopNative.WM_WINDOWPOSCHANGING && lParam != nint.Zero)
         {
+            // 留白随最大化 / 还原变化：先同步给宿主，拖动跟随与本次几何用同一份内收矩形
+            _glassHost?.SetInsetDip(EffectiveShadowMargin);
             _glassHost?.FollowOwnerMove(lParam);
             FollowShadow(lParam);
         }
@@ -1193,14 +1195,26 @@ public class CustomWindow : Window
         // 开合过渡动画期间卡片做了缩放：宿主按同一锚点 / 比例缩小，圆角同步按比例缩，
         // 否则宿主停在原尺寸，卡片周围会露出一圈固定大小的磨砂。
         int hx = r.Left, hy = r.Top, hw = r.Right - r.Left, hh = r.Bottom - r.Top;
+        // 窗口自画投影留白（UseShadowHost=false）：卡片本体缩在留白内侧，磨砂宿主只贴卡片那块，
+        // 不然四周那圈透明边也会被糊成一圈方角磨砂。宿主各条跟随路径（拖动 / Z 重钉）共用同一份内收值。
+        var surfaceMargin = EffectiveShadowMargin;
+        _glassHost.SetInsetDip(surfaceMargin);
+        if (surfaceMargin > 0)
+        {
+            var m = (int)Math.Round(surfaceMargin * DpiScale(_hwnd));
+            hx += m;
+            hy += m;
+            hw -= m * 2;
+            hh -= m * 2;
+        }
         var radiusDip = EffectiveCornerRadius;
         if (Math.Abs(_glassAnimScale - 1d) > 0.0005)
         {
             var s = _glassAnimScale;
-            hx = r.Left + (int)Math.Round((r.Right - r.Left) * _glassAnimAnchorX * (1d - s));
-            hy = r.Top + (int)Math.Round((r.Bottom - r.Top) * _glassAnimAnchorY * (1d - s));
-            hw = (int)Math.Round((r.Right - r.Left) * s);
-            hh = (int)Math.Round((r.Bottom - r.Top) * s);
+            hx = hx + (int)Math.Round(hw * _glassAnimAnchorX * (1d - s));
+            hy = hy + (int)Math.Round(hh * _glassAnimAnchorY * (1d - s));
+            hw = (int)Math.Round(hw * s);
+            hh = (int)Math.Round(hh * s);
             radiusDip *= s;
         }
         if (hw < 2 || hh < 2) { HideGlassHost(); return; }

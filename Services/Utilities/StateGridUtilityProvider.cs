@@ -218,22 +218,29 @@ internal static class StateGridFields
 
     public static double? Num(JsonElement? element, string name) => Num(Prop(element, name));
 
+    /// <summary>业务层结果 data.srvrt（部分接口在网关成功信封里另带业务结果码）。</summary>
+    public static JsonElement? ServiceResult(JsonElement? root) => Prop(Prop(root, "data"), "srvrt");
+
+    public static string ServiceResultCode(JsonElement? root) => Text(ServiceResult(root), "resultCode");
+
     public static bool CheckOk(JsonElement? root)
     {
         var code = Text(root, "code");
-        return code is "1" or "0000" or "000000";
+        if (code is not ("1" or "0000" or "000000")) return false;
+        var resultCode = ServiceResultCode(root);
+        return resultCode.Length == 0 || resultCode is "0000" or "0";
     }
 
     public static string Message(JsonElement? root)
     {
+        // 网关外层 code=1 / message=成功 只代表信封成功，业务错误原因在 data.srvrt.resultMessage
+        var resultMessage = Text(ServiceResult(root), "resultMessage");
+        if (resultMessage.Length > 0) return resultMessage;
         var message = Text(root, "message");
         if (message.Length > 0) return message;
         var errmsg = Text(root, "errmsg");
         if (errmsg.Length > 0) return errmsg;
-        var data = Prop(root, "data");
-        var srv = Prop(data, "srvrt");
-        var resultMessage = Text(srv, "resultMessage");
-        return resultMessage.Length > 0 ? resultMessage : "";
+        return "";
     }
 
     /// <summary>解包业务层：返回 data.bizrt（如有）否则 data 否则根节点本身。</summary>
@@ -369,8 +376,9 @@ public sealed class StateGridWebChannel
                 token = StateGridFields.Text(biz, "token");
             }
 
-            // 95598 网关偶发上游连接超时（code=11401 / 网络连接超时 RK001），隔一下重发一次
+            // 95598 网关限流/超时（code=11401 / 网络连接超时 RK001）：先隔一下重发一次，仍不行在下面给出明确提示
             if (string.IsNullOrWhiteSpace(token) && !retriedTimeout
+                && code is not ("RK007" or "RK008" or "RK1003")
                 && IsGatewayTimeout(code, StateGridFields.Message(plain)))
             {
                 retriedTimeout = true;
@@ -382,14 +390,28 @@ public sealed class StateGridWebChannel
 
         if (string.IsNullOrWhiteSpace(token))
         {
+            var resultCode = StateGridFields.ServiceResultCode(plain);
             var message = StateGridFields.Message(plain);
-            if (code == "RK001")
-                throw new UtilityAuthException("国家电网登录被限流（RK001），请稍后再试或明天再试");
+            // 95598 网页通道按登录标识计日额度：RK001 或网关 11401，常伴随「网络连接超时（RK001）」字样；当天重试无用，隔天恢复
+            if (code is "RK001" or "11401" || resultCode == "RK001"
+                || message.Contains("RK001", StringComparison.Ordinal))
+                throw new UtilityTransientException(
+                    "国家电网登录今日尝试次数已达上限（RK001），请明天再试；也可先在官方网上国网 App 登录一次后再试");
+            if (code is "RK007" or "RK008" or "RK1003")
+                throw new UtilityAuthException(
+                    $"国家电网登录需要完成滑块/安全验证（{code}），请稍后再试或先在官方网上国网 App 登录一次");
             if (IsGatewayTimeout(code, message))
                 throw new UtilityTransientException("国家电网登录服务响应超时，请稍后重试");
             if (code is "-200" or "-201")
                 throw new UtilityAuthException("国家电网登录已失效，请重新登录");
-            throw new UtilityAuthException($"国家电网登录失败（code={code}）：{(message.Length > 0 ? message : "账号或密码不正确，或站点要求额外验证")}");
+            // 网关信封成功（code=1 / 成功）不代表登录成功，真正的业务原因在 data.srvrt.resultCode / resultMessage
+            if (resultCode is "0050" or "0100" or "0101" || message.Contains("密码", StringComparison.Ordinal))
+                throw new UtilityAuthException($"国家电网登录失败：{(message.Length > 0 ? message : "账号或密码错误")}");
+            var shownCode = resultCode.Length > 0 ? resultCode : code;
+            var detail = message.Length > 0 && message is not ("成功" or "请求成功!" or "请求成功")
+                ? message
+                : "账号或密码不正确，或站点要求额外验证";
+            throw new UtilityAuthException($"国家电网登录失败（code={shownCode}）：{detail}");
         }
 
         session.Token = token;
@@ -419,43 +441,68 @@ public sealed class StateGridWebChannel
 
     private async Task HandshakeAsync(StateGridSession session, string localKey, CancellationToken ct)
     {
-        var ts = NowMs();
-        var tsText = ts.ToString(CultureInfo.InvariantCulture);
-        var cipher = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
-            Compact(new Dictionary<string, object?> { ["client_id"] = AppKey }));
-        var body = new Dictionary<string, object?>
+        // 网关请求异常码（探针实测）：GB013 = skey 解不开；GB014 = skey 解出的密钥打不开 data 密文；
+        // GB016 = 时间戳超出窗口（本机时间偏差过大）。GB013/GB014 换新密钥重试一次，第三次改用旧版 raw 写法兼容旧节点。
+        const int maxAttempts = 3;
+        var code = "";
+        var message = "";
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
-            ["data"] = cipher + StateGridCrypto.Sm3Hex(cipher + tsText),
-            // 新版网关要求 skey 加密的是本地密钥的十六进制文本（即 hexadecimal ASCII）
-            ["skey"] = StateGridCrypto.Sm2WrapHex(HexOfAscii(localKey), _serverPublicKey),
-            ["client_id"] = AppKey,
-            ["timestamp"] = tsText,
-        };
-        var headers = new Dictionary<string, string>
-        {
-            ["Accept"] = JsonType,
-            ["Content-Type"] = JsonType,
-            ["version"] = "1.0",
-            ["source"] = "0901",
-            ["timestamp"] = tsText,
-            ["wsgwType"] = "web",
-            ["appKey"] = AppKey,
-        };
+            if (attempt > 0)
+            {
+                localKey = RandomHex(32);
+                await Task.Delay(TimeSpan.FromMilliseconds(350 * attempt), ct).ConfigureAwait(false);
+            }
 
-        var raw = await PostRawAsync(BaseUrl + KeyApi, Compact(body), headers, ct).ConfigureAwait(false);
-        var decrypted = DecryptResponse(raw, localKey);
-        var biz = StateGridFields.Payload(decrypted);
+            var ts = NowMs();
+            var tsText = ts.ToString(CultureInfo.InvariantCulture);
+            var cipher = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                Compact(new Dictionary<string, object?> { ["client_id"] = AppKey }));
+            var skeyPlain = attempt == maxAttempts - 1 ? localKey : HexOfAscii(localKey);
+            var body = new Dictionary<string, object?>
+            {
+                ["data"] = cipher + StateGridCrypto.Sm3Hex(cipher + tsText),
+                // 新版网关要求 skey 加密的是本地密钥的十六进制文本（即 hexadecimal ASCII）
+                ["skey"] = StateGridCrypto.Sm2WrapHex(skeyPlain, _serverPublicKey),
+                ["client_id"] = AppKey,
+                ["timestamp"] = tsText,
+            };
+            var headers = new Dictionary<string, string>
+            {
+                ["Accept"] = JsonType,
+                ["Content-Type"] = JsonType,
+                ["version"] = "1.0",
+                ["source"] = "0901",
+                ["timestamp"] = tsText,
+                ["wsgwType"] = "web",
+                ["appKey"] = AppKey,
+            };
 
-        var keyCode = StateGridFields.Text(biz, "keyCode");
-        if (string.IsNullOrWhiteSpace(keyCode))
-        {
-            var code = StateGridFields.Text(decrypted, "code");
-            throw Classify(code, StateGridFields.Message(decrypted), "握手没拿到会话密钥");
+            var raw = await PostRawAsync(BaseUrl + KeyApi, Compact(body), headers, ct).ConfigureAwait(false);
+            var decrypted = DecryptResponse(raw, localKey);
+            var biz = StateGridFields.Payload(decrypted);
+
+            var keyCode = StateGridFields.Text(biz, "keyCode");
+            if (!string.IsNullOrWhiteSpace(keyCode))
+            {
+                session.KeyCode = keyCode;
+                var publicKey = StateGridFields.Text(biz, "publicKey");
+                session.PublicKey = publicKey.Length > 0 ? publicKey : DefaultServerPublicKey;
+                return;
+            }
+
+            code = StateGridFields.Text(decrypted, "code");
+            message = StateGridFields.Message(decrypted);
+            if (!IsHandshakeRetryable(code, message)) break;
         }
+        throw Classify(code, message, "握手没拿到会话密钥");
+    }
 
-        session.KeyCode = keyCode;
-        var publicKey = StateGridFields.Text(biz, "publicKey");
-        session.PublicKey = publicKey.Length > 0 ? publicKey : DefaultServerPublicKey;
+    private static bool IsHandshakeRetryable(string code, string message)
+    {
+        if (code is not ("10003" or "10004")) return false;
+        var tag = GatewayTag(message);
+        return tag is "GB013" or "GB014";
     }
 
     private static Dictionary<string, object?> BuildLoginBody(string account, string digestUpper, bool withAnswer)
@@ -568,7 +615,9 @@ public sealed class StateGridWebChannel
         if (!StateGridFields.CheckOk(plain))
         {
             var message = StateGridFields.Message(plain);
-            throw new UtilitySchemaException($"国家电网接口返回错误（code={code}）：{(message.Length > 0 ? message : "未知错误")}");
+            var srvCode = StateGridFields.ServiceResultCode(plain);
+            var shownCode = srvCode.Length > 0 ? srvCode : code;
+            throw new UtilitySchemaException($"国家电网接口返回错误（code={shownCode}）：{(message.Length > 0 ? message : "未知错误")}");
         }
         return plain;
     }
@@ -752,6 +801,19 @@ public sealed class StateGridWebChannel
                || message.Contains("RK001", StringComparison.Ordinal);
     }
 
+    /// <summary>提取网关请求异常码：message 形如「请求异常【GB014】」。</summary>
+    private static string GatewayTag(string message)
+    {
+        var start = message.IndexOf('【');
+        if (start < 0) return "";
+        var end = message.IndexOf('】', start + 1);
+        if (end <= start + 1) return "";
+        var tag = message.Substring(start + 1, end - start - 1).Trim();
+        return tag.StartsWith("GB", StringComparison.Ordinal) || tag.StartsWith("GC", StringComparison.Ordinal)
+            ? tag
+            : "";
+    }
+
     private static UtilityProviderException Classify(string code, string message, string fallback)
     {
         if (code == "RK001")
@@ -762,6 +824,13 @@ public sealed class StateGridWebChannel
             return new UtilityAuthException($"国家电网登录已失效（code={code}），请重新登录");
         if (string.IsNullOrWhiteSpace(code))
             return new UtilityTransientException($"{fallback}：接口返回为空或网络异常");
+        var tag = GatewayTag(message);
+        if (tag == "GB016")
+            return new UtilityAuthException("国家电网登录校验本机时间失败，请校准电脑系统时间后重试");
+        if (tag is "GB013" or "GB014")
+            return new UtilityTransientException("国家电网登录握手校验未通过，请重试；仍失败请把 MiHomeHub 更新到最新版");
+        if (tag.Length > 0)
+            return new UtilityTransientException($"国家电网登录服务暂时不可用（{tag}），请稍后重试");
         return new UtilitySchemaException($"{fallback}（code={code}）：{(message.Length > 0 ? message : "站点返回异常")}");
     }
 
@@ -955,7 +1024,7 @@ public static class StateGridProtocol
         return result;
     }
 
-    /// <summary>解析余额 / 欠费：取 data.list[0]，余额按预付费(sumMoney)/后付费(accountBalance)区分。</summary>
+    /// <summary>解析余额 / 欠费：取 data.list[0]，余额按预付费 / 后付费与是否智能缴费区分。</summary>
     public static (double? Balance, double? Arrears) ParseBalance(JsonElement? plain)
     {
         var data = StateGridFields.Prop(plain, "data");
@@ -980,10 +1049,15 @@ public static class StateGridProtocol
             // 预付费账户：sumMoney 就是可用余额
             balance = sumMoney;
         }
+        else if (consType == "0" && isMent == "1")
+        {
+            // 账单制已缴清：sumMoney 装的是上期账单金额而不是余额，余额以 accountBalance 为准（常为 0）
+            balance = accountBalance ?? 0;
+        }
         else if (consType == "0" && sumMoney is { } owed)
         {
-            // 后付费账户：sumMoney 是上月用电金额；非智能缴费（isMent != 1）按欠费展示为负数
-            balance = isMent == "1" ? owed : -Math.Abs(owed);
+            // 非智能缴费的账单制：sumMoney 按欠费展示为负数
+            balance = -Math.Abs(owed);
         }
         else
         {
@@ -1275,6 +1349,7 @@ public sealed class StateGridUtilityProvider : IUtilityProvider
             string.Join(" · ", noteParts),
             dailyUsages,
             currentBillPeriod,
-            tariff);
+            tariff,
+            YearUsageKwh: yearUsage);
     }
 }

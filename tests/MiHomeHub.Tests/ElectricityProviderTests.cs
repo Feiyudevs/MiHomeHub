@@ -229,6 +229,60 @@ public class ElectricityProviderTests
             provider.ConnectAsync("acc", AuthInput.Session(new Dictionary<string, string>())));
     }
 
+    [Fact]
+    public async Task Csg_LoginWithoutBoundAccount_0500_ExplainsBinding()
+    {
+        var handler = new StubHandler
+        {
+            // 网关无论成败都会带 x-auth-token，0500（NO_BINDS）以前会落成「未知错误」
+            Responder = (_, _) => Json("{\"sta\":\"0500\",\"message\":null,\"data\":null}",
+                r => r.Headers.TryAddWithoutValidation("x-auth-token", "gw-token")),
+        };
+        var provider = new CsgUtilityProvider(new HttpClient(handler));
+
+        var ex = await Assert.ThrowsAsync<UtilityAuthException>(() =>
+            provider.LoginWithSmsAsync("13800000000", "123456"));
+        Assert.Contains("绑定", ex.Message);
+        Assert.Contains("官网", ex.Message);
+        Assert.DoesNotContain("未知错误", ex.Message);
+    }
+
+    [Fact]
+    public async Task Csg_GetUserInfoNoBinds_0500_ExplainsBinding()
+    {
+        var handler = new StubHandler
+        {
+            Responder = (request, _) =>
+            {
+                var path = request.RequestUri?.AbsolutePath ?? "";
+                if (path.EndsWith("/center/login", StringComparison.Ordinal))
+                    return Json("{\"sta\":\"00\",\"message\":\"成功\",\"data\":null}",
+                        r => r.Headers.TryAddWithoutValidation("x-auth-token", "T1"));
+                return Json("{\"sta\":\"0500\",\"message\":null,\"data\":null}");
+            },
+        };
+        var provider = new CsgUtilityProvider(new HttpClient(handler));
+
+        var ex = await Assert.ThrowsAsync<UtilityAuthException>(() =>
+            provider.LoginWithSmsAsync("13800000000", "123456"));
+        Assert.Contains("绑定", ex.Message);
+    }
+
+    [Fact]
+    public async Task Csg_LoginWithWrongVerifyCode_ShowsOfficialMessage()
+    {
+        var handler = new StubHandler
+        {
+            Responder = (_, _) => Json("{\"sta\":\"0001003\",\"message\":\"验证码校验失败!\",\"data\":null}",
+                r => r.Headers.TryAddWithoutValidation("x-auth-token", "gw-token")),
+        };
+        var provider = new CsgUtilityProvider(new HttpClient(handler));
+
+        var ex = await Assert.ThrowsAsync<UtilitySchemaException>(() =>
+            provider.LoginWithSmsAsync("13800000000", "123456"));
+        Assert.Equal("验证码校验失败!", ex.Message);
+    }
+
     // ---------- 国网：加密原语 ----------
 
     [Fact]
@@ -313,6 +367,20 @@ public class ElectricityProviderTests
         var postpaidNegative = StateGridProtocol.ParseBalance(Parse(
             "{\"code\":\"0000\",\"data\":{\"list\":[{\"sumMoney\":\"100\",\"consType\":\"0\",\"isMent\":\"0\",\"historyOwe\":\"0\"}]}}"));
         Assert.Equal(-100, postpaidNegative.Balance);
+    }
+
+    [Fact]
+    public void StateGrid_ParseBalance_PostpaidSmartPaidOff_UsesAccountBalanceNotBillAmount()
+    {
+        // 账单制已缴清（consType=0、isMent=1）：sumMoney 装的是上期账单金额，余额应为 accountBalance（常为 0）
+        var paidOff = StateGridProtocol.ParseBalance(Parse(
+            "{\"code\":\"0000\",\"data\":{\"list\":[{\"accountBalance\":\"0\",\"sumMoney\":\"232\",\"consType\":\"0\",\"isMent\":\"1\",\"historyOwe\":\"0\"}]}}"));
+        Assert.Equal(0, paidOff.Balance);
+        Assert.Equal(0, paidOff.Arrears);
+
+        var withDeposit = StateGridProtocol.ParseBalance(Parse(
+            "{\"code\":\"0000\",\"data\":{\"list\":[{\"accountBalance\":\"18.5\",\"sumMoney\":\"232\",\"consType\":\"0\",\"isMent\":\"1\",\"historyOwe\":\"0\"}]}}"));
+        Assert.Equal(18.5, withDeposit.Balance);
     }
 
     [Fact]
@@ -423,6 +491,7 @@ public class ElectricityProviderTests
         Assert.Contains(snapshot.Readings, r => r.Value == 4.10 && r.Unit == "kWh");
         Assert.Contains("国网 95598", snapshot.Note);
         Assert.Contains("221.5", snapshot.Note);
+        Assert.Equal(221.5, snapshot.YearUsageKwh);
 
         // 业务请求带授权头：Authorization 取 accessToken 前半段，t 取 token 前半段
         var balanceCall = handler.Calls.First(c => c.Path.EndsWith(StateGridProtocol.BalanceApi, StringComparison.Ordinal));
@@ -621,7 +690,7 @@ public class ElectricityProviderTests
     }
 
     [Fact]
-    public async Task StateGrid_LoginGatewayTimeout_RetriesOnceThenThrowsTransient()
+    public async Task StateGrid_LoginRateLimited_RetriesOnceThenReportsDailyQuota()
     {
         const string keyCode = "KEYCODE-123";
         var keyPair = GenerateStateGridKeyPair();
@@ -675,8 +744,292 @@ public class ElectricityProviderTests
         var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
         var ex = await Assert.ThrowsAsync<UtilityTransientException>(() =>
             channel.LoginAsync("13800000000", "pass1234"));
-        Assert.Equal("国家电网登录服务响应超时，请稍后重试", ex.Message);
+        Assert.Contains("RK001", ex.Message);
+        Assert.Contains("明天再试", ex.Message);
         Assert.Equal(2, loginCalls);
+    }
+
+    [Fact]
+    public async Task StateGrid_LoginQuotaHiddenInSuccessEnvelope_SurfacesDailyQuotaInsteadOfTimeout()
+    {
+        const string keyCode = "KEYCODE-123";
+        var keyPair = GenerateStateGridKeyPair();
+        var loginCalls = 0;
+        var handler = new StubHandler();
+        handler.Responder = (request, body) =>
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            using var envelope = JsonDocument.Parse(body);
+            var skey = envelope.RootElement.GetProperty("skey").GetString()!;
+            var plain = StateGridCrypto.Sm2Decrypt(keyPair.Private, Convert.FromHexString(skey));
+            var localKey = Encoding.ASCII.GetString(Convert.FromHexString(Encoding.ASCII.GetString(plain)));
+
+            if (path.EndsWith("/oauth2-95598/outer/c02/f03", StringComparison.Ordinal))
+            {
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["message"] = "请求成功!",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["keyCode"] = keyCode,
+                                ["publicKey"] = keyPair.PublicHex,
+                            },
+                        })),
+                }));
+            }
+
+            if (path.EndsWith("/osg-web0004/open/c44/f06", StringComparison.Ordinal))
+            {
+                loginCalls++;
+                var payload = loginCalls % 2 == 1
+                    ? new Dictionary<string, object>
+                    {
+                        ["code"] = "RK1003",
+                        ["message"] = "网络连接超时（RK1003）,请重试！",
+                        ["data"] = "",
+                    }
+                    : new Dictionary<string, object>
+                    {
+                        ["code"] = 1,
+                        ["message"] = "成功",
+                        ["data"] = new Dictionary<string, object>
+                        {
+                            ["srvrt"] = new Dictionary<string, object>
+                            {
+                                ["resultCode"] = "9999",
+                                ["resultMessage"] = "网络连接超时（RK001）,请重试！",
+                            },
+                        },
+                    };
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey, JsonSerializer.Serialize(payload)),
+                }));
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+
+        var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
+        var ex = await Assert.ThrowsAsync<UtilityTransientException>(() =>
+            channel.LoginAsync("13800000000", "pass1234"));
+        Assert.Contains("RK001", ex.Message);
+        Assert.Contains("明天再试", ex.Message);
+        Assert.DoesNotContain("超时", ex.Message);
+        // 第一轮：RK1003 挑战 + 带答案重发；命中 RK001 后最多再重试一轮
+        Assert.Equal(4, loginCalls);
+    }
+
+    [Fact]
+    public async Task StateGrid_LoginBusinessErrorInsideSuccessEnvelope_SurfacesOfficialReason()
+    {
+        const string keyCode = "KEYCODE-123";
+        var keyPair = GenerateStateGridKeyPair();
+        var loginCalls = 0;
+        var handler = new StubHandler();
+        handler.Responder = (request, body) =>
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            using var envelope = JsonDocument.Parse(body);
+            var skey = envelope.RootElement.GetProperty("skey").GetString()!;
+            var plain = StateGridCrypto.Sm2Decrypt(keyPair.Private, Convert.FromHexString(skey));
+            var localKey = Encoding.ASCII.GetString(Convert.FromHexString(Encoding.ASCII.GetString(plain)));
+
+            if (path.EndsWith("/oauth2-95598/outer/c02/f03", StringComparison.Ordinal))
+            {
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["message"] = "请求成功!",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["keyCode"] = keyCode,
+                                ["publicKey"] = keyPair.PublicHex,
+                            },
+                        })),
+                }));
+            }
+
+            if (path.EndsWith("/osg-web0004/open/c44/f06", StringComparison.Ordinal))
+            {
+                loginCalls++;
+                var payload = loginCalls == 1
+                    ? new Dictionary<string, object>
+                    {
+                        ["code"] = "RK1003",
+                        ["message"] = "网络连接超时（RK1003）,请重试！",
+                        ["data"] = "",
+                    }
+                    : new Dictionary<string, object>
+                    {
+                        ["code"] = 1,
+                        ["message"] = "成功",
+                        ["data"] = new Dictionary<string, object>
+                        {
+                            ["srvrt"] = new Dictionary<string, object>
+                            {
+                                ["resultCode"] = "0100",
+                                ["resultMessage"] = "账号或密码错误，如连续错误5次，账号将被锁定20分钟，20分钟后自动解锁。",
+                            },
+                        },
+                    };
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(payload)),
+                }));
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+
+        var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
+        var ex = await Assert.ThrowsAsync<UtilityAuthException>(() =>
+            channel.LoginAsync("13800000000", "wrong-pass"));
+        Assert.Contains("账号或密码错误", ex.Message);
+        Assert.DoesNotContain("成功", ex.Message);
+        Assert.Equal(2, loginCalls);
+    }
+
+    [Fact]
+    public async Task StateGrid_HandshakeGB014Once_RetriesAndReachesLogin()
+    {
+        var keyPair = GenerateStateGridKeyPair();
+        var handshakeCalls = 0;
+        var handler = new StubHandler();
+        handler.Responder = (request, body) =>
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            using var envelope = JsonDocument.Parse(body);
+            var skey = envelope.RootElement.GetProperty("skey").GetString()!;
+            var plain = StateGridCrypto.Sm2Decrypt(keyPair.Private, Convert.FromHexString(skey));
+            var localKey = Encoding.ASCII.GetString(Convert.FromHexString(Encoding.ASCII.GetString(plain)));
+
+            if (path.EndsWith("/oauth2-95598/outer/c02/f03", StringComparison.Ordinal))
+            {
+                handshakeCalls++;
+                if (handshakeCalls == 1)
+                {
+                    // 网关解密 data 失败时回明文 GB014
+                    return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                    {
+                        ["code"] = 10004,
+                        ["message"] = "请求异常【GB014】",
+                        ["data"] = new Dictionary<string, object>(),
+                    }));
+                }
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["keyCode"] = "KEYCODE-123",
+                                ["publicKey"] = keyPair.PublicHex,
+                            },
+                        })),
+                }));
+            }
+
+            if (path.EndsWith("/osg-web0004/open/c44/f06", StringComparison.Ordinal))
+            {
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = 1,
+                            ["message"] = "成功",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["srvrt"] = new Dictionary<string, object>
+                                {
+                                    ["resultCode"] = "0100",
+                                    ["resultMessage"] = "账号或密码错误，如连续错误5次，账号将被锁定20分钟。",
+                                },
+                            },
+                        })),
+                }));
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+
+        var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
+        var ex = await Assert.ThrowsAsync<UtilityAuthException>(() =>
+            channel.LoginAsync("13800000000", "pass1234"));
+        // 握手续上了，真正走到登录一步并被官方业务原因拦住
+        Assert.Equal(2, handshakeCalls);
+        Assert.Contains("账号或密码错误", ex.Message);
+    }
+
+    [Fact]
+    public async Task StateGrid_HandshakeGB014Persists_RetriesThenExplainsUpdate()
+    {
+        var keyPair = GenerateStateGridKeyPair();
+        var handshakeCalls = 0;
+        var handler = new StubHandler();
+        handler.Responder = (request, body) =>
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            if (path.EndsWith("/oauth2-95598/outer/c02/f03", StringComparison.Ordinal))
+            {
+                handshakeCalls++;
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["code"] = 10004,
+                    ["message"] = "请求异常【GB014】",
+                    ["data"] = new Dictionary<string, object>(),
+                }));
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+
+        var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
+        var ex = await Assert.ThrowsAsync<UtilityTransientException>(() =>
+            channel.LoginAsync("13800000000", "pass1234"));
+        Assert.Equal(3, handshakeCalls);
+        Assert.Contains("握手校验未通过", ex.Message);
+        Assert.Contains("最新版", ex.Message);
+        Assert.DoesNotContain("GB014", ex.Message);
+        Assert.DoesNotContain("10004", ex.Message);
+    }
+
+    [Fact]
+    public async Task StateGrid_HandshakeGB016_ReportsClockSkewWithoutRetry()
+    {
+        var keyPair = GenerateStateGridKeyPair();
+        var handshakeCalls = 0;
+        var handler = new StubHandler();
+        handler.Responder = (request, body) =>
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            if (path.EndsWith("/oauth2-95598/outer/c02/f03", StringComparison.Ordinal))
+            {
+                handshakeCalls++;
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["code"] = 10004,
+                    ["message"] = "请求异常【GB016】",
+                    ["data"] = new Dictionary<string, object>(),
+                }));
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+
+        var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
+        var ex = await Assert.ThrowsAsync<UtilityAuthException>(() =>
+            channel.LoginAsync("13800000000", "pass1234"));
+        Assert.Equal(1, handshakeCalls);
+        Assert.Contains("系统时间", ex.Message);
     }
 
     // ---------- 注册表 ----------

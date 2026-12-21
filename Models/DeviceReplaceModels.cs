@@ -37,11 +37,17 @@ public sealed partial class SceneReplaceResult : ObservableObject
     public HashSet<(int Siid, int Piid)> ActionProps { get; } = new();
 
     /// <summary>默认全选；有阻断项的默认不选，避免一键把半条自动化写坏。</summary>
-    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToggleText))]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    private bool _isSelected;
 
     public bool HasBlockers => Blockers.Count > 0;
     public bool HasWarnings => Warnings.Count > 0;
     public bool CanApply => TotalHits > 0 && !HasBlockers;
+
+    /// <summary>左侧选择胶囊上的字：与选中态一起变，不再固定写「替换」让人分不清换还是不换。</summary>
+    public string ToggleText => !CanApply ? "不能替换" : IsSelected ? "替换" : "不替换";
 
     public string KindText => Scene.IsAutomation ? "自动化" : "场景";
 
@@ -58,7 +64,7 @@ public sealed partial class SceneReplaceResult : ObservableObject
         }
     }
 
-    public string StatusText => HasBlockers ? "有项目对不上" : CanApply ? "可替换" : "未命中";
+    public string StatusText => HasBlockers ? "有项目对不上" : !CanApply ? "未命中" : IsSelected ? "会替换" : "已跳过";
 
     /// <summary>阻断项 / 提醒项摊成一段人话，预览里点开某条时直接给全文。</summary>
     public string DetailText
@@ -102,7 +108,12 @@ public sealed partial class LocalReplaceItem : ObservableObject
     /// <summary>参与替换时用它定位（快捷键 id / 分区 id / 定时 id）。</summary>
     public string TargetId { get; init; } = "";
 
-    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToggleText))]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    private bool _isSelected;
+
+    public string ToggleText => !CanApply ? "不能替换" : IsSelected ? "一起换" : "不换";
 
     public string SourceText => Kind switch
     {
@@ -114,7 +125,7 @@ public sealed partial class LocalReplaceItem : ObservableObject
         _ => "其他"
     };
 
-    public string StatusText => !CanApply ? "需要手工处理" : IsSelected ? "会一起替换" : "不替换";
+    public string StatusText => !CanApply ? "需要手工处理" : IsSelected ? "会一起换" : "已跳过";
 
     public bool ShouldApply => IsSelected && CanApply;
 }
