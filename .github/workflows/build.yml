@@ -62,13 +62,19 @@ jobs:
         with:
           dotnet-version: '10.0.301'
 
+      # 正式包目录/文件名是版本号；测试包带「阶段.序号」（1.1.7-beta.N）。CI 每次都是干净检出，
+      # 本地那套「按已有目录递增」永远是 beta.1，这里直接用 run number 当序号，保证唯一且递增。
       - name: Resolve version
         id: ver
         shell: pwsh
         run: |
           $v = [regex]::Match((Get-Content MiHomeHub.csproj -Raw), '<Version>([^<]+)</Version>').Groups[1].Value.Trim()
+          $ch = if ("${{ github.ref }}" -eq "refs/tags/test" -or "${{ inputs.channel }}" -eq "test") { "test" } else { "stable" }
+          $label = if ($ch -eq "test") { "$v-beta.${{ github.run_number }}" } else { $v }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "version = $v"
+          "channel=$ch" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "label=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "version = $v, channel = $ch, label = $label"
 
       - name: Restore
         run: dotnet restore MiHomeHub.csproj -p:Configuration=Release
@@ -86,23 +92,27 @@ jobs:
         shell: pwsh
         run: |
           $v = "${{ steps.ver.outputs.version }}"
-          $ch = if ("${{ github.ref }}" -eq "refs/tags/test" -or "${{ inputs.channel }}" -eq "test") { "test" } else { "stable" }
+          $ch = "${{ steps.ver.outputs.channel }}"
           $expires = if ($ch -eq "test") { 30 } else { 0 }
-          .\scripts\package-setup.ps1 -Rid "${{ matrix.rid }}" -Version $v -SkipMainPublish -Channel $ch -ExpiresDays $expires
+          $extra = @()
+          if ($ch -eq "test") { $extra += @("-TestNo", "${{ github.run_number }}") }
+          & .\scripts\package-setup.ps1 -Rid "${{ matrix.rid }}" -Version $v -SkipMainPublish -Channel $ch -ExpiresDays $expires @extra
           if ($LASTEXITCODE -ne 0) { throw "package-setup.ps1 failed" }
 
       - name: Collect artifacts + SHA256
         shell: pwsh
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
+          $label = "${{ steps.ver.outputs.label }}"
+          $ch = "${{ steps.ver.outputs.channel }}"
           $rid = "${{ matrix.rid }}"
-          $releaseDir = Join-Path $PWD "publish\release\$v"
-          $setup = Join-Path $releaseDir "MiHomeHub-Setup-$v-$rid.exe"
+          $releaseDir = Join-Path $PWD "publish\release\$label"
+          $setup = Join-Path $releaseDir "MiHomeHub-Setup-$label-$rid.exe"
           $manifestName = if ($rid -eq "win-arm64") { "update-arm64.json" } else { "update.json" }
           $manifest = Join-Path $releaseDir $manifestName
           $sumsName = if ($rid -eq "win-arm64") { "SHA256SUMS-arm64.txt" } else { "SHA256SUMS.txt" }
           if (-not (Test-Path -LiteralPath $setup)) { throw "installer not found: $setup" }
-          if (-not (Test-Path -LiteralPath $manifest)) { throw "$manifestName not found: $manifest" }
+          # 测试包只交付单安装包（package-setup 不出 update 清单）；正式包必须有对应架构清单
+          if ($ch -ne "test" -and -not (Test-Path -LiteralPath $manifest)) { throw "$manifestName not found: $manifest" }
 
           # 版本目录只放发布资产：安装包 + 对应架构的清单 + 校验清单，不放便携 MiHomeHub.exe
           $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
@@ -117,8 +127,8 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MiHomeHub-${{ steps.ver.outputs.version }}-${{ matrix.rid }}
-          path: publish/release/${{ steps.ver.outputs.version }}/
+          name: MiHomeHub-${{ steps.ver.outputs.label }}-${{ matrix.rid }}
+          path: publish/release/${{ steps.ver.outputs.label }}/
           if-no-files-found: error
           retention-days: 30
 
@@ -203,14 +213,17 @@ jobs:
         shell: pwsh
         run: |
           $v = [regex]::Match((Get-Content MiHomeHub.csproj -Raw), '<Version>([^<]+)</Version>').Groups[1].Value.Trim()
+          # 与 package job 的测试包目录/文件名保持一致（1.1.7-beta.<run_number>）
+          $label = "$v-beta.${{ github.run_number }}"
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "version = $v"
+          "label=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "version = $v, label = $label"
 
       - name: Download installers
         uses: actions/download-artifact@v4
         with:
-          pattern: MiHomeHub-${{ steps.ver.outputs.version }}-*
-          path: publish/release/${{ steps.ver.outputs.version }}
+          pattern: MiHomeHub-${{ steps.ver.outputs.label }}-*
+          path: publish/release/${{ steps.ver.outputs.label }}
           merge-multiple: true
 
       - name: Publish to test channel (pre-release)
@@ -218,15 +231,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
-          $dir = Join-Path $PWD "publish\release\$v"
+          $label = "${{ steps.ver.outputs.label }}"
+          $dir = Join-Path $PWD "publish\release\$label"
           $files = @(Get-ChildItem -LiteralPath $dir -File |
             Where-Object { $_.Name -like "MiHomeHub-Setup-*.exe" -or $_.Name -like "SHA256SUMS*.txt" -or $_.Name -eq "update.json" -or $_.Name -eq "update-arm64.json" } |
             ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw "test channel artifacts not found in $dir" }
           gh release view test *> $null
           if ($LASTEXITCODE -ne 0) {
-            if (-not (git tag --list test)) { git tag test }
-            git push origin test
+            # 滚动 tag test 可能已存在（比如由 tag 推送触发），只在远端没有时才建，避免 push 被拒
+            if (-not (git ls-remote --tags origin refs/tags/test)) {
+              git tag test
+              git push origin test
+            } elseif (-not (git tag --list test)) {
+              git fetch --depth=1 origin refs/tags/test:refs/tags/test
+            }
             gh release create test @files --title "MiHomeHub 测试通道（内部验证）" --prerelease --notes "内部测试版本，正式通道不会分发。"
           } else {
             gh release upload test @files --clobber
