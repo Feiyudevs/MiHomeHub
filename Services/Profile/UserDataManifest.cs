@@ -21,6 +21,8 @@ public enum UserDataCategory
     Calibration,
     FloorPlan,
     Utilities,
+    WebDav,
+    Login,
 }
 
 /// <summary>类别的界面文案，设置页与导入弹窗共用一份，避免两边写岔。</summary>
@@ -100,6 +102,20 @@ public sealed class UserDataCategoryInfo
             Title = "水电燃气账单",
             Hint = "手动记的账单、户号与已接入的缴费账户；登录态与快照缓存不带走，换机后重新授权即可",
         },
+        new UserDataCategoryInfo
+        {
+            Category = UserDataCategory.WebDav,
+            Key = "webdav",
+            Title = "WebDAV 设置",
+            Hint = "服务器地址、账号、密码、远端目录、设备名与保留数量；密码将明文随备份包上传",
+        },
+        new UserDataCategoryInfo
+        {
+            Category = UserDataCategory.Login,
+            Key = "login",
+            Title = "登录信息",
+            Hint = "⚠ 登录凭证将明文随备份包上传，可在新电脑还原登录；请妥善保管备份文件",
+        },
     };
 }
 
@@ -118,10 +134,26 @@ public sealed class UserDataManifest
     /// <summary>导出时的电脑名，只用于确认「这份备份是从哪台机器来的」。</summary>
     [JsonPropertyName("machine")] public string Machine { get; set; } = "";
 
+    /// <summary>云端备份的设备名（备注）；本机导出的旧包为空。</summary>
+    [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
+
     [JsonPropertyName("exportedAt")] public string ExportedAt { get; set; } = "";
 
     /// <summary>包内实际带上的类别 key，对应 <see cref="UserDataCategoryInfo.Key"/>。</summary>
     [JsonPropertyName("categories")] public List<string> Categories { get; set; } = new();
 
+    /// <summary>包内登录信息里携带的账号（只用于还原页勾选与展示，不含任何凭证）。</summary>
+    [JsonPropertyName("accounts")] public List<UserDataManifestAccount> Accounts { get; set; } = new();
+
     [JsonPropertyName("fileCount")] public int FileCount { get; set; }
+}
+
+/// <summary>备份包 manifest 里的账号摘要：uid、昵称与是否为备份时的当前登录账号。</summary>
+public sealed class UserDataManifestAccount
+{
+    [JsonPropertyName("uid")] public string Uid { get; set; } = "";
+
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+
+    [JsonPropertyName("active")] public bool Active { get; set; }
 }

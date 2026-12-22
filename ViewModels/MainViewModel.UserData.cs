@@ -20,7 +20,8 @@ public partial class UserDataImportOption : ObservableObject
         Category = info.Category;
         Title = info.Title;
         Hint = info.Hint;
-        _isSelected = true;
+        // WebDAV 设置含账号密码、登录信息是本机凭证，导入时默认不勾选，避免误覆盖
+        _isSelected = info.Category != UserDataCategory.WebDav && info.Category != UserDataCategory.Login;
         _isAvailable = true;
     }
 

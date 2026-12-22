@@ -1,0 +1,336 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:webdav="clr-namespace:MiHomeHub.Services.WebDav"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.WebDavBackupDialogView"
+             x:DataType="vm:MainViewModel">
+    <Panel>
+        <!-- 云端备份设置：操作放最前，WebDAV 配置可收起，备份内容默认展开 -->
+        <ctl:DialogPopup CardWidth="620" CardMaxHeight="700"
+                         Title="云端备份"
+                         IsOpen="{Binding IsWebDavBackupOpen}"
+                         CloseCommand="{Binding CloseWebDavBackupCommand}">
+            <ctl:DialogPopup.Footer>
+                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                        Padding="0,14,0,0" Margin="28,0,22,20">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="密码只保存在本机；勾选「WebDAV 设置」时才随备份包上传"
+                                   Classes="Hint Sub" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button Grid.Column="1" Classes="BtnGhost" Height="34" Content="关闭"
+                                Command="{Binding CloseWebDavBackupCommand}" />
+                    </Grid>
+                </Border>
+            </ctl:DialogPopup.Footer>
+
+            <StackPanel Spacing="12">
+                <TextBlock Text="{Binding WebDavStatus}" Classes="Hint" TextWrapping="Wrap"
+                           IsVisible="{Binding WebDavStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+                <TextBlock Text="操作" FontSize="13.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextBrush}" />
+                <Border Classes="Card" Padding="14,12">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="立即备份" FontSize="13" Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="上传一次当前勾选内容，文件名带时分秒" Classes="Hint Sub" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="BtnPrimary" Height="32" Content="立即备份"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding BackupWebDavCommand}"
+                                    IsEnabled="{Binding !IsWebDavBusy}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="从云端还原" FontSize="13" Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="列出远端备份，按分类勾选还原；还原前自动备份本机配置" Classes="Hint Sub" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="BtnGhost" Height="32" Content="从云端还原"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding OpenWebDavRestoreCommand}"
+                                    IsEnabled="{Binding !IsWebDavBusy}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="测试连接" FontSize="13" Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="校验地址、账号密码与远端目录是否可用" Classes="Hint Sub" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="BtnGhost" Height="32" Content="测试连接"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding TestWebDavConnectionCommand}"
+                                    IsEnabled="{Binding !IsWebDavBusy}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="保存配置" FontSize="13" Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="保存 WebDAV、设备名、保留数量与备份内容" Classes="Hint Sub" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="BtnGhost" Height="32" Content="保存配置"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding SaveWebDavConfigCommand}"
+                                    IsEnabled="{Binding !IsWebDavBusy}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- WebDAV 配置：默认收起，未配置地址时自动展开 -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,4,0,0">
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="WebDAV 设置" FontSize="13.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="{Binding WebDavSettingsSummary}" Classes="Hint Sub"
+                                   Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding WebDavSettingsSummary}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="BtnGhost" Height="30" Padding="10,0" FontSize="11.5"
+                            VerticalAlignment="Center"
+                            Content="{Binding WebDavSettingsToggleText}"
+                            Command="{Binding ToggleWebDavSettingsCommand}" />
+                </Grid>
+                <Border Classes="Card" Padding="14,12" IsVisible="{Binding IsWebDavSettingsExpanded}">
+                    <StackPanel Spacing="10">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="服务器地址（如 https://dav.jianguoyun.com/dav/）"
+                                       FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBox Height="34" FontSize="12.5"
+                                     Text="{Binding WebDavUrl, Mode=TwoWay}"
+                                     Watermark="https://dav.example.com/dav/" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="用户名" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBox Height="34" FontSize="12.5"
+                                     Text="{Binding WebDavUsername, Mode=TwoWay}"
+                                     Watermark="WebDAV 账号" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="密码（坚果云请使用应用密码）"
+                                       FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBox Height="34" FontSize="12.5" PasswordChar="●"
+                                     Text="{Binding WebDavPassword, Mode=TwoWay}"
+                                     Watermark="应用密码" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="远端目录（留空表示 WebDAV 根目录）"
+                                       FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBox Height="34" FontSize="12.5"
+                                     Text="{Binding WebDavRemoteDir, Mode=TwoWay}"
+                                     Watermark="MiHomeHub" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="设备名（备注，可选，默认留空）"
+                                       FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBox Height="34" FontSize="12.5"
+                                     Text="{Binding WebDavDeviceName, Mode=TwoWay}"
+                                     Watermark="如：书房电脑" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="保留备份数量（留空 / 0 = 不限制）"
+                                       FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBox Height="34" FontSize="12.5"
+                                     Text="{Binding WebDavKeepCountText, Mode=TwoWay}"
+                                     Watermark="0" />
+                            <TextBlock Text="设备名会写入备份文件名与备份信息；保留数量只清理当前设备分组，空设备名也是独立分组。账号密码保存在本机配置，默认不随备份包上传。"
+                                       Classes="Hint Sub" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 备份内容：默认收起，标题行显示当前勾选摘要 -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,4,0,0">
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="备份内容" FontSize="13.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="{Binding WebDavContentSummary}" Classes="Hint Sub"
+                                   Margin="0,2,0,0" TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding WebDavContentSummary}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="BtnGhost" Height="30" Padding="10,0" FontSize="11.5"
+                            VerticalAlignment="Center"
+                            Content="{Binding WebDavContentToggleText}"
+                            Command="{Binding ToggleWebDavContentCommand}" />
+                </Grid>
+                <Border Classes="Card" Padding="14,10" IsVisible="{Binding IsWebDavContentExpanded}">
+                    <StackPanel>
+                        <ItemsControl ItemsSource="{Binding WebDavCategories}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:WebDavCategoryOption">
+                                    <Grid ColumnDefinitions="Auto,*" Margin="0,4">
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  VerticalAlignment="Top" />
+                                        <StackPanel Grid.Column="1" Margin="6,2,0,0">
+                                            <TextBlock Text="{Binding Title}" FontSize="13"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <TextBlock Text="{Binding Hint}" Classes="Hint Sub" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <StackPanel Spacing="4" Margin="22,6,0,4" IsVisible="{Binding ShowWebDavLoginAccounts}">
+                            <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,4,0,6" />
+                            <TextBlock Text="备份账号（勾选要一起备份的登录账号）" Classes="Hint Sub" />
+                            <TextBlock Text="当前未登录，没有可备份的登录账号；保存配置与从云端还原不受影响"
+                                       Classes="Hint Sub" TextWrapping="Wrap"
+                                       IsVisible="{Binding ShowWebDavNoLoginAccounts}" />
+                            <ItemsControl ItemsSource="{Binding WebDavLoginAccounts}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:WebDavLoginAccountOption">
+                                        <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      VerticalAlignment="Top" />
+                                            <StackPanel Grid.Column="1" Margin="6,2,0,0">
+                                                <TextBlock Text="{Binding DisplayLabel}" FontSize="12.5"
+                                                           Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Hint}" Classes="Hint Sub" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ctl:DialogPopup>
+
+        <!-- 从云端还原：远端列表 + 分类勾选；操作固定在底栏，确认改为居中浮层 -->
+        <ctl:DialogPopup CardWidth="620" CardMaxHeight="700"
+                         Title="从云端还原"
+                         IsOpen="{Binding IsWebDavRestoreOpen}"
+                         IsOverlayOpen="{Binding IsWebDavRestoreConfirmOpen}"
+                         CloseCommand="{Binding CloseWebDavRestoreCommand}">
+            <ctl:DialogPopup.Footer>
+                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                        Padding="0,14,0,0" Margin="28,0,22,20">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="还原前会自动备份本机当前配置，完成后重启应用生效"
+                                   Classes="Hint Sub" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                            <Button Classes="BtnGhost" Height="34" Content="返回"
+                                    Command="{Binding CloseWebDavRestoreCommand}"
+                                    IsEnabled="{Binding !IsWebDavBusy}" />
+                            <Button Classes="BtnPrimary" Height="34" Content="还原选中内容"
+                                    Command="{Binding AskWebDavRestoreCommand}"
+                                    IsEnabled="{Binding WebDavRestoreCanCommit}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </ctl:DialogPopup.Footer>
+
+            <ctl:DialogPopup.Overlay>
+                <Border Background="#99000000" Padding="20">
+                    <Border Classes="Card" Width="420" MaxHeight="460"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Padding="20,18">
+                        <StackPanel Spacing="14">
+                            <TextBlock Text="确认还原" FontSize="15" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
+                                <TextBlock Text="{Binding WebDavRestoreSummary}" FontSize="12.5"
+                                           LineHeight="20" Foreground="{DynamicResource Text2Brush}"
+                                           TextWrapping="Wrap" />
+                            </ScrollViewer>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                <Button Classes="BtnGhost" Height="34" Content="取消"
+                                        Command="{Binding CloseWebDavRestoreConfirmCommand}" />
+                                <Button Classes="BtnPrimary" Height="34" Content="确认还原"
+                                        Click="OnConfirmWebDavRestoreClick"
+                                        IsEnabled="{Binding !IsWebDavBusy}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </Border>
+            </ctl:DialogPopup.Overlay>
+
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="选择备份" FontSize="13.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12"
+                            Content="刷新"
+                            Command="{Binding RefreshWebDavBackupsCommand}"
+                            IsEnabled="{Binding !IsWebDavBusy}" />
+                </Grid>
+
+                <Border Classes="Card" Padding="8">
+                    <ListBox ItemsSource="{Binding WebDavRemoteBackups}"
+                             SelectedItem="{Binding SelectedWebDavRemoteBackup, Mode=TwoWay}"
+                             MaxHeight="230"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             IsEnabled="{Binding !IsWebDavBusy}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="webdav:WebDavRemoteBackup">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="2,4">
+                                    <StackPanel VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="{Binding DisplayDevice}" FontSize="13"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <TextBlock Text="{Binding DisplayKind}" Classes="Hint Sub"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding Subtitle}" Classes="Hint Sub" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Classes="BtnGhost" Height="28" Padding="10,0" FontSize="11.5"
+                                            Content="删除" VerticalAlignment="Center"
+                                            Click="OnDeleteWebDavBackupClick" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Border>
+
+                <TextBlock Text="{Binding WebDavRestoreError}" FontSize="12.5"
+                           Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap"
+                           IsVisible="{Binding WebDavRestoreError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Text="{Binding WebDavRestoreStatus}" Classes="Hint Sub" TextWrapping="Wrap"
+                           IsVisible="{Binding WebDavRestoreStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+                <StackPanel Spacing="10" IsVisible="{Binding HasSelectedWebDavBackup}">
+                    <TextBlock Text="还原内容" FontSize="13.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <Border Classes="Card" Padding="14,10">
+                        <ItemsControl ItemsSource="{Binding WebDavRestoreOptions}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:WebDavCategoryOption">
+                                    <Grid ColumnDefinitions="Auto,*" Margin="0,4">
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  VerticalAlignment="Top" />
+                                        <StackPanel Grid.Column="1" Margin="6,2,0,0">
+                                            <TextBlock Text="{Binding Title}" FontSize="13"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <TextBlock Text="{Binding Hint}" Classes="Hint Sub" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Border>
+
+                    <StackPanel Spacing="6" IsVisible="{Binding ShowWebDavRestoreAccounts}">
+                        <TextBlock Text="还原账号" FontSize="13.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Border Classes="Card" Padding="14,10">
+                            <ItemsControl ItemsSource="{Binding WebDavRestoreAccounts}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:WebDavLoginAccountOption">
+                                        <Grid ColumnDefinitions="Auto,*" Margin="0,4">
+                                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      VerticalAlignment="Top" />
+                                            <StackPanel Grid.Column="1" Margin="6,2,0,0">
+                                                <TextBlock Text="{Binding DisplayLabel}" FontSize="13"
+                                                           Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Hint}" Classes="Hint Sub" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+        </ctl:DialogPopup>
+    </Panel>
+</UserControl>

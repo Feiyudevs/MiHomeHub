@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MiHomeHub.FloorPlan;
+using MiHomeHub.Services.WebDav;
 
 namespace MiHomeHub.Services.Profile;
 
@@ -50,12 +51,14 @@ public sealed class UserDataImportResult
 public static class UserDataPackage
 {
     /// <summary>当前包格式版本。</summary>
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     private const string AppEntry = "profile/app.json";
     private const string DesktopEntry = "profile/desktop.json";
     private const string FloorPlanEntry = "profile/floorplan.json";
     private const string FloorPlanPlansPrefix = "profile/floorplans/";
+    private const string WebDavEntry = "profile/webdav-backup.json";
+    private const string LoginEntry = "profile/login.json";
 
     /// <summary>单个条目的解压上限：图标正常几百 KB，挡住被塞了奇怪内容的包。</summary>
     private const long MaxEntryBytes = 20 * 1024 * 1024;
@@ -138,28 +141,68 @@ public static class UserDataPackage
 
     /// <summary>
     /// 把本机现有的个性化数据打成一个 zip。登录态、匿名统计设备号、本机采样历史不会进包。
+    /// 不传 <paramref name="categories"/> 时导出除 WebDAV 设置与登录信息外的全部类别，
+    /// 本机导出不会把网盘密码或本机凭证带出去。
     /// </summary>
     /// <returns>包内实际带上的类别。</returns>
-    public static IReadOnlyList<UserDataCategory> Export(string zipPath)
+    public static IReadOnlyList<UserDataCategory> Export(
+        string zipPath, IEnumerable<UserDataCategory>? categories = null, string deviceName = "",
+        IReadOnlyCollection<string>? selectedLoginUids = null)
     {
+        var selected = categories is null
+            ? UserDataCategoryInfo.All.Select(i => i.Category)
+                .Where(c => c != UserDataCategory.WebDav && c != UserDataCategory.Login)
+                .ToHashSet()
+            : new HashSet<UserDataCategory>(categories);
+        if (selected.Count == 0) throw new InvalidOperationException("至少选择一个类别");
+
         var entries = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
 
-        entries[AppEntry] = Utf8(BuildFilteredAppJson().ToJsonString(JsonWrite));
-        AddFile(entries, "profile/desktop.json", DesktopPath);
-        AddFile(entries, "profile/theme.json", Path.Combine(AppPaths.ConfigDir, "theme.json"));
-        AddFile(entries, "profile/iconstyle.json", Path.Combine(AppPaths.ConfigDir, "iconstyle.json"));
-        AddFile(entries, "profile/tray-quick.json", Path.Combine(AppPaths.ConfigDir, "tray-quick.json"));
-        AddFile(entries, "profile/timers.json", Path.Combine(AppPaths.ConfigDir, "timers.json"));
-        AddFile(entries, "profile/hotkeys.json", Path.Combine(AppPaths.ConfigDir, "hotkeys.json"));
-        AddFile(entries, "profile/weather-city.json", Path.Combine(AppPaths.ConfigDir, "weather-city.json"));
-        AddFile(entries, FloorPlanEntry, FloorPlanDocument.DefaultPath);
-        AddFloorPlans(entries);
-        AddFile(entries, "profile/energy-keys.json", Path.Combine(AppPaths.DataDir, "energy-keys.json"));
-        AddFile(entries, "profile/energy-scale.json", Path.Combine(AppPaths.DataDir, "energy-scale.json"));
+        if (selected.Any(AppFields.ContainsKey))
+            entries[AppEntry] = Utf8(BuildFilteredAppJson(selected).ToJsonString(JsonWrite));
+        if (selected.Contains(UserDataCategory.Appearance) || selected.Contains(UserDataCategory.Desktop))
+            AddFile(entries, "profile/desktop.json", DesktopPath);
+        if (selected.Contains(UserDataCategory.Appearance))
+        {
+            AddFile(entries, "profile/theme.json", Path.Combine(AppPaths.ConfigDir, "theme.json"));
+            AddFile(entries, "profile/iconstyle.json", Path.Combine(AppPaths.ConfigDir, "iconstyle.json"));
+        }
+        if (selected.Contains(UserDataCategory.Ordering))
+            AddFile(entries, "profile/tray-quick.json", Path.Combine(AppPaths.ConfigDir, "tray-quick.json"));
+        if (selected.Contains(UserDataCategory.Timers))
+        {
+            AddFile(entries, "profile/timers.json", Path.Combine(AppPaths.ConfigDir, "timers.json"));
+            AddFile(entries, "profile/hotkeys.json", Path.Combine(AppPaths.ConfigDir, "hotkeys.json"));
+            AddFile(entries, "profile/weather-city.json", Path.Combine(AppPaths.ConfigDir, "weather-city.json"));
+        }
+        if (selected.Contains(UserDataCategory.FloorPlan))
+        {
+            AddFile(entries, FloorPlanEntry, FloorPlanDocument.DefaultPath);
+            AddFloorPlans(entries);
+        }
+        if (selected.Contains(UserDataCategory.Calibration))
+        {
+            AddFile(entries, "profile/energy-keys.json", Path.Combine(AppPaths.DataDir, "energy-keys.json"));
+            AddFile(entries, "profile/energy-scale.json", Path.Combine(AppPaths.DataDir, "energy-scale.json"));
+        }
         // 水电燃气：只带账户与手动账单（utilities.json）；登录态 utility-sessions.json 与快照缓存不进包
-        AddFile(entries, "profile/utilities.json", Path.Combine(AppPaths.DataDir, "utilities.json"));
+        if (selected.Contains(UserDataCategory.Utilities))
+            AddFile(entries, "profile/utilities.json", Path.Combine(AppPaths.DataDir, "utilities.json"));
 
-        if (Directory.Exists(IconDir))
+        var includeWebDav = selected.Contains(UserDataCategory.WebDav);
+        if (includeWebDav && File.Exists(WebDavBackupStore.ConfigPath))
+            entries[WebDavEntry] = WebDavBackupStore.BuildPackageJsonBytes();
+        LoginPortableResult? loginResult = null;
+        if (selected.Contains(UserDataCategory.Login))
+        {
+            loginResult = UserDataLogin.BuildPortableEntry(
+                Path.Combine(AppPaths.DataDir, "auth.json"),
+                Path.Combine(AppPaths.DataDir, "accounts.json"),
+                selectedLoginUids);
+            if (loginResult.Entry is not null) entries[LoginEntry] = loginResult.Entry;
+        }
+
+        if (selected.Contains(UserDataCategory.Icons) && Directory.Exists(IconDir))
         {
             foreach (var file in Directory.EnumerateFiles(IconDir))
             {
@@ -177,32 +220,42 @@ public static class UserDataPackage
         }
 
         // 保存的云台视角带一张压缩示例图，文件名记在 app.json 的 cameraViewpoints 里，图跟着一起搬
-        var vpThumbDir = Path.Combine(AppPaths.DataDir, "camera-viewpoints");
-        if (Directory.Exists(vpThumbDir))
+        if (selected.Contains(UserDataCategory.Calibration))
         {
-            foreach (var file in Directory.EnumerateFiles(vpThumbDir))
+            var vpThumbDir = Path.Combine(AppPaths.DataDir, "camera-viewpoints");
+            if (Directory.Exists(vpThumbDir))
             {
-                var name = Path.GetFileName(file);
-                if (name.Length == 0) continue;
-                try
+                foreach (var file in Directory.EnumerateFiles(vpThumbDir))
                 {
-                    entries["camera-viewpoints/" + name] = File.ReadAllBytes(file);
-                }
-                catch
-                {
-                    // 单张示例图读不出来就不带它，视角角度还在
+                    var name = Path.GetFileName(file);
+                    if (name.Length == 0) continue;
+                    try
+                    {
+                        entries["camera-viewpoints/" + name] = File.ReadAllBytes(file);
+                    }
+                    catch
+                    {
+                        // 单张示例图读不出来就不带它，视角角度还在
+                    }
                 }
             }
         }
 
+        var included = UserDataCategoryInfo.All
+            .Where(i => selected.Contains(i.Category))
+            .Where(i => i.Category != UserDataCategory.WebDav || entries.ContainsKey(WebDavEntry))
+            .Where(i => i.Category != UserDataCategory.Login || entries.ContainsKey(LoginEntry))
+            .ToList();
         var manifest = new UserDataManifest
         {
             SchemaVersion = SchemaVersion,
             AppVersion = typeof(UserDataPackage).Assembly.GetName().Version?.ToString() ?? "",
             Platform = PlatformInfo.IsMacOS ? "macOS" : "Windows",
             Machine = Environment.MachineName,
+            DeviceName = deviceName ?? "",
             ExportedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
-            Categories = UserDataCategoryInfo.All.Select(i => i.Key).ToList(),
+            Categories = included.Select(i => i.Key).ToList(),
+            Accounts = loginResult?.Accounts ?? new List<UserDataManifestAccount>(),
             FileCount = entries.Count + 1,
         };
         entries["manifest.json"] = Utf8(JsonSerializer.Serialize(manifest, JsonWrite));
@@ -218,7 +271,7 @@ public static class UserDataPackage
             entryStream.Write(bytes, 0, bytes.Length);
         }
 
-        return UserDataCategoryInfo.All.Select(i => i.Category).ToList();
+        return included.Select(i => i.Category).ToList();
     }
 
     /// <summary>读备份包的清单与可选类别，不改动任何本机文件。</summary>
@@ -230,7 +283,9 @@ public static class UserDataPackage
 
         var keys = new HashSet<string>(manifest.Categories, StringComparer.Ordinal);
         var categories = UserDataCategoryInfo.All
-            .Where(i => keys.Count == 0 || keys.Contains(i.Key))
+            .Where(i => keys.Count == 0
+                ? i.Category != UserDataCategory.WebDav && i.Category != UserDataCategory.Login
+                : keys.Contains(i.Key))
             .Select(i => i.Category)
             .ToList();
 
@@ -247,7 +302,9 @@ public static class UserDataPackage
     /// 写盘前会先把将被改动的文件复制到 <c>backup\import-时间戳\</c>。
     /// 写完后必须重启应用，否则进程里缓存的旧值会把结果盖回去。
     /// </summary>
-    public static UserDataImportResult Import(string zipPath, IEnumerable<UserDataCategory> categories)
+    public static UserDataImportResult Import(
+        string zipPath, IEnumerable<UserDataCategory> categories,
+        IReadOnlyCollection<string>? selectedLoginUids = null)
     {
         var selected = new HashSet<UserDataCategory>(categories);
         if (selected.Count == 0) throw new InvalidOperationException("至少选择一个类别");
@@ -312,6 +369,35 @@ public static class UserDataPackage
         files += ReplaceIfSelected(archive, selected, UserDataCategory.Utilities,
             "profile/utilities.json", Path.Combine(AppPaths.DataDir, "utilities.json"), Backup);
 
+        // 登录信息：包内是可跨机器的明文凭证，写盘时按本机重新加密，并只保留勾选的账号
+        if (selected.Contains(UserDataCategory.Login) &&
+            archive.GetEntry(LoginEntry) is { } loginEntry)
+        {
+            var bytes = ReadBytes(loginEntry);
+            if (bytes.Length > 0)
+            {
+                files += UserDataLogin.ImportPortableEntry(
+                    bytes,
+                    Path.Combine(AppPaths.DataDir, "auth.json"),
+                    Path.Combine(AppPaths.DataDir, "accounts.json"),
+                    Backup,
+                    selectedLoginUids);
+            }
+        }
+
+        // WebDAV 设置：包内是明文密码，导入时重新交给 SecretStore 加密落盘
+        if (selected.Contains(UserDataCategory.WebDav) &&
+            archive.GetEntry(WebDavEntry) is { } webdavEntry)
+        {
+            var bytes = ReadBytes(webdavEntry);
+            if (bytes.Length > 0)
+            {
+                Backup(WebDavBackupStore.ConfigPath);
+                WebDavBackupStore.ImportPackageBytes(bytes);
+                files++;
+            }
+        }
+
         files += ImportFloorPlans(archive, selected, Backup);
 
         files += MergeIfSelected(archive, selected, UserDataCategory.Ordering,
@@ -343,12 +429,13 @@ public static class UserDataPackage
     }
 
     /// <summary>app.json 只导出可以跨机搬的字段，路径、开机启动、GPU、缩放这些机器绑定值不进包。</summary>
-    private static JsonObject BuildFilteredAppJson()
+    private static JsonObject BuildFilteredAppJson(HashSet<UserDataCategory> selected)
     {
         var source = ReadJsonObject(AppSettingsPath) ?? new JsonObject();
         var result = new JsonObject();
-        foreach (var fields in AppFields.Values)
+        foreach (var (category, fields) in AppFields)
         {
+            if (!selected.Contains(category)) continue;
             foreach (var field in fields)
             {
                 if (source.TryGetPropertyValue(field, out var value) && value is not null)
