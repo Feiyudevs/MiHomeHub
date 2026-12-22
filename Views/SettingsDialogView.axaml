@@ -2007,6 +2007,24 @@ Tag="3" Click="OnTabClick" Content="外观" />
                                         Click="OnPickUserDataImport" />
                             </StackPanel>
                         </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoRefresh}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="云端备份（WebDAV）" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="手动备份到自己的 WebDAV，支持按分类还原"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="配置 / 打开"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding OpenWebDavBackupCommand}" />
+                        </Grid>
                     </StackPanel>
                 </Border>
 
