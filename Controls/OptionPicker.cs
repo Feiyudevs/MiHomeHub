@@ -50,6 +50,16 @@ public partial class OptionPicker : UserControl
         AvaloniaProperty.Register<OptionPicker, object?>(nameof(SelectedValue),
             defaultBindingMode: BindingMode.TwoWay);
 
+    /// <summary>顶栏档：触发器就是一枚普通顶栏胶囊（无底 / 无描边、白字），浮层选中项用醒目的主题色垫。</summary>
+    public static readonly StyledProperty<bool> TopbarProperty =
+        AvaloniaProperty.Register<OptionPicker, bool>(nameof(Topbar));
+
+    public bool Topbar
+    {
+        get => GetValue(TopbarProperty);
+        set => SetValue(TopbarProperty, value);
+    }
+
     /// <summary>小号档：触发器和浮层一起收紧，嵌在信息卡角上这类窄处用。</summary>
     public static readonly StyledProperty<bool> CompactProperty =
         AvaloniaProperty.Register<OptionPicker, bool>(nameof(Compact));
@@ -236,6 +246,7 @@ public partial class OptionPicker : UserControl
         SelectedValueProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         CompactProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncCompact());
         TightProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncTight());
+        TopbarProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncTopbar());
         MaxWidthProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncTight());
         PillProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPill());
         BareProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncBare());
@@ -326,6 +337,7 @@ public partial class OptionPicker : UserControl
         SyncTheme();
         SyncCompact();
         SyncTight();
+        SyncTopbar();
         SyncPill();
         SyncBare();
         SyncGlass();
@@ -435,6 +447,13 @@ public partial class OptionPicker : UserControl
             else
                 Trigger.ClearValue(Layoutable.MinWidthProperty);
         }
+    }
+
+    /// <summary>顶栏档：类挂在触发器和浮层上，覆盖掉玻璃档的灰底选中，触发文字跟顶栏按钮同一档亮白。</summary>
+    private void SyncTopbar()
+    {
+        Trigger.Classes.Set("topbar", Topbar);
+        Panel.Classes.Set("topbar", Topbar);
     }
 
     /// <summary>胶囊形：类挂在触发器上，圆角在模板里的 Border 上，只能靠样式改。</summary>
@@ -651,7 +670,7 @@ public partial class OptionPicker : UserControl
                 option.IsSelected = Equals(option.Value, SelectedValue);
                 if (option.IsSelected)
                 {
-                    current = option.Label;
+                    current = option.TriggerLabel;
                     meta = option.Meta;
                 }
             }
@@ -772,7 +791,7 @@ public partial class OptionPicker : UserControl
 
     private void ShowChosen(IPickOption option)
     {
-        Cur.Text = option.Label;
+        Cur.Text = option.TriggerLabel;
         RoomTx.Text = option.Meta ?? "";
         Room.IsVisible = ShowMeta && !string.IsNullOrEmpty(option.Meta);
     }

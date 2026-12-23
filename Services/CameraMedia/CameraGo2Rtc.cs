@@ -335,7 +335,7 @@ public static class CameraGo2Rtc
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
         ? "1.9.15-x6a-audio2-talk3-cloud12-zoom1-v6lan1-ptzaim1-hub1"
-        : "1.9.15-x6a-audio1-ptz1-talk3-sd4-cloud15-zoom1-v6lan1-ptzaim1-hub1-min1";
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd4-cloud16-zoom1-v6lan1-ptzaim1-hub1-min3";
 
     private static string VersionStamp => Version;
 
@@ -674,7 +674,18 @@ public static class CameraGo2Rtc
 
         // 先等监听端口就绪再补流。进程已创建不代表已经可以接收 PUT。
         if (!await WaitReadyAsync(baseUrl, ct).ConfigureAwait(false))
-            return (false, baseUrl, "内置画面源没有在 8 秒内就绪：端口可能被占用或被安全软件拦了，稍后重试。");
+        {
+            string? tail;
+            lock (Gate)
+            {
+                if (_baseUrl != baseUrl) return (false, baseUrl, "画面源已切换，请重新连接。");
+                tail = ProcessStateLocked();
+                // 没就绪的进程留着只会让之后每次重试都白等：收掉它，下次重新释放（新端口、新进程）。
+                StopLocked();
+            }
+            CameraOpenLog.Write($"画面源等待就绪超时 {baseUrl} {tail}");
+            return (false, baseUrl, "内置画面源没能启动起来：可能被安全软件拦了或端口被占用，稍后重试。");
+        }
 
         lock (Gate)
         {
@@ -1919,14 +1930,43 @@ public static class CameraGo2Rtc
         catch { }
     }
 
+    private const int ReadyTimeoutSeconds = 15;
+
+    /// <summary>日志里只留能判断进程状态的摘要，不带日志原文（流地址里带着会话令牌）。</summary>
+    private static string ProcessStateLocked()
+    {
+        if (_process == null) return "进程=无";
+        try
+        {
+            if (_process.HasExited) return $"进程=已退出 退出码={_process.ExitCode}";
+        }
+        catch
+        {
+            return "进程=已退出";
+        }
+        return "进程=仍在运行(" + _apiPort + ")";
+    }
+
     private static async Task<bool> WaitReadyAsync(string baseUrl, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        deadline.CancelAfter(TimeSpan.FromSeconds(ReadyTimeoutSeconds));
         try
         {
             while (true)
             {
+                // 进程已经退出就别再白等满超时。
+                lock (Gate)
+                {
+                    try
+                    {
+                        if (_process is not { HasExited: false }) return false;
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                }
                 try
                 {
                     // 按不存在的名字查询只做一次映射查找，不枚举其他正在开流的摄像机。

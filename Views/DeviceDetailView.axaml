@@ -1255,6 +1255,17 @@
                 <TextBlock Text="设备离线，控制暂不可用" VerticalAlignment="Center" TextWrapping="Wrap" />
             </StackPanel>
         </Border>
+        <!-- 石头登录过期：云端授权失效时页面只会剩半截状态，直接给一句原因和一键重新授权 -->
+        <Border Classes="WarnHint" Padding="12,7"
+                IsVisible="{Binding ShowDrawerRoborockAuthBanner}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Text="石头登录已过期，重新授权后恢复完整控制" VerticalAlignment="Center"
+                           TextWrapping="Wrap" />
+                <Button Grid.Column="1" Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
+                        Content="重新授权" VerticalAlignment="Center"
+                        Command="{Binding ReauthorizeRoborockCommand}" />
+            </Grid>
+        </Border>
         <!-- 名称与房间的编辑入口已移到抽屉底部「编辑」弹窗（DeviceInfoPopup），
              正文不再内联一张常驻卡片；桌面分区弹窗也共用同一个弹窗。 -->
         <!-- 读数倍率入口已上移到抽屉头部那排按钮（编辑 / 桌面 / 隐藏 左侧），不再在正文里单占一行 -->
@@ -1778,8 +1789,8 @@
                            VerticalAlignment="Center"
                            Foreground="{DynamicResource TextBrush}" />
                 <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                              Classes.loading="{Binding DrawerDevice.PowerSending}"
                               IsChecked="{Binding DrawerDevice.IsOn, Mode=TwoWay}"
-                              IsEnabled="{Binding !DrawerDevice.IsBusy}"
                               Command="{Binding ToggleDeviceCommand}"
                               CommandParameter="{Binding DrawerDevice}" />
             </Grid>
@@ -2841,7 +2852,7 @@
                 </StackPanel>
                 <!-- 勿扰：时段沿用设备上一次的设定（开启时原样写回），不在这里重设时间 -->
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
-                      IsVisible="{Binding DrawerDevice.VacuumSchema.HasDnd}">
+                      IsVisible="{Binding DrawerDevice.HasVacuumDnd}">
                     <StackPanel Spacing="2" VerticalAlignment="Center">
                         <TextBlock Text="勿扰时段" FontSize="12.5"
                                    Foreground="{DynamicResource Text2Brush}" />
@@ -2918,6 +2929,47 @@
                             IsVisible="{Binding DrawerDevice.WaterHeaterSchema.ModeUseButtons}">
                         <ItemsControl ItemsSource="{Binding DrawerDevice.WaterHeaterSchema.Modes}"
                                       ItemTemplate="{StaticResource WaterHeaterModeOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+        <!-- 电暖器 / 暖风机：目标温度加减与模式直接放首屏 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasHeaterPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                      IsVisible="{Binding DrawerDevice.HeaterSchema.HasTargetTemp}">
+                    <TextBlock Text="目标温度" FontSize="12.5"
+                               Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                    <!-- 与空调目标温度同一个步进器：除了加减，双击数字也能直接手输 -->
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.HeaterTargetTempInput, Mode=TwoWay}"
+                                       Minimum="{Binding DrawerDevice.HeaterSchema.TempMin}"
+                                       Maximum="{Binding DrawerDevice.HeaterSchema.TempMax}"
+                                       Step="{Binding DrawerDevice.HeaterSchema.TempStep}"
+                                       Unit="℃" ValueWidth="56" ValueFontSize="15.5" ValueFontWeight="Bold" />
+                </Grid>
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.HeaterSchema.HasModes}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="模式" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                          IsVisible="{Binding DrawerDevice.HeaterSchema.ModeUsePicker}"
+                                          Options="{Binding DrawerDevice.HeaterSchema.PickerOptions}"
+                                          SelectedValue="{Binding DrawerDevice.HeaterMode}"
+                                          Command="{Binding SetHeaterModeCommand}" />
+                    </Grid>
+                    <Border Classes="SegTrack" HorizontalAlignment="Left"
+                            IsVisible="{Binding DrawerDevice.HeaterSchema.ModeUseButtons}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.HeaterSchema.Modes}"
+                                      ItemTemplate="{StaticResource HeaterModeOptionTemplate}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <WrapPanel Orientation="Horizontal" />
@@ -3179,7 +3231,6 @@
                                     <ToggleButton Grid.Row="1" Classes="RockerFace"
                                                   HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                                   IsChecked="{Binding IsOn, Mode=TwoWay}"
-                                                  IsEnabled="{Binding !IsBusy}"
                                                   ToolTip.Tip="{Binding KeyHint}"
                                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelCommand}"
                                                   CommandParameter="{Binding}" />

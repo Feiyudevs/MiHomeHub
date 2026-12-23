@@ -17,6 +17,7 @@ using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
+using MiHomeHub.Services.ThirdParty;
 using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
@@ -371,6 +372,11 @@ public partial class MainViewModel
         if (value is { IsCamera: true }) RefreshCameraFirewallAllow();
         // 「没有开关指令，仅列出状态」也要按新设备重判：遥控上一台没有、这一台有虚拟按键
         OnPropertyChanged(nameof(ShowReadOnlyHint));
+        // 石头登录过期提示只在石头设备抽屉里出现；打开石头设备时顺手确认一次登录态
+        OnPropertyChanged(nameof(ShowDrawerRoborockAuthBanner));
+        if (value is { } roborockDrawer
+            && roborockDrawer.Did.StartsWith("roborock:", StringComparison.OrdinalIgnoreCase))
+            _ = ThirdPartyHub.Instance.CheckRoborockAuthAsync(CancellationToken.None);
         // 手势可用性跟着规格走：换一台只支持单击的遥控，整条手势选择器要收掉
         RaiseRemoteGestureStates();
         // 换到的这台可能已经有独立窗开着（刚从它的详情里点过放大），小画面要让位

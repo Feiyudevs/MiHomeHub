@@ -6,6 +6,7 @@ using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.Services.Windows;
 
@@ -77,7 +78,9 @@ public static class MemoryTrimmer
     }
 
     /// <summary>
-    /// 界面已卸载时做一次后台回收：延迟后可配置、不做 LOH 压缩、不等终结器、不阻塞界面。
+    /// 界面收起（停靠）时做一次后台回收：延迟后可配置、不做 LOH 压缩、不等终结器、不阻塞界面。
+    /// 主界面内容树保留不拆，所以这轮主要回收轮询等产生的垃圾并压工作集（物理内存照样归还系统，
+    /// 任务管理器里的占用会在几秒内回落），唤回时内容还在、不用重建。
     /// <para>
     /// 这里**必须**走 non-blocking GC：blocking 的完整回收会让所有托管线程（UI 也在内）
     /// 整段停住，实测单次 300~650ms，而双击桌面收起组件后这一下正好落在用户盯桌面的时候，
@@ -166,9 +169,11 @@ public static class MemoryTrimmer
             using var process = System.Diagnostics.Process.GetCurrentProcess();
             var workingSetMb = process.WorkingSet64 / 1024 / 1024;
             var privateMemoryMb = process.PrivateMemorySize64 / 1024 / 1024;
+            var heapMb = GC.GetTotalMemory(false) / 1024 / 1024;
             Console.WriteLine(
-                $"[MemoryTrimmer] 后台回收完成, 托管堆={GC.GetTotalMemory(false) / 1024 / 1024}MB, " +
+                $"[MemoryTrimmer] 后台回收完成, 托管堆={heapMb}MB, " +
                 $"工作集={workingSetMb}MB, 私有内存={privateMemoryMb}MB");
+            RuntimeDiagnostics.Note($"[mem] 收起回收 托管堆={heapMb}MB 工作集={workingSetMb}MB 私有={privateMemoryMb}MB");
         }
         catch (Exception ex)
         {

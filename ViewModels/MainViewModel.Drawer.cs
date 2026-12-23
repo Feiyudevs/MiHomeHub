@@ -209,9 +209,11 @@ public partial class MainViewModel : ObservableObject
         RefreshRemoteKeys();
     }
 
-    /// <summary>只读提示的唯一出口：既没有开关指令、也不是能模拟按键的遥控，才说「仅列出状态」。</summary>
+    /// <summary>只读提示的唯一出口：既没有开关指令、也不是能模拟按键的遥控，也没有扫地机专属面板，才说「仅列出状态」。</summary>
     public bool ShowReadOnlyHint =>
-        DrawerDevice is { } device && !device.IsControllable && !device.HasRemoteKeys;
+        DrawerDevice is { } device && !device.IsControllable && !device.HasRemoteKeys
+
+        && !device.HasVacuumPanel;
 
     public static string RemoteGestureLabel(int gesture) => gesture switch
     {
@@ -1646,8 +1648,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>
     /// 开关命令在卡片和抽屉里共用同一个实例。Avalonia 的 Button 会按 Command.CanExecute
     /// 决定自身可用性，异步命令执行期间默认 CanExecute 为 false，会让所有绑定该命令的
-    /// 开关一起变灰闪一下；所以这里允许并发，单个设备的连点由各自的 IsBusy 拦截。
-    /// 卡片 ToggleButton 的 TwoWay 绑定会先把 IsOn 翻好，这里直接按当前 IsOn 下发。
+    /// 开关一起变灰闪一下；所以这里允许并发。
+    /// 卡片 ToggleButton 的 TwoWay 绑定会先把 IsOn 翻好：连点时后一次点击不丢弃，
+    /// 正在跑的循环会按最新 IsOn 再补发一次，最终状态以最后一次点击为准。
     /// </summary>
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task ToggleDeviceAsync(MijiaDevice? device)
@@ -1657,12 +1660,8 @@ public partial class MainViewModel : ObservableObject
         // 按键独立卡：翻的就是父设备的这一路，走和详情抽屉里同一套逐路下发
         if (device.ChannelCardChannel is { } cardChannel)
         {
-            if (cardChannel.IsBusy)
-            {
-                device.SyncChannelCard();
-                return;
-            }
             cardChannel.IsOn = device.IsOn;
+            if (cardChannel.IsBusy) return;
             await ToggleChannelAsync(cardChannel);
             return;
         }
@@ -1673,15 +1672,11 @@ public partial class MainViewModel : ObservableObject
             device.IsOn = !device.IsOn;
             return;
         }
+        device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+
         // 多键面板上有按键标成了灯：卡片那颗灯泡开关只切标为灯的几路，普通键不动
         if (device.Channels.Count > 1 && device.HasMarkedChannels)
         {
-            if (device.IsBusy)
-            {
-                device.SyncOnFromChannels();
-                device.SyncCardPowerChecked();
-                return;
-            }
             var target = device.CardPowerChecked;
             device.IsBusy = true;
             try
@@ -1689,8 +1684,9 @@ public partial class MainViewModel : ObservableObject
                 foreach (var channel in device.Channels
                              .Where(c => c.IsMarkedLight && (!c.IsWirelessKey || c.IsBound)).ToList())
                 {
-                    if (channel.IsBusy) continue;
+                    // 先把最新目标态写上：正在下发的那一路跑完会按最新目标态补发
                     channel.IsOn = target;
+                    if (channel.IsBusy) continue;
                     await ToggleChannelAsync(channel);
                 }
             }
@@ -1707,15 +1703,11 @@ public partial class MainViewModel : ObservableObject
         if (device.Channels.Count == 1)
         {
             var channel = device.Channels[0];
-            if (channel.IsBusy)
-            {
-                device.SyncOnFromChannels();
-                return;
-            }
+            channel.IsOn = device.IsOn;
+            if (channel.IsBusy) return;
             device.IsBusy = true;
             try
             {
-                channel.IsOn = device.IsOn;
                 await ToggleChannelAsync(channel);
             }
             finally
@@ -1724,60 +1716,132 @@ public partial class MainViewModel : ObservableObject
             }
             return;
         }
-        if (device.IsBusy) return;
+        // 整机电源：点击后开关先保持原状态并转圈（加载态），设备回读确认后再落到真实状态。
+        // 确认期间的再点按防抖忽略：不排队、不补发，开关拨回正在显示的状态。
+        var want = device.IsOn; // 卡片 / 开关的 TwoWay 绑定已先把开关翻到目标态
+        if (device.PowerSending)
+        {
+            if (device.IsOn != device.PowerDisplayOn)
+            {
+                device.IsOn = device.PowerDisplayOn;
+                device.SyncCardPowerChecked();
+            }
+            return;
+        }
+        var shown = !want;
+        device.PowerDisplayOn = shown;
+        device.IsOn = shown;
+        device.SyncCardPowerChecked();
+        device.PowerSending = true;
         device.IsBusy = true;
         device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
-            if (device.IsCurtainLike)
-            {
-                if (device.CurtainSchema is { IsMultiMotor: true } multi)
-                {
-                    // 有总控时总控自己会带动两条；没有总控就逐条下发，卡片开关才是「整台」
-                    var motor = device.IsOn ? MijiaClient.CurtainOpen : MijiaClient.CurtainClose;
-                    var targets = multi.HasPrimary
-                        ? multi.Channels.Where(c => c.IsPrimary).ToList()
-                        : multi.Channels.ToList();
-                    foreach (var ch in targets)
-                        await _client.SetCurtainMotorAsync(device.TargetDid, motor, ch);
-                }
-                else
-                {
-                    await _client.SetCurtainAsync(device.TargetDid, device.IsOn, device.CurtainSchema);
-                }
-            }
-            else if (device.HasActionPower)
-            {
-                // 红外遥控器类：没有可写 on，按目标状态跑开机 / 关机动作
-                var (siid, aiid) = device.IsOn
-                    ? (device.PowerOnSiid, device.PowerOnAiid)
-                    : (device.PowerOffSiid, device.PowerOffAiid);
-                await _client.RunActionAsync(device.TargetDid, siid, aiid);
-            }
-            else
-            {
-                await _client.SetPowerAsync(device, device.IsOn);
-            }
-            Log($"{device.Name} → {(device.IsOn ? "开" : "关")}");
-        }
-        catch (Exception ex)
-        {
-            Log($"控制失败：{ex.Message}");
-            device.IsOn = !device.IsOn;
-            device.SyncOnFromChannels();
+            var confirmed = await SendPowerAndConfirmAsync(device, want);
+            device.IsOn = confirmed;
+            device.SyncCardPowerChecked();
         }
         finally
         {
+            device.PowerSending = false;
             device.IsBusy = false;
             UpdateStats();
         }
 
-        // 第三方家电开关走局域网异步回包：立刻回读一次，状态卡与电源开关不用等下一拍轮询
+        // 第三方家电开关走局域网异步回包：状态卡与列表跟着这一拍刷新
         if (device.IsThirdParty && (device.HasAppliancePanel || device.IsMideaWaterHeater))
             await RefreshStatesAsync(includeMetrics: false);
 
         // 在抽屉里把另一台空调打开了：桌面空调卡若正盯着一台没开的，就跟着切到这台
         if (device.IsAc) FollowRunningAc(device);
+    }
+
+    /// <summary>
+    /// 按目标态下发整机电源并回读确认，返回设备最终的真实状态（一直读不到时按已送达的目标态）。
+    /// 第三方云端品牌（涂鸦等）读回还是旧值会按目标态再补发几次；美的走局域网，控制回包到了就算送达，只等设备状态跟上。
+    /// </summary>
+    private async Task<bool> SendPowerAndConfirmAsync(MijiaDevice device, bool target)
+    {
+        try
+        {
+            await SendDevicePowerAsync(device, target);
+            Log($"{device.Name} → {(target ? "开" : "关")}");
+        }
+        catch (Exception ex)
+        {
+            Log($"控制失败：{ex.Message}");
+            // 没等到回包不等于设备没执行（刚通电时回包可能超时）：回读一次真实状态再落定
+            var after = device.IsThirdParty && device.HasPower
+                ? await ReadPowerStateAsync(device, device.PowerSiid, device.PowerPiid)
+                : null;
+            return after ?? device.PowerDisplayOn;
+        }
+
+        if (!device.IsThirdParty || !device.HasPower || device.IsCurtainLike || device.HasActionPower)
+            return target;
+
+        var resendAllowed = device.ThirdPartyBrand != "美的";
+        var resends = 0;
+        var deadline = Environment.TickCount64 + ThirdPartyConfirmMs;
+        bool? reported = null;
+        while (true)
+        {
+            await Task.Delay(ThirdPartyConfirmPollMs);
+            device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+            reported = await ReadPowerStateAsync(device, device.PowerSiid, device.PowerPiid);
+            if (reported == target) break;
+            if (Environment.TickCount64 >= deadline) break;
+            if (reported == null) continue;
+            if (!resendAllowed || resends >= ThirdPartySettleMaxResends) continue;
+            resends++;
+            try
+            {
+                await SendDevicePowerAsync(device, target);
+            }
+            catch (Exception ex)
+            {
+                // 补发失败不打断确认：继续回读，最终以设备报回来的状态为准
+                Log($"补发失败：{ex.Message}");
+            }
+        }
+        // 以设备实际报回来的为准；一直读不到就按已送达的目标态
+        return reported ?? target;
+    }
+
+    /// <summary>按目标状态下发一台设备的整机电源（窗帘 / 红外动作 / 普通属性三种写法）。</summary>
+    private async Task SendDevicePowerAsync(MijiaDevice device, bool target)
+    {
+        if (_client == null) return;
+
+        if (device.IsCurtainLike)
+        {
+            if (device.CurtainSchema is { IsMultiMotor: true } multi)
+            {
+                // 有总控时总控自己会带动两条；没有总控就逐条下发，卡片开关才是「整台」
+                var motor = target ? MijiaClient.CurtainOpen : MijiaClient.CurtainClose;
+                var targets = multi.HasPrimary
+                    ? multi.Channels.Where(c => c.IsPrimary).ToList()
+                    : multi.Channels.ToList();
+                foreach (var ch in targets)
+                    await _client.SetCurtainMotorAsync(device.TargetDid, motor, ch);
+            }
+            else
+            {
+                await _client.SetCurtainAsync(device.TargetDid, target, device.CurtainSchema);
+            }
+        }
+        else if (device.HasActionPower)
+        {
+            // 红外遥控器类：没有可写 on，按目标状态跑开机 / 关机动作
+            var (siid, aiid) = target
+                ? (device.PowerOnSiid, device.PowerOnAiid)
+                : (device.PowerOffSiid, device.PowerOffAiid);
+            await _client.RunActionAsync(device.TargetDid, siid, aiid);
+        }
+        else
+        {
+            await _client.SetPowerAsync(device, target);
+        }
     }
 
     /// <summary>
@@ -2139,6 +2203,7 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// 多路开关逐路下发：先翻本地态（按钮 TwoWay 绑定），失败再翻回来。
+    /// 连点不丢：正在下发时再点只更新目标态，等回包的循环结束后会按最新目标态再补发一次。
     /// 这一路如果设成了「无线开关 / 无线遥控」（继电器不接灯），点它不会通断，
     /// 而是当成按了一次「单击」：把它绑定的自动化按本地判定跑一遍（见 <see cref="RunKeyClickAutomationAsync"/>）。
     /// </summary>
@@ -2153,57 +2218,54 @@ public partial class MainViewModel : ObservableObject
             Log($"{device.Name} 离线，指令未下发");
             return;
         }
+        device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         if (channel.IsBusy) return;
         channel.IsBusy = true;
 
-        // 按键这一路是不是纯无线：问一次云端（结果缓存在通道上），只影响点按行为
-        await EnsureRelayModeAsync(channel);
-
-        // 绑了真实设备的按键：卡片直接控制那台设备，状态也跟它走；不再发一次单击
-        if (channel.IsWirelessKey && channel.IsBound && channel.BoundDevice is { } bound)
+        try
         {
-            if (!bound.IsOnline || bound.IsBusy)
+            // 按键这一路是不是纯无线：问一次云端（结果缓存在通道上），只影响点按行为
+            await EnsureRelayModeAsync(channel);
+
+            // 绑了真实设备的按键：卡片直接控制那台设备，状态也跟它走；不再发一次单击
+            if (channel.IsWirelessKey && channel.IsBound && channel.BoundDevice is { } bound)
             {
-                channel.IsOn = bound.IsOn;
+                if (!bound.IsOnline || bound.IsBusy)
+                {
+                    channel.IsOn = bound.IsOn;
+                    device.SyncOnFromChannels();
+                    Log($"{bound.Name} 离线或正忙，指令未下发");
+                    return;
+                }
+                // 按钮 / 「一键全关」已经把目标态写在 channel.IsOn 上，按目标态下发，避免反向再翻一次
+                var desired = channel.IsOn;
+                if (bound.IsOn == desired)
+                {
+                    device.SyncOnFromChannels();
+                    return;
+                }
+                bound.IsOn = desired;
+                channel.IsOn = desired;
                 device.SyncOnFromChannels();
-                channel.IsBusy = false;
-                Log($"{bound.Name} 离线或正忙，指令未下发");
+                try
+                {
+                    await ToggleDeviceAsync(bound);
+                    Log($"{device.Name} · {channel.DisplayName} → {(bound.IsOn ? "开" : "关")}「{bound.Name}」");
+                }
+                finally
+                {
+                    channel.IsOn = bound.IsOn;
+                    device.SyncOnFromChannels();
+                }
                 return;
             }
-            // 按钮 / 「一键全关」已经把目标态写在 channel.IsOn 上，按目标态下发，避免反向再翻一次
-            var desired = channel.IsOn;
-            if (bound.IsOn == desired)
-            {
-                channel.IsBusy = false;
-                device.SyncOnFromChannels();
-                return;
-            }
-            bound.IsOn = desired;
-            channel.IsOn = desired;
-            device.SyncOnFromChannels();
-            try
-            {
-                await ToggleDeviceAsync(bound);
-                Log($"{device.Name} · {channel.DisplayName} → {(bound.IsOn ? "开" : "关")}「{bound.Name}」");
-            }
-            finally
-            {
-                channel.IsOn = bound.IsOn;
-                device.SyncOnFromChannels();
-                channel.IsBusy = false;
-                UpdateStats();
-            }
-            return;
-        }
 
-        if (channel.IsWirelessKey)
-        {
-            // 无线 / 凌动按键没有「开 / 关」态：没绑设备时按钮刚被点着的那一下要翻回去，只发一次单击。
-            // 绑了真实设备的这一路保留点按后的目标态：被绑设备真被切了，下一拍轮询会回填成实际状态。
-            if (!channel.IsBound) channel.IsOn = !channel.IsOn;
-            device.SyncOnFromChannels();
-            try
+            if (channel.IsWirelessKey)
             {
+                // 无线 / 凌动按键没有「开 / 关」态：没绑设备时按钮刚被点着的那一下要翻回去，只发一次单击。
+                // 绑了真实设备的这一路保留点按后的目标态：被绑设备真被切了，下一拍轮询会回填成实际状态。
+                if (!channel.IsBound) channel.IsOn = !channel.IsOn;
+                device.SyncOnFromChannels();
                 // 凌动模式有继电器的翻转动作：按一次键＝脉冲一次；没有这个动作才退回本地跑单击自动化
                 var toggled = false;
                 if (channel.RelayMode == 2)
@@ -2218,33 +2280,84 @@ public partial class MainViewModel : ObservableObject
                     }
                 }
                 if (!toggled) await RunKeyClickAutomationAsync(channel);
+                return;
             }
-            finally
-            {
-                channel.IsBusy = false;
-                UpdateStats();
-            }
-            return;
-        }
 
-        device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
-        try
-        {
-            await _client.SetChannelAsync(channel, channel.IsOn);
-            device.SyncOnFromChannels();
-            Log($"{device.Name} · {channel.DisplayName} → {(channel.IsOn ? "开" : "关")}");
-        }
-        catch (Exception ex)
-        {
-            channel.IsOn = !channel.IsOn;
-            device.SyncOnFromChannels();
-            Log($"控制失败：{ex.Message}");
+            // 第三方设备状态同步慢：下发后回读核对，还是旧值就按目标态再补发一次
+            var settle = device.IsThirdParty;
+            var resends = 0;
+            while (true)
+            {
+                var target = channel.IsOn;
+                device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+                try
+                {
+                    await _client.SetChannelAsync(channel, target);
+                    device.SyncOnFromChannels();
+                    Log($"{device.Name} · {channel.DisplayName} → {(target ? "开" : "关")}");
+                }
+                catch (Exception ex)
+                {
+                    Log($"控制失败：{ex.Message}");
+                    // 失败期间没有再点别的目标态才翻回原状态，免得把刚点的新目标顶掉
+                    if (channel.IsOn == target)
+                    {
+                        channel.IsOn = !target;
+                        device.SyncOnFromChannels();
+                        break;
+                    }
+                    resends = 0;
+                    continue;
+                }
+                // 等回包期间又被点了一下就按最新目标态再发一次
+                if (channel.IsOn != target)
+                {
+                    resends = 0;
+                    continue;
+                }
+
+                if (!settle || resends >= ThirdPartySettleMaxResends) break;
+
+                await Task.Delay(ThirdPartySettleReadMs);
+                device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+                if (channel.IsOn != target)
+                {
+                    resends = 0;
+                    continue;
+                }
+                var reported = await ReadPowerStateAsync(device, channel.Siid, channel.Piid);
+                if (channel.IsOn != target)
+                {
+                    // 回读期间又被点了一下：按最新目标态继续下发
+                    resends = 0;
+                    continue;
+                }
+                if (reported == null || reported.Value == target) break;
+                resends++;
+            }
         }
         finally
         {
             channel.IsBusy = false;
             UpdateStats();
         }
+    }
+
+    /// <summary>回读一台设备的一个布尔属性（第三方回读确认用）；读不到或不是布尔值时返回 null。</summary>
+    private async Task<bool?> ReadPowerStateAsync(MijiaDevice device, int siid, int piid)
+    {
+        if (_client == null) return null;
+        var key = (device.TargetDid, siid, piid);
+        try
+        {
+            var map = await _client.ReadPropsAsync(new List<(string, int, int)> { key });
+            if (map.TryGetValue(key, out var v) && v is bool b) return b;
+        }
+        catch (Exception ex)
+        {
+            Log($"回读 {device.Name} 状态失败：{ex.Message}");
+        }
+        return null;
     }
 
     /// <summary>读一次这一路的继电器模式（规格里 switch.mode），结果留在通道上，不重复请求。</summary>
@@ -2452,6 +2565,7 @@ public partial class MainViewModel : ObservableObject
             _detailDevice.AcTargetTempSink = null;
             _detailDevice.BathTargetTempSink = null;
             _detailDevice.WaterHeaterTargetTempSink = null;
+            _detailDevice.HeaterTargetTempSink = null;
             _detailDevice.MideaHeaterTargetTempSink = null;
             _detailDevice.CookingTargetTempSink = null;
             _detailDevice.CookingKeepWarmTempSink = null;
@@ -2468,6 +2582,7 @@ public partial class MainViewModel : ObservableObject
         device.AcTargetTempSink = temp => _ = ApplyAcTargetTempAsync(device, temp);
         device.BathTargetTempSink = temp => _ = ApplyBathTargetTempAsync(device, temp);
         device.WaterHeaterTargetTempSink = temp => _ = ApplyWaterHeaterTargetTempAsync(device, temp);
+        device.HeaterTargetTempSink = temp => _ = ApplyHeaterTargetTempAsync(device, temp);
         device.MideaHeaterTargetTempSink = temp => _ = ApplyMideaHeaterTargetTempAsync(device, temp);
         device.CookingTargetTempSink = temp => _ = ApplyCookingTempAsync(device, false, temp);
         device.CookingKeepWarmTempSink = temp => _ = ApplyCookingTempAsync(device, true, temp);
@@ -2757,6 +2872,12 @@ public partial class MainViewModel : ObservableObject
                 if (waterTemp != null) query.Add((device.TargetDid, waterTemp.Siid, waterTemp.Piid));
             }
         }
+        // 电暖器 / 暖风机：目标温度与模式
+        if (device.HeaterSchema is { } spaceHeater)
+        {
+            if (spaceHeater.HasTargetTemp) query.Add((device.TargetDid, spaceHeater.TempSiid, spaceHeater.TempPiid));
+            if (spaceHeater.HasModes) query.Add((device.TargetDid, spaceHeater.ModeSiid, spaceHeater.ModePiid));
+        }
         // 电饭煲 / 电热水壶：工作状态、温度、剩余时间与控制参数一次读齐
         if (device.CookingSchema is { Valid: true } cooking)
             foreach (var (siid, piid) in cooking.PollKeys())
@@ -2791,11 +2912,14 @@ public partial class MainViewModel : ObservableObject
         {
             if (!ReferenceEquals(DrawerDevice, device)) return;
             ApplySpecValues(device, map);
+            // 刚点过开关还在等目标态落定：这批读数可能还是旧值，别把开关翻回去
+            var powerPending = device.PendingUntilMs > Environment.TickCount64;
             foreach (var ch in device.Channels)
             {
                 if (ch.ModePiid > 0 &&
                     map.TryGetValue((device.TargetDid, ch.Siid, ch.ModePiid), out var mv) && mv != null)
                     ch.RelayMode = ToInt(mv);
+                if (powerPending) continue;
                 if (!map.TryGetValue((device.TargetDid, ch.Siid, ch.Piid), out var v)) continue;
                 if (ch.IsWirelessKey)
                 {
@@ -2805,8 +2929,8 @@ public partial class MainViewModel : ObservableObject
                 }
                 ch.IsOn = v is true;
             }
-            device.SyncOnFromChannels();
-            if (device.HasPower &&
+            if (!powerPending) device.SyncOnFromChannels();
+            if (!powerPending && device.HasPower &&
                 map.TryGetValue((device.TargetDid, device.PowerSiid, device.PowerPiid), out var pv))
                 device.IsOn = pv is true;
             device.ApplyAuxLightStates(map);
@@ -2815,6 +2939,7 @@ public partial class MainViewModel : ObservableObject
             // 晾衣架高度 / 热水器目标水温与洗浴模式：同一批读数里一起回填
             device.ApplyAirerStates(map);
             device.ApplyWaterHeaterStates(map);
+            device.ApplyHeaterStates(map);
             device.ApplyCookingStates(map);
             // 电子围栏的设备群与各成员设备状态（与通用属性里的可写配置一并回填）
             device.ApplyFenceStates(map);
@@ -3551,6 +3676,11 @@ public partial class MainViewModel : ObservableObject
             {
                 tile.TitleOverride = "水温";
             }
+            // 鱼缸的水温同理：标题统一写「水温」
+            else if (CardMetricsCatalog.IsFishTankWaterTemp(device, p))
+            {
+                tile.TitleOverride = "水温";
+            }
             // 计数器不可信的设备（第三方插座会归零），一打开就按云端今天的电量铺，别先闪一下假底数；
             // 计数器可信时写明「累计」，别让人把这台设备的总电量当成今天用了多少
             if (IsCounterMetric(p))
@@ -3757,6 +3887,9 @@ public partial class MainViewModel : ObservableObject
         if (device.HasWaterHeaterPanel && device.WaterHeaterSchema is { } heater &&
             ((heater.HasTargetTemp && p.Siid == heater.TempSiid && p.Piid == heater.TempPiid) ||
              (heater.HasModes && p.Siid == heater.ModeSiid && p.Piid == heater.ModePiid)))
+            return false;
+        // 电暖器 / 暖风机的目标温度与模式已提到首屏，高级设置里不再重复一条滑杆 / 下拉
+        if (device.HasHeaterPanel && device.HeaterSchema is { } spaceHeater && spaceHeater.Covers(p))
             return false;
         // 电饭煲 / 电热水壶的状态读数与常用控制已在首屏面板里，高级设置不再重复
         if (device.HasCookingPanel && device.CookingSchema is { } cooking && cooking.Covers(p))
@@ -5591,6 +5724,67 @@ public partial class MainViewModel : ObservableObject
             d.WaterHeaterTargetTemp = prev;
             d.RefreshWaterHeaterTargetTempInput();
             Log($"设置热水器水温失败：{ex.Message}");
+        }
+    }
+
+    // ===== 电暖器 / 暖风机：目标温度与模式 =====
+
+    /// <summary>电暖器目标温度：步进器写进来的绝对值在这里校准（步长与范围取设备规格）并立即下发。</summary>
+    private async Task ApplyHeaterTargetTempAsync(MijiaDevice d, double target)
+    {
+        if (_client == null || !d.IsHeater || !d.IsOnline)
+        {
+            Log("电暖器离线或未选中，指令未下发");
+            d.RefreshHeaterTargetTempInput();
+            return;
+        }
+        if (d.HeaterSchema is not { HasTargetTemp: true } s)
+        {
+            Log($"{d.Name} 缺少目标温度参数，温度未下发");
+            d.RefreshHeaterTargetTempInput();
+            return;
+        }
+
+        var step = s.TempStep > 0 ? s.TempStep : 1;
+        var next = Math.Round(target / step) * step;
+        next = Math.Clamp(next, s.TempMin, s.TempMax);
+        if (Math.Abs(next - d.HeaterTargetTemp) < 0.001) return;
+
+        var prev = d.HeaterTargetTemp;
+        d.HeaterTargetTemp = next;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, s.TempSiid, s.TempPiid, (int)Math.Round(next));
+            Log($"{d.Name} 目标温度 → {next:0.#}℃");
+        }
+        catch (Exception ex)
+        {
+            // 云端拒收就把显示拨回上一次的值，别停在设备从未采纳的位置
+            d.HeaterTargetTemp = prev;
+            d.RefreshHeaterTargetTempInput();
+            Log($"设置电暖器温度失败：{ex.Message}");
+        }
+    }
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task SetHeaterMode(int mode)
+    {
+        if (_client == null || DrawerDevice is not { IsHeater: true } d || !d.IsOnline) return;
+        if (d.HeaterSchema is not { HasModes: true } s) return;
+
+        var prev = d.HeaterMode;
+        d.HeaterMode = mode;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, s.ModeSiid, s.ModePiid, mode);
+            Log($"{d.Name} 模式 → {AcOptionLabel(s.Modes, mode, "模式")}");
+        }
+        catch (Exception ex)
+        {
+            d.HeaterMode = prev;
+            Log($"设置电暖器模式失败：{ex.Message}");
         }
     }
 

@@ -36,13 +36,13 @@ public static class AppSettingsStore
     /// </summary>
     public static bool TrayQuickTwoColumn { get; private set; }
 
-    /// <summary>托盘图标左键单击的行为（默认打开托盘菜单）。</summary>
-    public static string TrayLeftClickActionKey { get; private set; } = TrayClickActions.MenuKey;
+    /// <summary>托盘图标左键单击的行为（默认打开主界面）。</summary>
+    public static string TrayLeftClickActionKey { get; private set; } = TrayClickActions.MainKey;
 
-    /// <summary>托盘图标左键双击的行为（Windows 专属，默认与单击一致，避免单击等待双击间隔）。</summary>
-    public static string TrayLeftDoubleClickActionKey { get; private set; } = TrayClickActions.MenuKey;
+    /// <summary>托盘图标左键双击的行为（Windows 专属，默认弹出托盘组件）。</summary>
+    public static string TrayLeftDoubleClickActionKey { get; private set; } = TrayClickActions.QuickKey;
 
-    /// <summary>托盘图标右键单击的行为（Windows 专属）。</summary>
+    /// <summary>托盘图标右键单击的行为（Windows 专属，默认弹托盘菜单）。</summary>
     public static string TrayRightClickActionKey { get; private set; } = TrayClickActions.MenuKey;
 
     /// <summary>
@@ -154,6 +154,9 @@ public static class AppSettingsStore
 
     /// <summary>3D 总览是否锁定在 2.5D 俯视（只能平移 / 缩放，不能旋转）。</summary>
     public static bool FloorPlanLock25D { get; private set; }
+
+    /// <summary>3D 总览是否按当地日出日落自动切换白天 / 夜晚。</summary>
+    public static bool FloorPlanAutoTheme { get; private set; } = true;
 
     /// <summary>3D 视图的层高（米）：墙体、家具、设备按它归一化。</summary>
     public static double FloorPlanCeiling { get; private set; } = 2.7;
@@ -834,7 +837,7 @@ public static class AppSettingsStore
             if (root.TryGetProperty("trayLeftClickAction", out var tlc) && tlc.ValueKind == JsonValueKind.String)
                 TrayLeftClickActionKey = TrayClickActions.Normalize(tlc.GetString(), TrayLeftClickActionKey);
             if (root.TryGetProperty("trayLeftDoubleClickAction", out var tld) && tld.ValueKind == JsonValueKind.String)
-                TrayLeftDoubleClickActionKey = TrayClickActions.Normalize(tld.GetString(), TrayClickActions.MenuKey);
+                TrayLeftDoubleClickActionKey = TrayClickActions.Normalize(tld.GetString(), TrayClickActions.QuickKey);
             if (root.TryGetProperty("trayRightClickAction", out var trc) && trc.ValueKind == JsonValueKind.String)
                 TrayRightClickActionKey = TrayClickActions.Normalize(trc.GetString(), TrayClickActions.MenuKey);
             // 老配置迁移：旧版「启动后显示主界面」选过 true 的人本来就想看到窗口，
@@ -1192,6 +1195,8 @@ public static class AppSettingsStore
                 FloorPlanShowDoors = fpsdr.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("floorPlanLock25D", out var fpl25))
                 FloorPlanLock25D = fpl25.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("floorPlanAutoTheme", out var fpat))
+                FloorPlanAutoTheme = fpat.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("floorPlanCeiling", out var fpch) && fpch.ValueKind == JsonValueKind.Number)
                 FloorPlanCeiling = Math.Clamp(fpch.GetDouble(), 1.0, 3.0);
             if (root.TryGetProperty("floorPlanEditorShowGrid", out var fpeg))
@@ -1340,7 +1345,7 @@ public static class AppSettingsStore
     /// <summary>托盘图标左键单击的行为（存解析后的稳定 key）。</summary>
     public static void SetTrayLeftClickAction(string key)
     {
-        var value = TrayClickActions.Normalize(key, TrayClickActions.MenuKey);
+        var value = TrayClickActions.Normalize(key, TrayClickActions.MainKey);
         if (TrayLeftClickActionKey == value) return;
         TrayLeftClickActionKey = value;
         Save();
@@ -1349,7 +1354,7 @@ public static class AppSettingsStore
     /// <summary>托盘图标左键双击的行为（Windows 专属）。</summary>
     public static void SetTrayLeftDoubleClickAction(string key)
     {
-        var value = TrayClickActions.Normalize(key, TrayClickActions.MenuKey);
+        var value = TrayClickActions.Normalize(key, TrayClickActions.QuickKey);
         if (TrayLeftDoubleClickActionKey == value) return;
         TrayLeftDoubleClickActionKey = value;
         Save();
@@ -1965,6 +1970,14 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>3D 总览是否跟随日出日落自动切换昼夜；改一次记一次。</summary>
+    public static void SetFloorPlanAutoTheme(bool on)
+    {
+        if (FloorPlanAutoTheme == on) return;
+        FloorPlanAutoTheme = on;
+        Save();
+    }
+
     /// <summary>3D 层高：改一次记一次，下次打开还是这个高度。</summary>
     public static void SetFloorPlanCeiling(double height)
     {
@@ -2567,6 +2580,7 @@ public static class AppSettingsStore
             floorPlanShowLabels = FloorPlanShowLabels,
             floorPlanShowDoors = FloorPlanShowDoors,
             floorPlanLock25D = FloorPlanLock25D,
+            floorPlanAutoTheme = FloorPlanAutoTheme,
             floorPlanCeiling = FloorPlanCeiling,
             floorPlanEditorShowGrid = FloorPlanEditorShowGrid,
             floorPlanEditorShowFurniture = FloorPlanEditorShowFurniture,

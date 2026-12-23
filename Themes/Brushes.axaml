@@ -178,6 +178,12 @@
                     <!-- 托盘里的设备卡：托盘面板是中性灰，卡片沿用 CardBrush 会糊成一片，
                          这里给一档更亮的半透冷灰（= 主界面 Card2Brush 同档） -->
                     <SolidColorBrush x:Key="TrayTileBrush" Color="#D12C2E38"/>
+                    <!-- 托盘浮层投影：深色下保持原来的双层黑影；浅色下单独给柔和的冷墨色（见 Light 段） -->
+                    <BoxShadows x:Key="TrayMenuShadow">0 2 5 0 #2E000000, 0 4 11 0 #3A000000</BoxShadows>
+                    <!-- 托盘菜单项文字 / 图标、提示与次级文字：浅色下要压深到主文字级才不发灰（见 Light 段） -->
+                    <SolidColorBrush x:Key="TrayItemInkBrush" Color="#99A1B3"/>
+                    <SolidColorBrush x:Key="TrayItemIconBrush" Color="#99A1B3"/>
+                    <SolidColorBrush x:Key="TrayHintBrush" Color="#646C7E"/>
                     <!-- 搜索框底：CardBrush 50% 透明，比卡片更轻 -->
                     <SolidColorBrush x:Key="SearchBgBrush" Color="#8021232C"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->
@@ -781,12 +787,19 @@
                     <SolidColorBrush x:Key="FpPanelBgBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="FpFieldBgBrush" Color="#F2F5FA"/>
                     <SolidColorBrush x:Key="FpFieldHoverBrush" Color="#E8EDF6"/>
-                    <!-- 托盘浮层卡底：浅色下必须比里面的设备卡（CardBrush 纯白）深一档，
-                         否则设备卡和卡底同色、整张卡糊成一片白。取页面底 BgBrush 同档，
-                         卡片是白、面板是浅灰蓝，和主界面一个观感 -->
-                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#E6EAF1"/>
-                    <!-- 托盘里的设备卡：浅色下仍是纯白，与面板（浅灰蓝）拉开层次 -->
+                    <!-- 托盘浮层卡底：浅色下仍要比设备卡（纯白）深一档，
+                         但不能压到页面底那么灰，否则浮在桌面上像一块灰板；取接近白的冷灰，
+                         白色设备卡和白色顶栏按钮照样立得住，整块又清爽 -->
+                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#F1F4F9"/>
+                    <!-- 托盘里的设备卡：浅色下仍是纯白，与面板（浅冷灰）拉开层次 -->
                     <SolidColorBrush x:Key="TrayTileBrush" Color="#FFFFFF"/>
+                    <!-- 托盘浮层投影：浅色下不用纯黑叠加（压在白底上发脏），换成低透明度的冷墨色两层柔影 -->
+                    <BoxShadows x:Key="TrayMenuShadow">0 2 4 0 #140F172A, 0 4 10 0 #1C0F172A</BoxShadows>
+                    <!-- 托盘菜单项文字 / 图标、提示与次级文字：浅底上原来看起来像禁用态，
+                         主项压到近墨色、图标降一档、提示保持次级但可读 -->
+                    <SolidColorBrush x:Key="TrayItemInkBrush" Color="#1A2233"/>
+                    <SolidColorBrush x:Key="TrayItemIconBrush" Color="#3D4759"/>
+                    <SolidColorBrush x:Key="TrayHintBrush" Color="#6B7385"/>
                     <!-- 搜索框底：Card2Brush 50% 透明，比面板更轻 -->
                     <SolidColorBrush x:Key="SearchBgBrush" Color="#80F0F3F8"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->

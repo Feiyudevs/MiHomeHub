@@ -1108,7 +1108,7 @@ public partial class MainViewModel : ObservableObject
                         break;
                     }
 
-                    // 正在下发时先不动本地态：ToggleDeviceAsync 会在 IsBusy 时直接返回
+                    // 正在下发时这一步先跳过，避免和手动点击抢同一个目标态
                     if (device.IsBusy)
                     {
                         busy++;

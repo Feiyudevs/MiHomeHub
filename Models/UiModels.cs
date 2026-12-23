@@ -192,6 +192,9 @@ public sealed partial class AccountOption : ObservableObject
 public interface IPickOption
 {
     string Label { get; }
+
+    /// <summary>触发器上的短文案：列表里仍用完整 Label，窄处触发器可用更短的说法，没有就用 Label。</summary>
+    string TriggerLabel => Label;
     object Value { get; }
     bool IsSelected { get; set; }
 
@@ -216,6 +219,10 @@ public sealed partial class OptionItem : ObservableObject, IPickOption
 {
     public required string Label { get; init; }
     public required object Value { get; init; }
+
+    /// <summary>触发器上的短文案（可选）：不设就跟列表里一样用 Label。</summary>
+    public string? ShortLabel { get; init; }
+    public string TriggerLabel => string.IsNullOrEmpty(ShortLabel) ? Label : ShortLabel;
 
     /// <summary>见 <see cref="IPickOption.Meta"/>：同名的设备靠它区分。</summary>
     public string? Meta { get; init; }

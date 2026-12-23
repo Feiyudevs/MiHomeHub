@@ -29,23 +29,22 @@ public partial class MainWindow
     private INameScope? _mainContentScope;
     private MainViewModel? _observedMainViewModel;
     private DispatcherTimer? _releasedContentTrimTimer;
-    private DispatcherTimer? _contentReleaseTimer;
+    private DispatcherTimer? _contentParkTimer;
+    private bool _contentParked;
 
     /// <summary>
-    /// 收进托盘 / 最小化后主界面内容的保留时长。留着是为了唤回时秒开（不重建），
-    /// 超过就拆树回收内存。
-    /// 2.5 秒不是随手取的：拆树后还要等 400ms 放掉抽屉/遮罩动画的引用，再跑一轮完整 GC 与
-    /// 工作集收缩，加起来正好「收起到内存落地 3 秒」。以前是 60 秒，常驻态的占用要等一分钟才降。
+    /// 收进托盘 / 最小化后，过这么久把界面「停靠」下来并做内存回收。
+    /// 停靠只清临时浮层、不拆内容树：拆树之后唤回要重新加载模板、重建控件、重跑首帧布局，
+    /// 冷态实测 0.7~1.5 秒（工作集被压过一轮后更久）；保留内容树时唤回只走一次 Show，20ms 级。
+    /// 内存回收照样在后台做（GC + 收缩工作集），任务管理器里的占用仍会按原来的节奏回落。
     /// </summary>
-    private static readonly TimeSpan ContentKeepAlive = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan ContentParkDelay = TimeSpan.FromMilliseconds(2500);
 
     private bool _deferInitialContent;
     private bool _presentingHiddenFrame;
     private bool _changingMainContent;
 
     // 五个页面按需实例化：null 表示这一页还没建（首帧只建当前页，其余在首帧后空闲帧里逐个补）。
-    // 这一层引用同时是「旧树是否还被保活」的开关：ReleaseMainContent 会清空它，
-    // 否则窗口收起时被拆掉的旧页面会被这个数组拉住、回收不掉。
     private readonly Control?[] _pageViews = new Control?[5];
     private static readonly string[] PageHostNames =
         ["HomePageHost", "RoomsPageHost", "ScenesPageHost", "HotkeysPageHost", "ThirdPartyPageHost"];
@@ -111,21 +110,20 @@ public partial class MainWindow
         // Show()，于是窗口回来了、主界面却是空的。现在 macOS 只在真正隐藏时才拆。
         var keepContentWhileMinimized = OperatingSystem.IsMacOS();
         if (!IsVisible || (WindowState == WindowState.Minimized && !keepContentWhileMinimized))
-            ScheduleContentRelease();
+            ScheduleContentPark();
         else if (!_deferInitialContent)
         {
-            StopContentRelease();
+            StopContentPark();
             EnsureMainContent();
+            ResumeParkedMainContent();
         }
     }
 
     /// <summary>
     /// 从最小化恢复前，把已经被回收的主界面内容先建回来。
     ///
-    /// 最小化超过 <see cref="ContentKeepAlive"/> 后内容树会被拆掉并做一轮内存回收，
-    /// 等到 WindowState 变回 Normal 才重建的话，窗口已经先回到屏幕上：用户会先看到
-    /// 一块空背景，隔 200~300ms 内容才出来（「恢复时卡一下」）。这里趁系统还没把窗口
-    /// 摆回屏幕先把内容建好，窗口回来时第一帧就是完整界面。
+    /// 现在收起 / 最小化只停靠内容树、不拆树，恢复时 <see cref="_mainContentRoot"/> 还在就直接返回，
+    /// 窗口回来第一帧就是完整界面；这里保留重建兜底，防的是以后新增真正卸载内容树的路径。
     /// </summary>
     protected override void OnRestoringFromMinimized()
     {
@@ -138,33 +136,34 @@ public partial class MainWindow
             RuntimeDiagnostics.Note($"restore.prebuild content {sw.ElapsedMilliseconds}ms");
     }
 
-    /// <summary>收起后先留着内容，过 <see cref="ContentKeepAlive"/> 再拆；期间唤回不走重建。</summary>
-    private void ScheduleContentRelease()
+    /// <summary>收起后先留着内容，过 <see cref="ContentParkDelay"/> 再停靠并回收；期间唤回不走重建。</summary>
+    private void ScheduleContentPark()
     {
-        if (_memoryTrimmersClosed || _contentReleaseTimer is not null) return;
-        _contentReleaseTimer = new DispatcherTimer { Interval = ContentKeepAlive };
-        _contentReleaseTimer.Tick += (_, _) =>
+        if (_memoryTrimmersClosed || _contentParkTimer is not null) return;
+        _contentParkTimer = new DispatcherTimer { Interval = ContentParkDelay };
+        _contentParkTimer.Tick += (_, _) =>
         {
-            StopContentRelease();
+            StopContentPark();
             if (_memoryTrimmersClosed) return;
             // 最小化时 IsVisible 仍然是 true（窗口只是缩到任务栏，不算隐藏），
             // 只判可见性的话最小化永远走不到回收，而且 timer 已经停了、不会再来一次。
             if (IsVisible && WindowState != WindowState.Minimized) return;
             // 静默启动那种从没建过界面的情况不必再走一帧
             if (_mainContentRoot is null) return;
-            ReleaseMainContent();
-            // 释放时已经压过一次工作集，别让空闲整理定时器再补一轮全量 GC
+            ParkMainContent();
+            // 停靠时已经排了后台回收，别让空闲整理定时器再补一轮全量 GC
             _idleTrimmed = true;
-            // 树拆完再做那帧 0 透明度的 Show/Hide，专门放掉合成器里的旧画面。
+            RequestReleasedContentTrim();
+            // 内容树留着，但合成器里的旧画面照样放掉。
             ScheduleGpuResourceRelease();
         };
-        _contentReleaseTimer.Start();
+        _contentParkTimer.Start();
     }
 
-    private void StopContentRelease()
+    private void StopContentPark()
     {
-        _contentReleaseTimer?.Stop();
-        _contentReleaseTimer = null;
+        _contentParkTimer?.Stop();
+        _contentParkTimer = null;
     }
 
     // 标题栏按钮按平台二选一：macOS 用左上角红绿灯，Windows 用右上角三按钮。
@@ -195,6 +194,7 @@ public partial class MainWindow
             root.DataContext = DataContext;
             _mainContentRoot = root;
             _mainContentScope = built.NameScope;
+            _contentParked = false;
             SurfaceContentHost.Content = root;
             attachMs = buildSw.ElapsedMilliseconds;
             // 开屏只付当前页的钱：没选中的三页留空，首帧之后再由 SchedulePagePrebuild 补
@@ -287,7 +287,7 @@ public partial class MainWindow
 
     private void OnPagePrebuildTick(object? sender, EventArgs e)
     {
-        // 树被拆了（收进托盘）/ 窗口被关掉：没必要再建
+        // 窗口被关掉：没必要再建
         if (_mainContentRoot is null || _memoryTrimmersClosed)
         {
             StopPagePrebuild();
@@ -313,16 +313,23 @@ public partial class MainWindow
         StopPagePrebuild();
     }
 
-    private void ReleaseMainContent()
+    /// <summary>
+    /// 收起后把主界面「停靠」下来：只收掉临时浮层、停掉页面预建，内容树本身留着。
+    /// 不拆树是为了唤回秒开（重建一次模板 + 首帧布局冷态要 0.7~1.5 秒）；
+    /// 内存占用交给随后那轮 TrimReleasedUi（后台 GC + 收缩工作集）回落。
+    /// </summary>
+    private void ParkMainContent()
     {
         if (_mainContentRoot is not { } root || _changingMainContent) return;
         _changingMainContent = true;
         try
         {
-            _searchOpen = false;
+            _contentParked = true;
+            // 走 SetSearchOpen 而不是只改标志位：搜索胶囊的 .open 样式和标题栏宽度都要跟着收回去
+            if (_searchOpen) SetSearchOpen(false);
             if (FocusManager?.GetFocusedElement() is Avalonia.Visual focused && IsWithin(focused, root))
                 FocusManager.ClearFocus();
-            // Popup拥有独立顶层；先关闭，避免PlacementTarget把旧主界面保活。
+            // 浮层 / 下拉 / 菜单是独立顶层或自带弹层，先收掉，别停在半开状态被原样带回来。
             foreach (var control in root.GetVisualDescendants().OfType<Control>().Prepend(root).ToArray())
             {
                 if (control.ContextMenu is { IsOpen: true } menu) menu.Close();
@@ -331,30 +338,33 @@ public partial class MainWindow
                 if (control is Button button) button.Flyout?.Hide();
             }
             StopPagePrebuild();
-            Array.Clear(_pageViews, 0, _pageViews.Length);
-            _mainContentRoot = null;
-            _mainContentScope = null;
-            SurfaceContentHost.Content = null;
-            UnwireNavSlider();
-            UnwireRoomReorder();
-            UnwirePageTopFade();
             if (Vm is { } vm)
             {
                 vm.CloseOverlaysCommand.Execute(null);
                 vm.SearchText = string.Empty;
             }
-            foreach (var items in root.GetVisualDescendants().OfType<ItemsControl>().ToArray())
-                items.ItemsSource = null;
-            root.DataContext = null;
-            RequestReleasedContentTrim();
         }
         finally { _changingMainContent = false; }
+    }
+
+    /// <summary>停靠过的界面重新露面：把收起时停掉的页面预建接着补，其余内容原样留在树里。</summary>
+    private void ResumeParkedMainContent()
+    {
+        if (!_contentParked) return;
+        _contentParked = false;
+        if (_mainContentRoot is null) return;
+        for (var i = 0; i < _pageViews.Length; i++)
+        {
+            if (_pageViews[i] is not null) continue;
+            SchedulePagePrebuild(Vm?.SelectedNavIndex ?? 0);
+            return;
+        }
     }
 
     private void RequestReleasedContentTrim()
     {
         if (_memoryTrimmersClosed) return;
-        // 抽屉/遮罩最多约300ms才释放动画引用，等它们结束后再收旧树（留一点余量）。
+        // 收起动画 / 弹层关闭还要一小会儿才把引用放干净，稍后再在后台跑回收。
         _releasedContentTrimTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _releasedContentTrimTimer.Tick -= OnReleasedContentTrim;
         _releasedContentTrimTimer.Tick += OnReleasedContentTrim;
@@ -365,9 +375,8 @@ public partial class MainWindow
     private void OnReleasedContentTrim(object? sender, EventArgs e)
     {
         _releasedContentTrimTimer?.Stop();
-        // 前面这 400ms 已经把抽屉/遮罩的动画引用放掉了，这里不再叠加延迟：
-        // 拆树(2.5s) + 400ms ≈ 2.9 秒开始回收，GC 跑完正好落在 3 秒上下。
-        if (!IsMainContentLoaded) MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
+        // 停靠(2.5s) + 400ms ≈ 2.9 秒开始后台回收，工作集照样在 3 秒上下回落。
+        if (_contentParked) MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
     }
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -455,7 +464,6 @@ public partial class MainWindow
     // ================= 侧栏选中滑块 =================
     // 一块共享的浅紫底随选中行上下位移（位移/宽高过渡写在 Border.NavSlider.ready 样式里）。
     // 滑块铺在导航行下层：位置按当前 .on 行的实际边界算，行本身底色透明（见 ControlStyles 的 NavRow.on）。
-    private Control? _navSliderHost;
     private Canvas? _navSliderLayer;
     private Border? _navSliderIndicator;
     private ScrollViewer? _navRoomsScroll;
@@ -468,31 +476,12 @@ public partial class MainWindow
         _navSliderIndicator = FindMainControl<Border>("NavSlider");
         _navRoomsScroll = FindMainControl<ScrollViewer>("NavRoomsScroll");
         if (_navSliderLayer?.Parent is not Control host) return;
-        _navSliderHost = host;
         host.LayoutUpdated += OnNavSliderLayoutUpdated;
         // 点房间时 SelectedNavIndex 可能一直是 1，属性不变，靠点击补一次；
         // Button 会在自己的 PointerReleased 里把事件标记已处理，所以这里必须 handledEventsToo: true 才能收到
         host.AddHandler(PointerReleasedEvent, OnNavHostPointerReleased, RoutingStrategies.Bubble, handledEventsToo: true);
         if (_navRoomsScroll is { } scroll) scroll.ScrollChanged += OnNavRoomsScrollChanged;
         Dispatcher.UIThread.Post(() => SyncNavSlider(false), DispatcherPriority.Loaded);
-    }
-
-    private void UnwireNavSlider()
-    {
-        if (_navSliderHost is { } host)
-        {
-            host.LayoutUpdated -= OnNavSliderLayoutUpdated;
-            host.RemoveHandler(PointerReleasedEvent, OnNavHostPointerReleased);
-        }
-        if (_navRoomsScroll is { } scroll) scroll.ScrollChanged -= OnNavRoomsScrollChanged;
-        _navSliderHost = null;
-        _navSliderLayer = null;
-        _navSliderIndicator = null;
-        _navRoomsScroll = null;
-        _navSliderRect = null;
-        _navSliderReady = false;
-        _pendingEnterIndex = null;
-        _lastEnterIndex = -1;
     }
 
     private void OnNavSliderLayoutUpdated(object? sender, EventArgs e)
@@ -601,8 +590,6 @@ public partial class MainWindow
             vm.MoveRoom, vm.SaveRoomOrder);
     }
 
-    private void UnwireRoomReorder() => _roomReorder = null;
-
     // ================= 顶部渐隐（只淡出内容） =================
     // 渐隐只能用蒙版挂在 Carousel 上：面板左上角的环境光晕在顶端本来就亮，任何「同色带子
     // 盖在内容上沿」的做法都会把光晕压出一条暗带，看着就像左上角被裁掉一块。
@@ -622,18 +609,6 @@ public partial class MainWindow
         _pageFadeHost = carousel;
         carousel.SelectionChanged += OnPageCarouselSelectionChanged;
         SyncPageTopFade();
-    }
-
-    private void UnwirePageTopFade()
-    {
-        if (_pageFadeHost is { } carousel)
-        {
-            carousel.SelectionChanged -= OnPageCarouselSelectionChanged;
-            carousel.OpacityMask = null;
-        }
-        _pageFadeHost = null;
-        _pageFadeScroll = null;
-        _pageFadeIndex = -1;
     }
 
     /// <summary>切页后按新页自己的滚动位置重算（别的页可能还停在半路）。页容器可能还没实例化，排到下一轮再取。</summary>

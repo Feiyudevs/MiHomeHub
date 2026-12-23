@@ -40,6 +40,9 @@ public class TrendCardPanel : AdaptiveGridPanel
 
     public static void SetCardKey(Control element, string? value) => element.SetValue(CardKeyProperty, value);
 
+    /// <summary>当前可见、按 <see cref="Order"/> 排好序的卡片容器：首页直接拖动排序按它算下标。</summary>
+    internal List<Control> OrderedVisibleChildren() => VisibleChildren();
+
     protected override List<Control> VisibleChildren()
     {
         var children = base.VisibleChildren();

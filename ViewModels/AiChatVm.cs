@@ -923,6 +923,7 @@ public partial class AiChatVm : ObservableObject
     private Action? _openSettings;
     private Func<Task>? _refresh;
     private Func<MijiaDevice, CancellationToken, Task<(string? Path, string? Error)>>? _captureCamera;
+    private Func<MijiaDevice, CameraPtzMoveRequest, bool, CancellationToken, Task<CameraPtzMoveResult>>? _moveCameraPtz;
     private CancellationTokenSource? _cts;
 
     /// <summary>账号上下文版本：切号 / 退出时 +1，旧账号发出的确认卡 / 场景执行在这里失效。</summary>
@@ -1755,7 +1756,8 @@ public partial class AiChatVm : ObservableObject
         Action<string> log,
         Action openSettings,
         Func<Task>? refresh = null,
-        Func<MijiaDevice, CancellationToken, Task<(string? Path, string? Error)>>? captureCamera = null)
+        Func<MijiaDevice, CancellationToken, Task<(string? Path, string? Error)>>? captureCamera = null,
+        Func<MijiaDevice, CameraPtzMoveRequest, bool, CancellationToken, Task<CameraPtzMoveResult>>? moveCameraPtz = null)
     {
         _snapshot = snapshot;
         _client = client;
@@ -1763,6 +1765,7 @@ public partial class AiChatVm : ObservableObject
         _openSettings = openSettings;
         _refresh = refresh;
         _captureCamera = captureCamera;
+        _moveCameraPtz = moveCameraPtz;
         // 其他实例可能刚改过配置，打开面板前先读一遍磁盘
         AiConfigStore.RefreshFromDisk();
         SpeechConfigStore.RefreshFromDisk();
@@ -2018,6 +2021,7 @@ public partial class AiChatVm : ObservableObject
                     Refresh = _refresh,
                     UserText = text,
                     CaptureCamera = _captureCamera,
+                    MoveCameraPtz = _moveCameraPtz,
                     SupportsVision = CanAttachImage,
                 };
 
@@ -4547,7 +4551,10 @@ public partial class AiChatVm : ObservableObject
         if (canVision)
             builder.AppendLine("用户可能随问题发图（摄像头画面、户型图、报错截图）：先看清图再回答，图里认不出的地方直说，不要编。");
         if (canCamera)
+        {
             builder.AppendLine("【看摄像头画面】用户问摄像头现在的情况（如「看看门口摄像头」「门口有人吗」「孩子房间现在怎么样」「帮我看看书房摄像头」）时，调 capture_camera_frame 并把摄像头名字传进 name（清单里的真实名字，如「门口摄像头」）；不知道是哪台先 list_devices 找摄像头。工具会抓当前画面并把图片附在下一轮消息里：等拿到图后再回答，结合摄像头名字与所在房间，只描述图片里确实看得到的东西（有没有人、宠物，门窗是否关好，地上有没有杂物，灯亮没亮）；画面模糊或太暗看不清就直说看不清，不要按「门口一般有什么」去编。摄像头离线、当前模型不支持识图或抓不到画面时，按工具返回如实说明，不要假装看到了。画面只是静态一帧，听不到声音，也不能凭一帧判断「多久没人来过」。");
+            builder.AppendLine("【转摄像头镜头】用户要转摄像头看别处（如「把书房摄像头转到最左边」「往右转一点」「镜头抬高点」「转到右边看看」）时，调 ptz_camera：name 传摄像头名字，direction 传 left / right / up / down，用户说的是「最左 / 最右 / 最上 / 最下 / 转到头」这类就给 amount=max，只说「往右转一点」用 small，转一段用 medium；用户明确说了多少度再用 angle / elevation。转完工具会抓一张转完后的当前画面随下一条消息附上：有图就等拿到图再回答画面里的情况，只描述确实看得到的；工具说转不了或没抓到画面时照实说，不要编。");
+        }
         if (canIdentify)
             builder.AppendLine("【拍照识别设备型号 / 设备详情页问 AI】用户发来设备、铭牌、包装盒或机身标签的照片，或从设备详情页点「问 AI」问某台设备的型号与功能时：如果是带图就先读图里的品牌、产品名和型号编码（铭牌上常见 lumi.xxx.yyy、xiaomi.xxx.yyy、MJ… 或产品型号），把读到的型号原样传给 lookup_device_model（可同时传 query 写中文名称或品类）；如果只有设备名（详情页入口会直接说设备名和房间），就调 lookup_device_model 并把 query 传设备名（或先 get_device_controls）。工具会先在你家清单里找同型号或同名设备，找不到再查米家公开规格库。按返回结果说清设备名 / 型号 / 能做什么（可写属性与自带动作翻成中文人话）。型号看不清就说哪一段看不清、请用户重拍铭牌特写，不要把猜测的型号传给工具；工具查不到就直说没查到，不要编造规格。认出的设备不在你家清单里时，提醒要先在米家 App 里添加才能控制。");
         if (canIcon)
@@ -4635,6 +4642,7 @@ public partial class AiChatVm : ObservableObject
         "diagnose_device" => "设备排查",
         "lookup_device_model" => "查设备规格",
         "capture_camera_frame" => "看摄像头画面",
+        "ptz_camera" => "转摄像头镜头",
         "search_icon_from_web" => "搜图换图标",
         "read_link" => "读取链接",
         "list_skills" => "查技能",

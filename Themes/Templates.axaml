@@ -430,10 +430,11 @@
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                           Classes.key="{Binding CardPowerIsKey}"
                                           Classes.lamp="{Binding IsLightLike}"
+                                          Classes.loading="{Binding PowerSending}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
                                           Margin="0"
                                           IsVisible="{Binding ShowCardPower}"
-                                          IsChecked="{Binding CardPowerChecked}" IsEnabled="{Binding !IsBusy}"
+                                          IsChecked="{Binding CardPowerChecked}"
                                           ToolTip.Tip="{Binding CardPowerTip}"
                                           Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).ToggleSwitchCommand}"
                                           CommandParameter="{Binding}" />

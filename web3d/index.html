@@ -123,6 +123,13 @@
           <div class="segment" id="themeSeg" role="group" aria-label="日夜切换">
             <button type="button" data-mode="day" class="on">白天</button>
             <button type="button" data-mode="night">夜晚</button>
+            <button type="button" data-mode="auto">自动</button>
+          </div>
+          <div class="segment" id="weatherSeg" role="group" aria-label="天气场景">
+            <button type="button" data-weather="clear" class="on">晴</button>
+            <button type="button" data-weather="rain">雨</button>
+            <button type="button" data-weather="snow">雪</button>
+            <button type="button" data-weather="auto">自动</button>
           </div>
           <div class="settings-wrap" id="settingsWrap">
             <button type="button" class="btn settings-btn" id="btnSettings" aria-haspopup="true" aria-expanded="false">
@@ -146,12 +153,49 @@
               </label>
               <div class="settings-note" id="settingsNote">关闭时只更新界面</div>
 
+              <div class="settings-section settings-section--auto" id="autoThemeSection" hidden>
+                <div class="settings-select-row">
+                  <span>昼夜</span>
+                  <div class="settings-picker" id="themePicker">
+                    <button type="button" class="settings-picker-btn" aria-haspopup="listbox" aria-expanded="false">
+                      <span class="settings-picker-value">夜晚</span>
+                      <span class="settings-picker-chev" aria-hidden="true"></span>
+                    </button>
+                    <div class="settings-picker-pop" role="listbox" hidden>
+                      <button type="button" class="settings-picker-opt" data-value="day" role="option">白天</button>
+                      <button type="button" class="settings-picker-opt" data-value="night" role="option">夜晚</button>
+                      <button type="button" class="settings-picker-opt" data-value="auto" role="option">跟随日出日落</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="settings-note" id="autoThemeNote">按所在城市日出日落自动切换昼夜</div>
+              </div>
+
+              <div class="settings-section settings-section--auto" id="autoWeatherSection" hidden>
+                <div class="settings-select-row">
+                  <span>天气</span>
+                  <div class="settings-picker" id="weatherPicker">
+                    <button type="button" class="settings-picker-btn" aria-haspopup="listbox" aria-expanded="false">
+                      <span class="settings-picker-value">晴天</span>
+                      <span class="settings-picker-chev" aria-hidden="true"></span>
+                    </button>
+                    <div class="settings-picker-pop" role="listbox" hidden>
+                      <button type="button" class="settings-picker-opt" data-value="clear" role="option">晴天</button>
+                      <button type="button" class="settings-picker-opt" data-value="rain" role="option">下雨</button>
+                      <button type="button" class="settings-picker-opt" data-value="snow" role="option">下雪</button>
+                      <button type="button" class="settings-picker-opt" data-value="auto" role="option">跟随当前天气</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="settings-note" id="autoWeatherNote">按当前城市天气自动切换晴 / 雨 / 雪</div>
+              </div>
+
               <div class="settings-section">
                 <div class="settings-row">
                   <span>全景距离</span>
-                  <span class="settings-value" id="overviewValue">1.00×</span>
+                  <span class="settings-value" id="overviewValue">1.20×</span>
                 </div>
-                <input type="range" id="overviewRange" min="0.7" max="1.6" step="0.05" value="1" aria-label="默认全景距离" />
+                <input type="range" id="overviewRange" min="0.7" max="1.6" step="0.05" value="1.2" aria-label="默认全景距离" />
               </div>
 
               <div class="settings-section settings-section--device">

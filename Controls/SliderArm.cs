@@ -4,6 +4,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Controls;
@@ -42,9 +43,10 @@ public static class SliderArm
     private static void OnArmControlOnPressChanged(Control control, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.NewValue is true)
-            control.PointerPressed += OnControlPointerPressed;
+            control.AddHandler(InputElement.PointerPressedEvent, OnControlPointerPressed,
+                RoutingStrategies.Tunnel, handledEventsToo: true);
         else
-            control.PointerPressed -= OnControlPointerPressed;
+            control.RemoveHandler(InputElement.PointerPressedEvent, OnControlPointerPressed);
     }
 
     private static void OnControlPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -56,13 +58,16 @@ public static class SliderArm
     private static void OnArmOnPressChanged(Slider slider, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.NewValue is true)
-            slider.PointerPressed += OnPointerPressed;
+            slider.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed,
+                RoutingStrategies.Tunnel, handledEventsToo: true);
         else
-            slider.PointerPressed -= OnPointerPressed;
+            slider.RemoveHandler(InputElement.PointerPressedEvent, OnPointerPressed);
     }
 
     private static void OnPointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        // 模板里的 Thumb / Slider 自己会把按下事件标记 Handled，普通 += 收不到；
+        // 用 handledEventsToo + 隧道阶段保证按在滑杆任何位置都能解锁提交
         if (sender is Slider { DataContext: SpecPropVm vm })
             vm.Arm();
     }

@@ -497,89 +497,97 @@ public sealed class Fmp4LiveSource : IDisposable
     private void ParseMoof(long moofStart, int payload, int size)
     {
         var items = new List<(long off, int size, bool key, long dur, int cto)>();
-        long baseData = moofStart;
-        var defaultDur = 0;
-        var defaultSize = 0;
-        var defaultFlags = 0;
+        var moofEnd = moofStart + payload + size;
+        // 同一条数据流里没有 data_offset 的 trun 接在上一次数据末尾；
+        // 跨 traf 继续往后排，避免多轨 / 多 trun 的片段全都从同一个偏移开始读。
+        long implicitCursor = 0;
+        var hasImplicitCursor = false;
 
         foreach (var (type, ps, psize) in Children(payload, payload + size))
         {
             if (type != "traf") continue;
 
-            long trafBase = baseData;
-            var samples = new List<(int size, bool key, long dur, int cto)>();
-            int? dataOffset = null;
-            var videoTrack = true;
+            long trafBase = moofStart;
+            var hasExplicitBase = false;
+            var trackId = -1;
+            var trunSeen = false;
+            var defaultDur = 0;
+            var defaultSize = 0;
+            var defaultFlags = 0;
+            var trafItems = new List<(long off, int size, bool key, long dur, int cto)>();
 
             foreach (var (t2, p2, s2) in Children(ps, ps + psize))
             {
-                if (!videoTrack) continue;
-                switch (t2)
+                if (t2 == "tfhd")
                 {
-                    case "tfhd":
-                    {
-                        var flags = ReadFlags(p2);
-                        var track = (int)ReadU32(p2 + 4);
-                        if (Debug) Console.WriteLine($"[src] traf track={track} video={_videoTrackId}");
-                        if (_videoTrackId > 0 && track != _videoTrackId)
-                        {
-                            videoTrack = false;
-                            break;
-                        }
-                        var q = p2 + 8;
-                        if ((flags & 0x01) != 0) { trafBase = (long)ReadU64(q); q += 8; }
-                        if ((flags & 0x02) != 0) q += 4;
-                        if ((flags & 0x08) != 0) { defaultDur = (int)ReadU32(q); q += 4; }
-                        if ((flags & 0x10) != 0) { defaultSize = (int)ReadU32(q); q += 4; }
-                        if ((flags & 0x20) != 0) { defaultFlags = (int)ReadU32(q); q += 4; }
-                        break;
-                    }
-                    case "trun":
-                    {
-                        var version = _buf[p2];
-                        var flags = ReadFlags(p2);
-                        var count = (int)ReadU32(p2 + 4);
-                        var q = p2 + 8;
-                        if ((flags & 0x01) != 0) { dataOffset = (int)ReadU32(q); q += 4; }
-                        if ((flags & 0x04) != 0) { defaultFlags = (int)ReadU32(q); q += 4; }
+                    if (s2 < 8) continue;
+                    var flags = ReadFlags(p2);
+                    trackId = (int)ReadU32(p2 + 4);
+                    if (Debug) Console.WriteLine($"[src] traf track={trackId} video={_videoTrackId}");
+                    var q = p2 + 8;
+                    if ((flags & 0x01) != 0) { trafBase = (long)ReadU64(q); hasExplicitBase = true; q += 8; }
+                    if ((flags & 0x02) != 0) q += 4;
+                    if ((flags & 0x08) != 0) { defaultDur = (int)ReadU32(q); q += 4; }
+                    if ((flags & 0x10) != 0) { defaultSize = (int)ReadU32(q); q += 4; }
+                    if ((flags & 0x20) != 0) { defaultFlags = (int)ReadU32(q); q += 4; }
+                }
+                else if (t2 == "trun")
+                {
+                    if (s2 < 8) continue;
+                    var version = _buf[p2];
+                    var flags = ReadFlags(p2);
+                    var count = (int)ReadU32(p2 + 4);
+                    var q = p2 + 8;
+                    int? trunDataOffset = null;
+                    int? firstSampleFlags = null;
+                    if ((flags & 0x01) != 0) { trunDataOffset = unchecked((int)ReadU32(q)); q += 4; }
+                    if ((flags & 0x04) != 0) { firstSampleFlags = (int)ReadU32(q); q += 4; }
 
-                        for (var i = 0; i < count; i++)
-                        {
-                            var dur = defaultDur;
-                            var sz = defaultSize;
-                            var fl = defaultFlags;
-                            var cto = 0;
-                            if ((flags & 0x100) != 0) { dur = (int)ReadU32(q); q += 4; }
-                            if ((flags & 0x200) != 0) { sz = (int)ReadU32(q); q += 4; }
-                            if ((flags & 0x400) != 0) { fl = (int)ReadU32(q); q += 4; }
-                            if ((flags & 0x800) != 0)
-                            {
-                                // version 1 是有符号偏移，转成 int 后负值也成立
-                                cto = version == 1 ? unchecked((int)ReadU32(q)) : (int)ReadU32(q);
-                                q += 4;
-                            }
-                            samples.Add((sz, (fl & 0x00010000) == 0, dur, cto));
-                        }
-                        break;
-                    }
-                    case "tfdt":
+                    long runStart;
+                    if (trunDataOffset.HasValue)
+                        runStart = trafBase + trunDataOffset.Value;
+                    else if (!trunSeen && hasExplicitBase)
+                        runStart = trafBase;
+                    else if (hasImplicitCursor)
+                        runStart = implicitCursor;
+                    else
+                        runStart = moofEnd + 8; // moof 后紧跟 mdat，跳过 8 字节盒子头
+                    trunSeen = true;
+
+                    var cursor = runStart;
+                    for (var i = 0; i < count; i++)
                     {
-                        var version = _buf[p2];
-                        var t = version == 1 && p2 + 12 <= _buf.Length ? (long)ReadU64(p2 + 4) : (long)ReadU32(p2 + 4);
-                        if (t > 0 && _dts == 0) _dts = t;
-                        break;
+                        var dur = defaultDur;
+                        var sz = defaultSize;
+                        var fl = i == 0 && firstSampleFlags.HasValue ? firstSampleFlags.Value : defaultFlags;
+                        var cto = 0;
+                        if ((flags & 0x100) != 0) { dur = (int)ReadU32(q); q += 4; }
+                        if ((flags & 0x200) != 0) { sz = (int)ReadU32(q); q += 4; }
+                        if ((flags & 0x400) != 0) { fl = (int)ReadU32(q); q += 4; }
+                        if ((flags & 0x800) != 0)
+                        {
+                            // version 1 是有符号偏移，转成 int 后负值也成立
+                            cto = version == 1 ? unchecked((int)ReadU32(q)) : (int)ReadU32(q);
+                            q += 4;
+                        }
+                        trafItems.Add((cursor, sz, (fl & 0x00010000) == 0, dur, cto));
+                        cursor += sz;
                     }
+                    implicitCursor = cursor;
+                    hasImplicitCursor = true;
+                }
+                else if (t2 == "tfdt")
+                {
+                    if (s2 < 8) continue;
+                    var version = _buf[p2];
+                    var t = version == 1 && p2 + 12 <= _buf.Length ? (long)ReadU64(p2 + 4) : (long)ReadU32(p2 + 4);
+                    if (t > 0 && _dts == 0) _dts = t;
                 }
             }
 
-            if (samples.Count == 0) continue;
-            var dataStart = trafBase + (dataOffset ?? 0);
-            var cursor = dataStart;
-            foreach (var (sz, key, dur, cto) in samples)
-            {
-                items.Add((cursor, sz, key, dur, cto));
-                cursor += sz;
-            }
+            if (trafItems.Count == 0) continue;
+            if (_videoTrackId > 0 && trackId > 0 && trackId != _videoTrackId) continue;
+            items.AddRange(trafItems);
         }
 
         if (items.Count > 0) _pending = (moofStart, items);

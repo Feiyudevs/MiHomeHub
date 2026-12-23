@@ -220,6 +220,7 @@ public static class CardMetricsCatalog
         "vacuum" => "扫地机",
         "waterheater" => "热水器",
         "kettle" => "电水壶",
+        "fish-tank" => "鱼缸",
         "speaker" => "音箱",
         "television" => "电视",
         "control-panel" => "中控屏",
@@ -323,9 +324,9 @@ public static class CardMetricsCatalog
             // 中控屏的「功耗参数」测的是整机/回路总功率，不是某一路灯的负载，别铺成设备耗电
             if (IsControlPanel(d) && IsPowerMetric(standard)) continue;
             // 温度/湿度只认环境类服务：插座的机身温度、浴霸的 PTC 进风温度不是房间读数；
-            // 电水壶例外，kettle 服务里的 temperature 就是水温
+            // 电水壶例外，kettle 服务里的 temperature 就是水温；鱼缸的 fish-tank 服务同理
             if (standard is "temperature" or "relative-humidity" or "humidity" && !p.IsAmbientService &&
-                !IsKettleWaterTemp(d, p))
+                !IsKettleWaterTemp(d, p) && !IsFishTankWaterTemp(d, p))
                 continue;
             // 同一指标只在读数卡里出现一次（power / electric-power 这类别名并存时不重复铺卡）；
             // 打包属性里的功率/电压共用同一个 siid.piid，但指标不同，都要保留
@@ -366,12 +367,18 @@ public static class CardMetricsCatalog
         if (d.Spec is not { } spec) return null;
         if (name == "temperature" && d.IsKettle)
             return spec.FindKettleTemperature() ?? FindSelectedMetric(spec, name);
+        if (name == "temperature" && d.IsFishTank)
+            return spec.FindAquariumTemperature() ?? FindSelectedMetric(spec, name);
         return FindSelectedMetric(spec, name);
     }
 
     /// <summary>这一项是不是电水壶的水温（kettle 服务里的 temperature）。</summary>
     public static bool IsKettleWaterTemp(MijiaDevice d, SpecPropertyDef p) =>
         d.IsKettle && ReferenceEquals(p, d.Spec?.FindKettleTemperature());
+
+    /// <summary>这一项是不是智能鱼缸的水温（fish-tank 服务里的 temperature）。</summary>
+    public static bool IsFishTankWaterTemp(MijiaDevice d, SpecPropertyDef p) =>
+        d.IsFishTank && ReferenceEquals(p, d.Spec?.FindAquariumTemperature());
 
     /// <summary>按标准键找属性，先认标准名，再认 `-density` 等厂商别名；温度/湿度只认环境服务。</summary>
     public static SpecPropertyDef? FindSelectedMetric(DeviceSpec spec, string name)

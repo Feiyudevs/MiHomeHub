@@ -53,6 +53,64 @@
         </StackPanel>
     </Grid>
 </DataTemplate>
+    <!-- 社区插件行：名称 / 作者版本 / 说明 / 权限声明，右侧安装、更新、卸载；已安装且有登录表单的展开凭据输入 -->
+<DataTemplate x:Key="PluginMarketTemplate" x:DataType="vm:PluginMarketItem">
+    <StackPanel Spacing="4" Margin="0,12,0,0">
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <TextBlock Text="{Binding InstallStateText}" FontSize="11.5"
+                               Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Text="{Binding MetaText}" Classes="Hint Sub" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                        VerticalAlignment="Center" Margin="10,0,0,0">
+                <ctl:LoadingSpinner Size="12" IsVisible="{Binding IsBusy}"
+                                    VerticalAlignment="Center"
+                                    Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2" />
+                <Button Classes="AddChip" Content="{Binding ActionText}"
+                        Click="OnInstallPluginClick" IsVisible="{Binding CanInstall}" />
+                <Button Classes="AddChip" Content="卸载"
+                        Click="OnUninstallPluginClick" IsVisible="{Binding CanUninstall}" />
+            </StackPanel>
+        </Grid>
+        <TextBlock Text="{Binding Description}" FontSize="12"
+                   Foreground="{DynamicResource Text2Brush}" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding PermissionsText}" FontSize="11"
+                   Foreground="{DynamicResource Text3Brush}" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding ErrorText}" FontSize="11.5"
+                   Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap"
+                   IsVisible="{Binding HasError}" />
+        <TextBlock Text="{Binding StatusText}" FontSize="11.5"
+                   Foreground="{DynamicResource Text2Brush}" TextWrapping="Wrap"
+                   IsVisible="{Binding HasStatus}" />
+        <StackPanel Spacing="4" IsVisible="{Binding ShowAuth}">
+            <ItemsControl ItemsSource="{Binding AuthFields}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:PluginAuthFieldItem">
+                        <StackPanel Spacing="3" Margin="0,4,0,0">
+                            <TextBlock Text="{Binding Label}" FontSize="12"
+                                       Foreground="{DynamicResource Text2Brush}" />
+                            <TextBox Text="{Binding Value, Mode=TwoWay}" FontSize="12.5"
+                                     PasswordChar="{Binding MaskChar}"
+                                     Watermark="{Binding Placeholder}"
+                                     IsVisible="{Binding !IsSelect}" />
+                            <ctl:OptionPicker Compact="True" Tight="True" IsVisible="{Binding IsSelect}"
+                                              Options="{Binding Options}"
+                                              SelectedValue="{Binding SelectedValue, Mode=TwoWay}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12"
+                    HorizontalAlignment="Left" Content="登录并同步"
+                    Click="OnAuthorizePluginClick" IsEnabled="{Binding !Authorizing}" />
+        </StackPanel>
+    </StackPanel>
+</DataTemplate>
     </UserControl.Resources>
     <UserControl.Styles>
         <!-- 涂鸦教程页：步骤卡比弹窗底淡一档，网站用蓝色标出来 -->
@@ -89,6 +147,8 @@
                                 Tag="4" Click="OnTabClick" Content="海尔" />
                         <Button Classes="Tab" Classes.on="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=5}"
                                 Tag="5" Click="OnTabClick" Content="水电燃气" />
+                        <Button Classes="Tab" Classes.on="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=6}"
+                                Tag="6" Click="OnTabClick" Content="插件" />
                     </ctl:SlidingTabPanel>
                 </Border>
                 <!-- 教程打开时这行顶替页签条：返回 + 标题 + 一键打开涂鸦平台 -->
@@ -580,6 +640,31 @@
             <Border Classes="Card" IsVisible="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=5}">
                 <!-- 接入设置里只展示登录相关信息，户号账单明细去主页「电网」页看 -->
                 <views:UtilitiesPanelView ShowDetails="False" />
+            </Border>
+
+            <Border Classes="Card" IsVisible="{Binding ThirdPartySetupTab, Converter={StaticResource IntEq}, ConverterParameter=6}">
+                <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="社区插件" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="{Binding PluginMarketStatus}" Classes="Hint Sub" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <ctl:LoadingSpinner Size="12" IsVisible="{Binding PluginIndexLoading}"
+                                                Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2" />
+                            <Button Classes="BtnGhost" Height="30" Padding="10,0" FontSize="12"
+                                    Content="刷新清单"
+                                    Command="{Binding RefreshPluginMarketCommand}"
+                                    IsEnabled="{Binding !PluginIndexLoading}" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Text="清单来自 GitHub 插件仓库，下载后校验摘要再安装；装好的品牌会像内置品牌一样出现在设备列表。"
+                               Classes="Hint Sub" TextWrapping="Wrap" />
+                    <ItemsControl ItemsSource="{Binding PluginMarketItems}"
+                                  ItemTemplate="{StaticResource PluginMarketTemplate}"
+                                  IsVisible="{Binding HasPluginMarketItems}" />
+                </StackPanel>
             </Border>
 
             <!-- 发现新设备：局域网扫到但还没确认接入的（格力 / 美的），确认前不会进设备列表 -->

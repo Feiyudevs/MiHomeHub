@@ -4160,7 +4160,7 @@ public partial class FloorPlanEditorView : UserControl, IFloorPlanAiHost
                 }
             }
 
-            File.Delete(path);
+            FloorPlanDocument.RetirePlan(path);
             if (string.Equals(AppSettingsStore.FloorPlanPlan, name, StringComparison.Ordinal))
                 AppSettingsStore.SetFloorPlanPlan("");
 

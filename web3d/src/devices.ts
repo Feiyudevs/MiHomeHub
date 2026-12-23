@@ -50,6 +50,8 @@ export class DeviceLayer {
   readonly lightsGroup = new THREE.Group();
   private entries = new Map<string, Entry>();
   private night = false;
+  /** 已经挂靠到家具灯具上的控制器：亮灭由家具自身呈现，圆点不再冒一圈光晕。 */
+  private boundLights = new Set<string>();
   private maxWall = 2.7;
   /** 按钮屏幕尺寸倍率：设置弹框里调，网页层按钮和拾取精灵共用同一份。 */
   private scale = 1;
@@ -104,6 +106,14 @@ export class DeviceLayer {
     this.night = night;
     for (const entry of this.entries.values()) this.refresh(entry, false);
     this.relight();
+  }
+
+  /** 控制器挂到家具灯具上后，光跟着家具走，圆点自带的光晕关掉。 */
+  setBoundLights(ids: Iterable<string>): void {
+    this.boundLights = new Set(ids);
+    for (const entry of this.entries.values()) {
+      this.applyHalo(entry, entry.hovered);
+    }
   }
 
   /** 宿主真机状态回写：按 Id 批量对齐，不触发 onChange。 */
@@ -246,11 +256,22 @@ export class DeviceLayer {
       entry.hovered = active;
       const ringMat = entry.ring.material as THREE.MeshBasicMaterial;
       ringMat.opacity = active ? 0.5 : 0;
-      entry.halo.material.opacity = entry.device.IsOn
-        ? (active ? 0.7 : 0.42) * (this.night ? 1.1 : 0.85)
-        : 0;
+      this.applyHalo(entry, active);
       entry.dom.classList.toggle('hovered', active);
     }
+  }
+
+  /** 圆点背后的暖色光晕：家具灯具已接管发光的控制器不再显示。 */
+  private applyHalo(entry: Entry, hovered: boolean): void {
+    const { device, halo } = entry;
+    const on = device.IsOn && !this.boundLights.has(device.Id);
+    if (!on) {
+      halo.material.opacity = 0;
+      return;
+    }
+    halo.material.opacity = hovered
+      ? (0.7) * (this.night ? 1.1 : 0.85)
+      : (this.night ? 0.55 : 0.22);
   }
 
   toggle(device: PlanDevice): void {
@@ -347,9 +368,9 @@ export class DeviceLayer {
   }
 
   private refresh(entry: Entry, _fromToggle: boolean): void {
-    const { device, halo } = entry;
+    const { device } = entry;
     const on = device.IsOn;
-    halo.material.opacity = on ? (this.night ? 0.55 : 0.22) : 0;
+    this.applyHalo(entry, entry.hovered);
     // 光晕比例跟着按钮的屏幕尺寸走，只保留自身的大小档位；实际缩放由 update 每帧算。
     const haloBase = (device.Icon === 'Light' ? 1.15 : 0.95) * (this.night && on ? 1.08 : 1);
     entry.haloRatio = haloBase / HALO_REFERENCE;

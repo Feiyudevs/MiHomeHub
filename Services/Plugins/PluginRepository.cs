@@ -27,11 +27,25 @@ public sealed record PluginIndexResult(PluginIndex? Index, bool FromCache, strin
 /// </summary>
 public static class PluginRepository
 {
+    private static readonly string DefaultRawUrl = "https://raw.githubusercontent.com/Feiyudevs/MiHomeHub-Plugins/main/index.json";
+
     private static readonly string[] IndexUrls =
     {
-        "https://raw.githubusercontent.com/Feiyudevs/MiHomeHub-Plugins/main/index.json",
+        DefaultRawUrl,
         "https://cdn.jsdelivr.net/gh/Feiyudevs/MiHomeHub-Plugins@main/index.json",
     };
+
+    /// <summary>联调用：环境变量 MIHOMEHUB_PLUGIN_INDEX 可把清单地址指到本地假服务（优先于 GitHub）。</summary>
+    private static IEnumerable<string> EffectiveIndexUrls()
+    {
+        var custom = Environment.GetEnvironmentVariable("MIHOMEHUB_PLUGIN_INDEX");
+        if (!string.IsNullOrWhiteSpace(custom))
+        {
+            yield return custom.Trim();
+            yield break;
+        }
+        foreach (var url in IndexUrls) yield return url;
+    }
 
     private static readonly TimeSpan CacheFreshFor = TimeSpan.FromMinutes(10);
 
@@ -68,7 +82,7 @@ public static class PluginRepository
         }
 
         var errors = new List<string>();
-        foreach (var baseUrl in IndexUrls)
+        foreach (var baseUrl in EffectiveIndexUrls())
         {
             try
             {
@@ -99,16 +113,28 @@ public static class PluginRepository
             }
         }
 
+        foreach (var error in errors) RuntimeDiagnostics.Note($"plugin index: {error}");
         if (cached is not null)
         {
             CurrentIndex = cached;
             _currentAt = cachedAt;
-            return new(cached, true, $"联网失败，显示上次缓存的清单（{string.Join("；", errors)}）");
+            return new(cached, true, "当前网络不可用，显示上次缓存的清单");
         }
-        return new(null, false, errors.Count > 0 ? string.Join("；", errors) : "无法获取插件清单");
+        var allMissing = errors.Count > 0 && errors.All(e => e.Contains("HTTP 404", StringComparison.Ordinal));
+        return new(null, false, allMissing ? "社区仓库暂未上线" : "获取插件清单失败，请检查网络后重试");
     }
 
     private static DateTimeOffset _currentAt;
+
+    /// <summary>启动时先用本地缓存的索引（不联网）：已下架 / 版本校验等判断在离线时也能生效。</summary>
+    public static void EnsureCacheLoaded()
+    {
+        if (CurrentIndex is not null) return;
+        var cached = LoadCached(out var cachedAt);
+        if (cached is null) return;
+        CurrentIndex = cached;
+        _currentAt = cachedAt;
+    }
 
     private static void Normalize(PluginIndex index)
     {

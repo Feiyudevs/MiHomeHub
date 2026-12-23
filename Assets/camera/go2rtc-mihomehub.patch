@@ -1,5 +1,5 @@
 diff --git a/internal/streams/api.go b/internal/streams/api.go
-index d6142eb..b0365ac 100644
+index d6142eb0..b0365acb 100644
 --- a/internal/streams/api.go
 +++ b/internal/streams/api.go
 @@ -18,7 +18,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +45,7 @@ index d6142eb..b0365ac 100644
  		}
  	}
 diff --git a/internal/streams/api_test.go b/internal/streams/api_test.go
-index 2cb93d2..c7d048f 100644
+index 2cb93d2a..c7d048f4 100644
 --- a/internal/streams/api_test.go
 +++ b/internal/streams/api_test.go
 @@ -4,12 +4,57 @@ import (
@@ -107,7 +107,7 @@ index 2cb93d2..c7d048f 100644
  	// Setup: Register some test handlers and redirects
  	HandleFunc("rtsp", func(url string) (core.Producer, error) { return nil, nil })
 diff --git a/internal/streams/producer.go b/internal/streams/producer.go
-index 09e2dcc..3894213 100644
+index 09e2dcc5..3894213a 100644
 --- a/internal/streams/producer.go
 +++ b/internal/streams/producer.go
 @@ -54,6 +54,15 @@ func (p *Producer) SetSource(s string) {
@@ -127,7 +127,7 @@ index 09e2dcc..3894213 100644
  	p.mu.Lock()
  	defer p.mu.Unlock()
 diff --git a/internal/streams/stream.go b/internal/streams/stream.go
-index 984c73e..9764a6f 100644
+index 984c73ed..9764a6f5 100644
 --- a/internal/streams/stream.go
 +++ b/internal/streams/stream.go
 @@ -61,6 +61,22 @@ func (s *Stream) SetSource(source string) {
@@ -154,7 +154,7 @@ index 984c73e..9764a6f 100644
  	_ = cons.Stop()
  
 diff --git a/internal/streams/stream_test.go b/internal/streams/stream_test.go
-index bc4c18b..f8db4b6 100644
+index bc4c18bb..f8db4b6d 100644
 --- a/internal/streams/stream_test.go
 +++ b/internal/streams/stream_test.go
 @@ -9,8 +9,11 @@ import (
@@ -181,7 +181,7 @@ index bc4c18b..f8db4b6 100644
  	// config from yaml
  	stream1, err := New("camera.from_hass", "ffmpeg:{input}#video=copy")
 diff --git a/internal/streams/streams.go b/internal/streams/streams.go
-index f3b8df0..4a47054 100644
+index f3b8df03..4a470549 100644
 --- a/internal/streams/streams.go
 +++ b/internal/streams/streams.go
 @@ -2,6 +2,7 @@ package streams
@@ -209,7 +209,7 @@ index f3b8df0..4a47054 100644
  	defer streamsMu.Unlock()
 diff --git a/internal/xiaomi/speaker.go b/internal/xiaomi/speaker.go
 new file mode 100644
-index 0000000..a6048b1
+index 00000000..a6048b1c
 --- /dev/null
 +++ b/internal/xiaomi/speaker.go
 @@ -0,0 +1,276 @@
@@ -490,7 +490,7 @@ index 0000000..a6048b1
 +	}
 +}
 diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
-index 1e57842..8b88b2b 100644
+index 1e578420..16020b7c 100644
 --- a/internal/xiaomi/xiaomi.go
 +++ b/internal/xiaomi/xiaomi.go
 @@ -1,14 +1,17 @@
@@ -1263,7 +1263,7 @@ index 1e57842..8b88b2b 100644
  	switch r.Method {
  	case "GET":
 diff --git a/pkg/tutk/conn.go b/pkg/tutk/conn.go
-index e061069..72a35e5 100644
+index e0610690..72a35e5e 100644
 --- a/pkg/tutk/conn.go
 +++ b/pkg/tutk/conn.go
 @@ -59,6 +59,9 @@ type Conn struct {
@@ -1381,7 +1381,7 @@ index e061069..72a35e5 100644
  
 diff --git a/pkg/tutk/remote.go b/pkg/tutk/remote.go
 new file mode 100644
-index 0000000..1670a33
+index 00000000..1670a33e
 --- /dev/null
 +++ b/pkg/tutk/remote.go
 @@ -0,0 +1,769 @@
@@ -2156,7 +2156,7 @@ index 0000000..1670a33
 +}
 diff --git a/pkg/tutk/remote_test.go b/pkg/tutk/remote_test.go
 new file mode 100644
-index 0000000..e564bfc
+index 00000000..e564bfc4
 --- /dev/null
 +++ b/pkg/tutk/remote_test.go
 @@ -0,0 +1,196 @@
@@ -2358,7 +2358,7 @@ index 0000000..e564bfc
 +}
 \ No newline at end of file
 diff --git a/pkg/tutk/session16.go b/pkg/tutk/session16.go
-index 5344bdb..37fcf62 100644
+index 5344bdbc..37fcf621 100644
 --- a/pkg/tutk/session16.go
 +++ b/pkg/tutk/session16.go
 @@ -5,6 +5,7 @@ import (
@@ -2403,7 +2403,7 @@ index 5344bdb..37fcf62 100644
  
  func (s *Session16) SessionRead(chID byte, cmd []byte) int {
 diff --git a/pkg/xiaomi/legacy/client.go b/pkg/xiaomi/legacy/client.go
-index 57bd0a0..baa8c98 100644
+index 57bd0a08..baa8c983 100644
 --- a/pkg/xiaomi/legacy/client.go
 +++ b/pkg/xiaomi/legacy/client.go
 @@ -5,12 +5,17 @@ import (
@@ -2491,7 +2491,7 @@ index 57bd0a0..baa8c98 100644
  		// 0 - 1920x1080, 1 - 1280x720, 2 - ?
  		switch video {
 diff --git a/pkg/xiaomi/legacy/producer.go b/pkg/xiaomi/legacy/producer.go
-index 92375fa..23afc84 100644
+index 92375faf..23afc841 100644
 --- a/pkg/xiaomi/legacy/producer.go
 +++ b/pkg/xiaomi/legacy/producer.go
 @@ -22,13 +22,19 @@ func Dial(rawURL string) (*Producer, error) {
@@ -2518,7 +2518,7 @@ index 92375fa..23afc84 100644
  		return nil, err
 diff --git a/pkg/xiaomi/legacy/v6.go b/pkg/xiaomi/legacy/v6.go
 new file mode 100644
-index 0000000..2bfd89c
+index 00000000..2bfd89cd
 --- /dev/null
 +++ b/pkg/xiaomi/legacy/v6.go
 @@ -0,0 +1,167 @@
@@ -2691,7 +2691,7 @@ index 0000000..2bfd89c
 +}
 diff --git a/pkg/xiaomi/legacy/v6_test.go b/pkg/xiaomi/legacy/v6_test.go
 new file mode 100644
-index 0000000..70b5c2c
+index 00000000..70b5c2c9
 --- /dev/null
 +++ b/pkg/xiaomi/legacy/v6_test.go
 @@ -0,0 +1,273 @@
@@ -2969,7 +2969,7 @@ index 0000000..70b5c2c
 +	}
 +}
 diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
-index 3113632..c7db98e 100644
+index 3113632a..c7db98ef 100644
 --- a/pkg/xiaomi/miss/client.go
 +++ b/pkg/xiaomi/miss/client.go
 @@ -4,10 +4,17 @@ import (
@@ -3512,7 +3512,7 @@ index 3113632..c7db98e 100644
  	}
  	return 0
 diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
-index 2c1b395..3a4e25a 100644
+index 2c1b395e..3a4e25ac 100644
 --- a/pkg/xiaomi/miss/cs2/conn.go
 +++ b/pkg/xiaomi/miss/cs2/conn.go
 @@ -13,30 +13,48 @@ import (
@@ -3900,7 +3900,7 @@ index 2c1b395..3a4e25a 100644
  }
 diff --git a/pkg/xiaomi/miss/cs2/conn_test.go b/pkg/xiaomi/miss/cs2/conn_test.go
 new file mode 100644
-index 0000000..2da2fe9
+index 00000000..2da2fe9d
 --- /dev/null
 +++ b/pkg/xiaomi/miss/cs2/conn_test.go
 @@ -0,0 +1,115 @@
@@ -4021,10 +4021,10 @@ index 0000000..2da2fe9
 +}
 diff --git a/pkg/xiaomi/miss/cs2/relay.go b/pkg/xiaomi/miss/cs2/relay.go
 new file mode 100644
-index 0000000..4875124
+index 00000000..06871044
 --- /dev/null
 +++ b/pkg/xiaomi/miss/cs2/relay.go
-@@ -0,0 +1,1049 @@
+@@ -0,0 +1,1080 @@
 +package cs2
 +
 +import (
@@ -4629,6 +4629,28 @@ index 0000000..4875124
 +	cands := make([]*relayCandidate, 0, 8)
 +	seen := make(map[string]bool)
 +	buf := make([]byte, 4096)
++	addCandidate := func(p []byte) {
++		if len(cands) >= 64 || len(p) < 20 {
++			return
++		}
++		cp := int(p[2]) | int(p[3])<<8
++		ip := net.IPv4(p[7], p[6], p[5], p[4])
++		addr := &net.UDPAddr{IP: ip, Port: cp}
++		// Skip private candidates that are not on our own subnet: they are the
++		// camera's home LAN address and can never be reached from here. They used
++		// to eat a whole registration round and show up as "no hello ack".
++		if cp == 0 || !punchable(localIP, addr) {
++			return
++		}
++		c := &relayCandidate{addr: addr}
++		copy(c.token[:], p[16:20])
++		key := c.addr.String() + "/" + fmt.Sprintf("%x", c.token)
++		if seen[key] {
++			return
++		}
++		seen[key] = true
++		cands = append(cands, c)
++	}
 +	deadline := time.Now().Add(2500 * time.Millisecond)
 +	lastList := time.Time{}
 +	for time.Now().Before(deadline) {
@@ -4641,29 +4663,12 @@ index 0000000..4875124
 +			}
 +			lastList = time.Now()
 +		}
-+		_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++		_ = udp.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 +		n, _, e := udp.ReadFromUDP(buf)
 +		if e != nil || n < 4+20 || buf[0] != magic || buf[1] != msgRlyTo {
 +			continue
 +		}
-+		p := buf[4:]
-+		cp := int(p[2]) | int(p[3])<<8
-+		ip := net.IPv4(p[7], p[6], p[5], p[4])
-+		addr := &net.UDPAddr{IP: ip, Port: cp}
-+		// Skip private candidates that are not on our own subnet: they are the
-+		// camera's home LAN address and can never be reached from here. They used
-+		// to eat a whole registration round and show up as "no hello ack".
-+		if cp == 0 || !punchable(localIP, addr) {
-+			continue
-+		}
-+		c := &relayCandidate{addr: addr}
-+		copy(c.token[:], p[16:20])
-+		key := c.addr.String() + "/" + fmt.Sprintf("%x", c.token)
-+		if seen[key] {
-+			continue
-+		}
-+		seen[key] = true
-+		cands = append(cands, c)
++		addCandidate(buf[4:])
 +	}
 +	if len(cands) == 0 {
 +		return fail(errors.New("cs2: relay: no candidates"))
@@ -4673,79 +4678,105 @@ index 0000000..4875124
 +		debugCloudf("relay simple: candidate %s token=%x", c.addr, c.token)
 +	}
 +
-+	// 2) register the UID with every candidate token, then HELLO once per
-+	// address; retry the whole round a few times like the verified client.
++	// 2) register the UID with every candidate token, then HELLO. Ask for fresh
++	// candidates while waiting too: tokens expire and one HELLO every 2.5s is
++	// easy to lose on a busy or mobile link. Both are resent every 500ms.
 +	var chosen *net.UDPAddr
-+	for attempt := 0; attempt < 4 && chosen == nil; attempt++ {
++	helloDeadline := time.Now().Add(10 * time.Second)
++	lastHello := time.Time{}
++	lastRefresh := time.Now()
++	for time.Now().Before(helloDeadline) && chosen == nil {
 +		if dialStopped(stop) {
 +			return fail(errDialCancelled)
 +		}
-+		for _, c := range cands {
-+			body := make([]byte, 0, 28)
-+			body = append(body, c.token[:]...)
-+			body = append(body, block...)
-+			body = append(body, 0, 0, 0, 0)
-+			pkt := buildFrame(msgRlyPkt, body)
-+			for i := 0; i < 4; i++ {
-+				_, _ = udp.WriteToUDP(pkt, c.addr)
++		if time.Since(lastRefresh) > 1*time.Second {
++			for _, sa := range serverAddrs {
++				_, _ = udp.WriteToUDP(req67, sa)
 +			}
++			lastRefresh = time.Now()
 +		}
-+		helloed := make(map[string]bool)
-+		for _, c := range cands {
-+			if helloed[c.addr.String()] {
-+				continue
++		if time.Since(lastHello) > 500*time.Millisecond {
++			helloed := make(map[string]bool)
++			for _, c := range cands {
++				body := make([]byte, 0, 28)
++				body = append(body, c.token[:]...)
++				body = append(body, block...)
++				body = append(body, 0, 0, 0, 0)
++				pkt := buildFrame(msgRlyPkt, body)
++				for i := 0; i < 4; i++ {
++					_, _ = udp.WriteToUDP(pkt, c.addr)
++				}
++				if helloed[c.addr.String()] {
++					continue
++				}
++				helloed[c.addr.String()] = true
++				_, _ = udp.WriteToUDP(buildFrame(msgRlyHello, nil), c.addr)
 +			}
-+			helloed[c.addr.String()] = true
-+			_, _ = udp.WriteToUDP(buildFrame(msgRlyHello, nil), c.addr)
++			lastHello = time.Now()
 +		}
 +
-+		slice := time.Now().Add(2500 * time.Millisecond)
-+		for time.Now().Before(slice) && chosen == nil {
-+			if dialStopped(stop) {
-+				return fail(errDialCancelled)
-+			}
-+			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-+			n, src, e := udp.ReadFromUDP(buf)
-+			if e != nil || n < 4 || buf[0] != magic {
-+				continue
-+			}
-+			if buf[1] == msgRlyHelloAck {
-+				chosen = src
-+				debugCloudf("relay simple: hello ack from %s", src)
-+			}
++		_ = udp.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
++		n, src, e := udp.ReadFromUDP(buf)
++		if e != nil || n < 4 || buf[0] != magic {
++			continue
 +		}
-+	}
-+	if chosen == nil {
-+		return fail(errors.New("cs2: relay: no hello ack"))
++		switch buf[1] {
++		case msgRlyHelloAck:
++			chosen = src
++			debugCloudf("relay simple: hello ack from %s", src)
++		case msgRlyTo:
++			addCandidate(buf[4:])
++		}
 +	}
 +
 +	// 3) ask the relay for a session port; the answer carries a fresh 4-byte
-+	// token and the port in big-endian.
-+	for i := 0; i < 4; i++ {
-+		_, _ = udp.WriteToUDP(buildFrame(msgRlyPort, nil), chosen)
++	// token and the port in big-endian. Some relay nodes answer 0x72 without
++	// ever sending 0x71, or the hello ack is lost on the way: probe every
++	// candidate instead of giving up on the missing ack.
++	if chosen == nil {
++		debugCloudf("relay simple: no hello ack, probing session port on %d candidates", len(cands))
 +	}
 +	var sessToken [4]byte
 +	var relayAddr *net.UDPAddr
-+	deadline = time.Now().Add(2500 * time.Millisecond)
++	deadline = time.Now().Add(3500 * time.Millisecond)
++	lastPortAsk := time.Time{}
 +	for time.Now().Before(deadline) && relayAddr == nil {
 +		if dialStopped(stop) {
 +			return fail(errDialCancelled)
 +		}
-+		_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++		if time.Since(lastPortAsk) > 400*time.Millisecond {
++			if chosen != nil {
++				for i := 0; i < 4; i++ {
++					_, _ = udp.WriteToUDP(buildFrame(msgRlyPort, nil), chosen)
++				}
++			} else {
++				for _, c := range cands {
++					_, _ = udp.WriteToUDP(buildFrame(msgRlyPort, nil), c.addr)
++				}
++			}
++			lastPortAsk = time.Now()
++		}
++		_ = udp.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 +		n, src, e := udp.ReadFromUDP(buf)
 +		if e != nil || n < 4+6 || buf[0] != magic || buf[1] != msgRlyPortAck {
 +			continue
 +		}
-+		if !src.IP.Equal(chosen.IP) {
++		if chosen != nil && !src.IP.Equal(chosen.IP) {
 +			continue
 +		}
 +		p := buf[4:]
 +		copy(sessToken[:], p[0:4])
 +		sessPort := int(p[4])<<8 | int(p[5])
-+		relayAddr = &net.UDPAddr{IP: chosen.IP, Port: sessPort}
++		if sessPort == 0 {
++			continue
++		}
++		relayAddr = &net.UDPAddr{IP: src.IP, Port: sessPort}
 +		debugCloudf("relay simple: session port=%d token=%x", sessPort, sessToken)
 +	}
 +	if relayAddr == nil {
++		if chosen == nil {
++			return fail(errors.New("cs2: relay: no hello ack"))
++		}
 +		return fail(errors.New("cs2: relay: no session port"))
 +	}
 +
@@ -5076,10 +5107,10 @@ index 0000000..4875124
 +}
 diff --git a/pkg/xiaomi/miss/cs2/servers.go b/pkg/xiaomi/miss/cs2/servers.go
 new file mode 100644
-index 0000000..e8299bf
+index 00000000..44e9d90e
 --- /dev/null
 +++ b/pkg/xiaomi/miss/cs2/servers.go
-@@ -0,0 +1,620 @@
+@@ -0,0 +1,634 @@
 +package cs2
 +
 +import (
@@ -5381,12 +5412,18 @@ index 0000000..e8299bf
 +	return nil
 +}
 +
-+// pickLocalIP finds the address the camera should see in our sockaddr. The
-+// routing table is not trustworthy here: a VPN/TUN adapter (Clash and friends
-+// use 198.18.0.0/15) often wins the default route, but its address is fake and
-+// the camera drops every punch that carries it. So enumerate the real RFC1918
-+// addresses first and only fall back to the routing lookup.
++// pickLocalIP finds the address the camera should see in our sockaddr. Prefer
++// the source address the OS itself uses to reach the rendezvous server: on a
++// machine with several adapters (VPN, VMware/VirtualBox, WSL, Hyper-V) the
++// first RFC1918 address we find is easily a virtual NIC with no route to the
++// internet. Relay sockets bound to that address never get a hello ack, and
++// punches that advertise it are dropped by the camera. Only when the OS picks
++// a proxy TUN (Clash and friends use 198.18.0.0/15) do we fall back to
++// enumerating real RFC1918 addresses, because the TUN address is fake.
 +func pickLocalIP(fallback string) net.IP {
++	if ip := detectOutboundIP(fallback); usableLocalIP(ip) {
++		return ip.To4()
++	}
 +	var best net.IP
 +	ifaces, err := net.Interfaces()
 +	if err == nil {
@@ -5422,10 +5459,18 @@ index 0000000..e8299bf
 +	if best != nil {
 +		return best
 +	}
-+	if ip := detectOutboundIP(fallback); ip != nil {
-+		return ip
-+	}
 +	return net.IPv4zero
++}
++
++// usableLocalIP reports whether ip can be handed out as our local address.
++// Loopback, link-local and proxy TUN (198.18/15) addresses are all useless to
++// a camera.
++func usableLocalIP(ip net.IP) bool {
++	ip = ip.To4()
++	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() {
++		return false
++	}
++	return !(ip[0] == 198 && (ip[1] == 18 || ip[1] == 19))
 +}
 +
 +// punchable skips addresses that cannot be the camera. Private candidates are
@@ -5701,7 +5746,7 @@ index 0000000..e8299bf
 +	return out, true
 +}
 diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
-index dcea284..2bf2925 100644
+index dcea284e..1d9afefb 100644
 --- a/pkg/xiaomi/miss/producer.go
 +++ b/pkg/xiaomi/miss/producer.go
 @@ -26,7 +26,17 @@ func Dial(rawURL string) (core.Producer, error) {
@@ -5770,7 +5815,7 @@ index dcea284..2bf2925 100644
  	return uint32(timeMS * clockRate / 1000)
 diff --git a/pkg/xiaomi/miss/rdt.go b/pkg/xiaomi/miss/rdt.go
 new file mode 100644
-index 0000000..83bd52e
+index 00000000..83bd52eb
 --- /dev/null
 +++ b/pkg/xiaomi/miss/rdt.go
 @@ -0,0 +1,352 @@
@@ -6128,7 +6173,7 @@ index 0000000..83bd52e
 +}
 diff --git a/pkg/xiaomi/miss/speaker.go b/pkg/xiaomi/miss/speaker.go
 new file mode 100644
-index 0000000..a10f382
+index 00000000..a10f3821
 --- /dev/null
 +++ b/pkg/xiaomi/miss/speaker.go
 @@ -0,0 +1,29 @@

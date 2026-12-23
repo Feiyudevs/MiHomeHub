@@ -2,6 +2,7 @@
     xmlns="https://github.com/avaloniaui"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:fp="clr-namespace:MiHomeHub.FloorPlan"
+    xmlns:ctl="clr-namespace:MiHomeHub.Controls"
     x:Class="MiHomeHub.Views.FloorPlanOverviewView">
 
     <!-- 主界面里的一屏：3D 户型画布整块铺满内容区，原生顶栏浮在网页上方。
@@ -335,16 +336,9 @@
                                 </StackPanel>
                             </Border>
                             <Border Classes="BarSep" />
-                            <Border x:Name="ThemeBtn" Classes="BarChip"
-                                    ToolTip.Tip="切换白天 / 夜晚"
-                                    PointerPressed="OnThemePressed">
-                                <StackPanel Orientation="Horizontal" Spacing="5">
-                                    <Path x:Name="ThemeIcon"
-                                          RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
-                                          Data="{x:Static fp:PreviewIcons.PanelMoonIcon}" />
-                                    <TextBlock x:Name="ThemeText" Text="夜晚" />
-                                </StackPanel>
-                            </Border>
+                            <!-- 昼夜 / 天气共用自绘 OptionPicker 下拉，样式与面板里的选择器一致 -->
+                            <ctl:OptionPicker x:Name="ThemePicker" Tight="True" Topbar="True" VerticalAlignment="Center" />
+                            <ctl:OptionPicker x:Name="WeatherPicker" Tight="True" Topbar="True" VerticalAlignment="Center" />
                             <Border Classes="BarSep" />
                             <Panel>
                                 <Border x:Name="PlanBtn" Classes="BarChip"

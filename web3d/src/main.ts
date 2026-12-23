@@ -9,6 +9,8 @@ import { deviceKindLabel, deviceLabel } from './labels';
 import type { FloorplanViewer, PlanLoadResult, RoomLabelInfo } from './scene';
 import type { RoomVisual } from './world';
 
+import { normalizeWeather, type WeatherMode } from './weather';
+
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 const query = new URLSearchParams(location.search);
@@ -16,6 +18,8 @@ const embedded = query.get('embed') === '1';
 // 家具体验馆：和户型共用同一套渲染，只换页面级样式与说明文案。
 const galleryView = query.get('view') === 'gallery';
 const DEFAULT_CEILING = 2.7;
+const DEFAULT_OVERVIEW = 1.2;
+const DEFAULT_DEVICE_SCALE = 1;
 
 interface HostBridge {
   postMessage(message: unknown): void;
@@ -41,6 +45,7 @@ const cutRange = $<HTMLInputElement>('cutRange');
 const cutValue = $<HTMLSpanElement>('cutValue');
 const btnFullWall = $<HTMLButtonElement>('btnFullWall');
 const themeSeg = $<HTMLDivElement>('themeSeg');
+const weatherSeg = $<HTMLDivElement>('weatherSeg');
 const btnOpen = $<HTMLButtonElement>('btnOpen');
 const btnLabels = $<HTMLButtonElement>('btnLabels');
 const btnDevices = $<HTMLButtonElement>('btnDevices');
@@ -64,6 +69,12 @@ const previewChipExit = $<HTMLButtonElement>('previewChipExit');
 const previewGate = $<HTMLDivElement>('previewGate');
 const previewGateOk = $<HTMLButtonElement>('previewGateOk');
 const settingsNote = $<HTMLDivElement>('settingsNote');
+const autoThemeSection = $<HTMLDivElement>('autoThemeSection');
+const themePicker = $<HTMLDivElement>('themePicker');
+const autoThemeNote = $<HTMLDivElement>('autoThemeNote');
+const autoWeatherSection = $<HTMLDivElement>('autoWeatherSection');
+const weatherPicker = $<HTMLDivElement>('weatherPicker');
+const autoWeatherNote = $<HTMLDivElement>('autoWeatherNote');
 const metaTheme = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
 
 const STORAGE_REAL_CONTROL = 'mihome.preview.realControl';
@@ -108,6 +119,11 @@ function stripArea(text: string): string {
 
 let viewer: FloorplanViewer | null = null;
 let night = false;
+let weather: WeatherMode = normalizeWeather(query.get('weather'));
+type ThemeChoice = 'day' | 'night' | 'auto';
+type WeatherChoice = WeatherMode | 'auto';
+let themeMode: ThemeChoice = 'auto';
+let weatherMode: WeatherChoice = 'auto';
 // 独立预览时可带 labels=1 / devices=1 直接看叠加层；宿主会再按真实开关覆盖。
 let labelsOn = query.get('labels') === '1';
 let devicesOn = query.get('devices') === '1';
@@ -122,7 +138,7 @@ let realControl =
 let realControlBeforePreview = realControl;
 if (previewOnly) realControl = false;
 let overviewDistance = clampNumber(
-  Number.parseFloat(query.get('overview') ?? readStored(STORAGE_OVERVIEW, '1')) || 1,
+  Number.parseFloat(query.get('overview') ?? readStored(STORAGE_OVERVIEW, String(DEFAULT_OVERVIEW))) || DEFAULT_OVERVIEW,
   0.7,
   1.6,
 );
@@ -135,6 +151,13 @@ let deviceScale = clampNumber(
 let doorsOn = true;
 /** 宿主顶栏「2.5D」：锁定时相机固定俯视，只允许平移 / 缩放。 */
 let locked25D = false;
+/** 跟随日出日落自动切换昼夜：状态与日出日落时刻都由宿主算好推来。 */
+let autoTheme = true;
+let autoThemeSunrise = '';
+let autoThemeSunset = '';
+/** 跟随当前天气：与顶栏 / 宿主顶栏的「自动」天气档绑定，状态与实况由宿主推来。 */
+let autoWeather = true;
+let autoWeatherDesc = '';
 let focusedRoom: string | null = null;
 let focusedSpace: string | null = null;
 let suppressFocusCallback = false;
@@ -484,6 +507,7 @@ document.addEventListener(
 
 async function boot(): Promise<void> {
   if (embedded) document.body.classList.add('embed');
+  document.body.dataset.weather = weather;
   if (galleryView) {
     // 家具体验馆：同一套渲染，只把户型专属的设置项收起来，换个只做陈列的说明。
     document.body.classList.add('gallery');
@@ -554,6 +578,7 @@ async function boot(): Promise<void> {
 
   viewer.setOverviewDistance(overviewDistance);
   viewer.setDeviceScale(deviceScale);
+  setWeather(weather);
   bindUi();
   bindHostBridge();
   const ceilingParam = Number.parseFloat(new URLSearchParams(location.search).get('ceiling') || '');
@@ -567,6 +592,7 @@ async function boot(): Promise<void> {
 }
 
 function setSettingsOpen(open: boolean): void {
+  if (!open) closePickers();
   settingsMenu.classList.toggle('show', open);
   btnSettings.setAttribute('aria-expanded', String(open));
 }
@@ -586,6 +612,87 @@ function syncSettingsUi(): void {
   overviewValue.textContent = `${overviewDistance.toFixed(2)}×`;
   deviceRange.value = deviceScale.toFixed(2);
   deviceValue.textContent = `${Math.round(deviceScale * 100)}%`;
+  syncAutoThemeUi();
+  syncAutoWeatherUi();
+}
+
+function closePicker(root: HTMLElement): void {
+  root.classList.remove('open');
+  root.querySelector('.settings-picker-btn')?.setAttribute('aria-expanded', 'false');
+  const pop = root.querySelector<HTMLDivElement>('.settings-picker-pop');
+  if (pop) pop.hidden = true;
+  if (themePicker.querySelector('.settings-picker-pop:not([hidden])') === null
+    && weatherPicker.querySelector('.settings-picker-pop:not([hidden])') === null) {
+    settingsMenu.classList.remove('picker-open');
+  }
+}
+
+function closePickers(except?: HTMLElement): void {
+  for (const root of [themePicker, weatherPicker]) {
+    if (root !== except) closePicker(root);
+  }
+}
+
+function setPickerValue(root: HTMLElement, value: string, label: string): void {
+  const valueEl = root.querySelector<HTMLSpanElement>('.settings-picker-value');
+  if (valueEl) valueEl.textContent = label;
+  root.querySelectorAll<HTMLButtonElement>('.settings-picker-opt').forEach((option) => {
+    const on = option.dataset.value === value;
+    option.classList.toggle('on', on);
+    option.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+
+function bindPicker(root: HTMLElement, onPick: (value: string) => void): void {
+  const btn = root.querySelector<HTMLButtonElement>('.settings-picker-btn');
+  const pop = root.querySelector<HTMLDivElement>('.settings-picker-pop');
+  if (!btn || !pop) return;
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const willOpen = pop.hidden;
+    closePickers(root);
+    if (willOpen) {
+      pop.hidden = false;
+      root.classList.add('open');
+      settingsMenu.classList.add('picker-open');
+      btn.setAttribute('aria-expanded', 'true');
+    } else {
+      closePicker(root);
+    }
+  });
+  pop.querySelectorAll<HTMLButtonElement>('.settings-picker-opt').forEach((option) => {
+    option.addEventListener('click', (event) => {
+      event.stopPropagation();
+      closePicker(root);
+      onPick(option.dataset.value ?? '');
+    });
+  });
+}
+
+/** 昼夜下拉与说明：跟随日出日落时显示所在城市的日出 / 日落时刻。 */
+function syncAutoThemeUi(): void {
+  const labels: Record<ThemeChoice, string> = { day: '白天', night: '夜晚', auto: '日出日落' };
+  setPickerValue(themePicker, themeMode, labels[themeMode]);
+  autoTheme = themeMode === 'auto';
+  autoThemeNote.textContent =
+    themeMode === 'auto'
+      ? autoThemeSunrise && autoThemeSunset
+        ? `日出 ${autoThemeSunrise} · 日落 ${autoThemeSunset}`
+        : '按所在城市日出日落自动切换昼夜'
+      : '可选择白天 / 夜晚，或跟随所在城市日出日落';
+}
+
+/** 天气下拉与实况说明：选跟随天气时实时显示当前天气和场景。 */
+function syncAutoWeatherUi(): void {
+  const labels: Record<WeatherChoice, string> = { clear: '晴天', rain: '下雨', snow: '下雪', auto: '当前天气' };
+  setPickerValue(weatherPicker, weatherMode, labels[weatherMode]);
+  autoWeather = weatherMode === 'auto';
+  const scene = weather === 'rain' ? '雨天' : weather === 'snow' ? '雪天' : '晴天';
+  autoWeatherNote.textContent = autoWeather
+    ? autoWeatherDesc
+      ? `当前${autoWeatherDesc} · 场景：${scene}`
+      : `按当前城市天气切换 · 场景：${scene}`
+    : '可选择晴天 / 下雨 / 下雪，或跟随当前城市天气';
 }
 
 function syncPreviewUi(): void {
@@ -629,6 +736,9 @@ function setPreviewOnly(on: boolean): void {
 function bindUi(): void {
   syncSettingsUi();
   syncPreviewUi();
+  // 自动昼夜 / 自动天气靠宿主算日出日落与实况、落盘偏好，独立打开网页时没有宿主就不摆这两个开关
+  autoThemeSection.hidden = !hostBridge;
+  autoWeatherSection.hidden = !hostBridge;
   // 菜单里的「房间名」开关也顺带说明：名字不只是标注，还能点开看。
   btnLabels.title = '显示房间名，点名字可放大这一间';
 
@@ -672,6 +782,44 @@ function bindUi(): void {
     showToast(realControl ? '已开启真实设备控制' : '已切换为仅界面调试');
   });
 
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      const target = event.target as Node | null;
+      if (target && (themePicker.contains(target) || weatherPicker.contains(target))) return;
+      closePickers();
+    },
+    true,
+  );
+
+  bindPicker(themePicker, (raw) => {
+    const mode = normalizeThemeChoice(raw);
+    if (hostBridge) {
+      postToHost({ type: 'themeMode', mode });
+      return;
+    }
+    themeMode = mode;
+    autoTheme = mode === 'auto';
+    if (mode === 'auto') setNight(localAutoNight());
+    else setNight(mode === 'night');
+    syncThemeSeg();
+    syncAutoThemeUi();
+    showToast(mode === 'auto' ? '已切换为跟随日出日落' : mode === 'night' ? '已切换为夜晚' : '已切换为白天');
+  });
+
+  bindPicker(weatherPicker, (raw) => {
+    const mode = normalizeWeatherChoice(raw);
+    if (hostBridge) {
+      postToHost({ type: 'weatherMode', mode });
+      return;
+    }
+    weatherMode = mode;
+    autoWeather = mode === 'auto';
+    setWeather(mode === 'auto' ? weather : mode, mode);
+    syncAutoWeatherUi();
+    showToast(mode === 'auto' ? '已切换为跟随当前天气' : `已切换为${mode === 'rain' ? '下雨' : mode === 'snow' ? '下雪' : '晴天'}`);
+  });
+
   overviewRange.addEventListener('input', () => {
     const next = clampNumber(Number(overviewRange.value), 0.7, 1.6);
     const factor = next / overviewDistance;
@@ -697,7 +845,29 @@ function bindUi(): void {
   });
 
   themeSeg.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
-    button.addEventListener('click', () => setNight(button.dataset.mode === 'night'));
+    button.addEventListener('click', () => {
+      const mode = normalizeThemeChoice(button.dataset.mode);
+      if (hostBridge) {
+        postToHost({ type: 'themeMode', mode });
+        return;
+      }
+      themeMode = mode;
+      if (mode === 'auto') setNight(localAutoNight());
+      else setNight(mode === 'night');
+      syncThemeSeg();
+    });
+  });
+
+  weatherSeg.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
+    button.addEventListener('click', () => {
+      const mode = normalizeWeatherChoice(button.dataset.weather);
+      if (hostBridge) {
+        postToHost({ type: 'weatherMode', mode });
+        return;
+      }
+      weatherMode = mode;
+      setWeather(mode === 'auto' ? 'clear' : mode, mode);
+    });
   });
 
   btnLabels.addEventListener('click', () => {
@@ -746,10 +916,28 @@ function bindUi(): void {
   });
 
   btnFullWall.addEventListener('click', () => {
+    // 一键把全景距离、设备大小和层高都恢复默认。
+    const prevOverview = overviewDistance;
+    overviewDistance = DEFAULT_OVERVIEW;
+    overviewRange.value = overviewDistance.toFixed(2);
+    overviewValue.textContent = `${overviewDistance.toFixed(2)}×`;
+    writeStored(STORAGE_OVERVIEW, overviewDistance.toFixed(2));
+    viewer?.setOverviewDistance(overviewDistance);
+    if (Math.abs(prevOverview - overviewDistance) > 0.0001) {
+      viewer?.scaleDistance(overviewDistance / prevOverview);
+    }
+
+    deviceScale = DEFAULT_DEVICE_SCALE;
+    deviceRange.value = deviceScale.toFixed(2);
+    deviceValue.textContent = `${Math.round(deviceScale * 100)}%`;
+    viewer?.setDeviceScale(deviceScale);
+    writeStored(STORAGE_DEVICE_SCALE, deviceScale.toFixed(2));
+
     const next = DEFAULT_CEILING;
     cutRange.value = String(next);
     const applied = viewer?.setCeilingHeight(next) ?? next;
     syncHeightUi(applied);
+    postToHost({ type: 'wallHeight', value: applied });
   });
 
   // 松手后把层高回给宿主落盘；拖动过程中只更新画面，不反复发消息。
@@ -815,6 +1003,7 @@ function bindHostBridge(): void {
     const message = (event.data ?? {}) as {
       type?: string;
       night?: boolean;
+      weather?: string;
       on?: boolean;
       ok?: boolean;
       mode?: string;
@@ -825,6 +1014,9 @@ function bindHostBridge(): void {
       controls?: Record<string, PlanDeviceControl>;
       json?: unknown;
       text?: string;
+      sunrise?: string;
+      sunset?: string;
+      desc?: string;
     };
 
     switch (message.type) {
@@ -833,6 +1025,34 @@ function bindHostBridge(): void {
         break;
       case 'theme':
         setNight(!!message.night);
+        break;
+      case 'themeMode':
+        themeMode = normalizeThemeChoice(message.mode);
+        if (typeof message.night === 'boolean') setNight(message.night);
+        syncThemeSeg();
+        break;
+      case 'weather':
+        if (typeof message.mode === 'string') {
+          weatherMode = normalizeWeatherChoice(message.mode);
+          autoWeather = weatherMode === 'auto';
+        }
+        setWeather(message.weather ?? 'clear', message.mode);
+        syncAutoWeatherUi();
+        break;
+      case 'autoWeather':
+        autoWeather = !!message.on;
+        autoWeatherDesc = typeof message.desc === 'string' ? message.desc : '';
+        if (typeof message.weather === 'string') setWeather(message.weather, autoWeather ? 'auto' : undefined);
+        syncAutoWeatherUi();
+        break;
+      case 'autoTheme':
+        autoTheme = !!message.on;
+        autoThemeSunrise = typeof message.sunrise === 'string' ? message.sunrise : '';
+        autoThemeSunset = typeof message.sunset === 'string' ? message.sunset : '';
+        if (autoTheme) themeMode = 'auto';
+        else if (themeMode === 'auto') themeMode = night ? 'night' : 'day';
+        syncThemeSeg();
+        syncAutoThemeUi();
         break;
       case 'devices':
         devicesOn = !!message.on;
@@ -1192,17 +1412,49 @@ function syncHeightUi(height: number): void {
   cutRange.value = clamped.toFixed(2);
   cutValue.textContent = `${clamped.toFixed(2)}m`;
   btnFullWall.textContent = '默认';
-  btnFullWall.title = '恢复默认层高 2.7m';
+  btnFullWall.title = '恢复默认全景距离、设备大小与层高';
+}
+
+function syncThemeSeg(): void {
+  const active = themeMode === 'auto' ? 'auto' : night ? 'night' : 'day';
+  themeSeg.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
+    button.classList.toggle('on', button.dataset.mode === active);
+  });
+  syncAutoThemeUi();
 }
 
 function setNight(next: boolean): void {
   night = next;
   document.body.dataset.theme = night ? 'night' : 'day';
   if (metaTheme) metaTheme.content = night ? '#05070d' : '#3d639f';
-  themeSeg.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
-    button.classList.toggle('on', (button.dataset.mode === 'night') === night);
-  });
+  syncThemeSeg();
   viewer?.setTheme(night);
+}
+
+function setWeather(next: WeatherMode | string, mode?: string): void {
+  weather = normalizeWeather(next);
+  weatherMode = mode === undefined ? (weatherMode === 'auto' ? 'auto' : weather) : normalizeWeatherChoice(mode);
+  document.body.dataset.weather = weather;
+  const active = weatherMode === 'auto' ? 'auto' : weather;
+  weatherSeg.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
+    button.classList.toggle('on', button.dataset.weather === active);
+  });
+  syncAutoWeatherUi();
+  viewer?.setWeather(weather);
+}
+
+function normalizeThemeChoice(value: unknown): ThemeChoice {
+  return value === 'day' || value === 'night' || value === 'auto' ? value : 'night';
+}
+
+function normalizeWeatherChoice(value: unknown): WeatherChoice {
+  return value === 'rain' || value === 'snow' || value === 'auto' ? value : 'clear';
+}
+
+/** 独立打开网页（无宿主）时的自动昼夜兜底：按本机时间的粗略作息估算。 */
+function localAutoNight(): boolean {
+  const hour = new Date().getHours();
+  return hour < 6 || hour >= 18;
 }
 
 function showRoomTip(label: RoomLabelInfo, x: number, y: number): void {

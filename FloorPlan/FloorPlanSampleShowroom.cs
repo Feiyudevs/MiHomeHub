@@ -77,97 +77,99 @@ public static partial class FloorPlanSamples
         WallY(scene, 7.2, 10.2, 11.4, Rail);
 
         // ---------- 主卧 ----------
-        F(scene, FurnitureKind.Rug, 0.45, 0.55, 2.75, 2.45, 0.01, color: C(0x8B7A66));
-        F(scene, FurnitureKind.Bed, 1.05, 0.28, 1.75, 2.00, 0.55, color: C(0x8B6B4F));
-        F(scene, FurnitureKind.Nightstand, 0.62, 0.34, 0.36, 0.36, 0.50, color: C(0x8E6E50));
-        F(scene, FurnitureKind.Nightstand, 2.88, 0.34, 0.36, 0.36, 0.50, color: C(0x8E6E50));
-        F(scene, FurnitureKind.Wardrobe, 0.05, 1.55, 0.32, 1.45, 1.55, color: C(0x7A5C44));
-        F(scene, FurnitureKind.Dresser, 3.46, 1.85, 0.30, 1.20, 0.86, color: C(0x8A6748), flipped: true);
-        F(scene, FurnitureKind.FloorLamp, 3.45, 3.35, 0.28, 0.28, 1.45, color: C(0x2B2E33));
-        F(scene, FurnitureKind.PendantLamp, 1.95, 1.65, 0.36, 0.36, 0.17, 2.25, C(0x2B2E33));
+        F(scene, FurnitureKind.Rug, 0.55, 0.70, 2.50, 2.35, 0.01, color: C(0x8B7A66));
+        F(scene, FurnitureKind.Bed, 1.05, 0.08, 1.80, 2.05, 0.55, color: C(0x8B6B4F));
+        F(scene, FurnitureKind.Nightstand, 0.58, 0.10, 0.40, 0.40, 0.50, color: C(0x8E6E50));
+        F(scene, FurnitureKind.Nightstand, 2.92, 0.10, 0.40, 0.40, 0.50, color: C(0x8E6E50));
+        // 衣柜沿西墙拉长到 2.4m，正面朝房间；斗柜贴东墙，留出床边过道
+        F(scene, FurnitureKind.Wardrobe, 0.07, 1.15, 0.55, 2.40, CutWall, color: C(0x7A5C44));
+        F(scene, FurnitureKind.Dresser, 3.43, 1.70, 0.30, 1.20, 0.86, color: C(0x8A6748), flipped: true);
+        F(scene, FurnitureKind.FloorLamp, 3.44, 3.30, 0.28, 0.28, 1.45, color: C(0x2B2E33));
+        F(scene, FurnitureKind.PendantLamp, 1.77, 1.57, 0.36, 0.36, 0.17, 2.25, C(0x2B2E33));
 
         // ---------- 次卧 ----------
-        F(scene, FurnitureKind.Rug, 4.15, 0.55, 2.55, 2.30, 0.01, color: C(0x8B7A66));
-        F(scene, FurnitureKind.Bed, 4.85, 0.28, 1.50, 1.95, 0.52, color: C(0x8B6B4F));
-        F(scene, FurnitureKind.Nightstand, 4.42, 0.34, 0.34, 0.34, 0.48, color: C(0x8E6E50));
-        F(scene, FurnitureKind.Nightstand, 6.48, 0.34, 0.34, 0.34, 0.48, color: C(0x8E6E50));
-        F(scene, FurnitureKind.Wardrobe, 6.86, 1.45, 0.30, 1.30, 1.50, color: C(0x7A5C44), flipped: true);
-        F(scene, FurnitureKind.Bookshelf, 3.86, 2.55, 0.28, 0.90, 1.40, color: C(0x7A5C44));
-        F(scene, FurnitureKind.PendantLamp, 5.50, 1.70, 0.34, 0.34, 0.16, 2.25, C(0x2B2E33));
+        F(scene, FurnitureKind.Rug, 4.10, 0.65, 2.40, 2.30, 0.01, color: C(0x8B7A66));
+        F(scene, FurnitureKind.Bed, 4.75, 0.08, 1.50, 2.00, 0.52, color: C(0x8B6B4F));
+        F(scene, FurnitureKind.Nightstand, 4.32, 0.10, 0.36, 0.36, 0.48, color: C(0x8E6E50));
+        F(scene, FurnitureKind.Nightstand, 6.32, 0.10, 0.36, 0.36, 0.48, color: C(0x8E6E50));
+        // 衣柜贴东墙同样做到 2.4m 长，四扇门铺满整段墙面
+        F(scene, FurnitureKind.Wardrobe, 6.58, 1.15, 0.55, 2.40, CutWall, color: C(0x7A5C44), flipped: true);
+        F(scene, FurnitureKind.Bookshelf, 3.87, 2.30, 0.28, 0.80, CutWall, color: C(0x7A5C44));
+        F(scene, FurnitureKind.PendantLamp, 5.33, 1.47, 0.34, 0.34, 0.16, 2.25, C(0x2B2E33));
 
         // ---------- 儿童房 ----------
-        F(scene, FurnitureKind.Rug, 0.35, 7.30, 2.40, 2.10, 0.01, color: C(0x8B7A66));
-        F(scene, FurnitureKind.Bed, 0.28, 7.35, 1.10, 1.85, 0.50, color: C(0x8B6B4F));
-        F(scene, FurnitureKind.Nightstand, 1.50, 7.38, 0.32, 0.32, 0.46, color: C(0x8E6E50));
-        F(scene, FurnitureKind.Desk, 1.85, 9.48, 1.15, 0.50, 0.72, color: C(0x8A6748), flipped: true);
-        F(scene, FurnitureKind.Monitor, 2.05, 9.50, 0.50, 0.05, 0.36, 0.72, C(0x1D2126), flipped: true);
-        F(scene, FurnitureKind.Chair, 2.10, 9.05, 0.40, 0.40, 0.45, color: C(0x5E5F5A));
-        F(scene, FurnitureKind.Bookshelf, 3.08, 7.30, 0.28, 0.80, 1.45, color: C(0x7A5C44), flipped: true);
-        F(scene, FurnitureKind.PendantLamp, 1.70, 8.75, 0.32, 0.32, 0.16, 2.20, C(0x2B2E33));
+        F(scene, FurnitureKind.Rug, 0.35, 7.35, 2.40, 2.00, 0.01, color: C(0x8B7A66));
+        F(scene, FurnitureKind.Bed, 0.26, 7.28, 1.10, 1.85, 0.50, color: C(0x8B6B4F));
+        F(scene, FurnitureKind.Nightstand, 1.44, 7.30, 0.32, 0.32, 0.46, color: C(0x8E6E50));
+        // 书桌贴南墙、椅子朝桌，显示器靠桌里的南沿；书架贴东墙但让开房门
+        F(scene, FurnitureKind.Desk, 1.78, 9.60, 1.15, 0.50, 0.72, color: C(0x8A6748), flipped: true);
+        F(scene, FurnitureKind.Monitor, 2.10, 9.98, 0.50, 0.05, 0.36, 0.72, C(0x1D2126), flipped: true);
+        F(scene, FurnitureKind.Chair, 2.15, 9.05, 0.40, 0.40, 0.45, color: C(0x5E5F5A));
+        F(scene, FurnitureKind.Bookshelf, 3.04, 7.30, 0.28, 0.75, CutWall, color: C(0x7A5C44), flipped: true);
+        F(scene, FurnitureKind.PendantLamp, 1.52, 8.54, 0.32, 0.32, 0.16, 2.20, C(0x2B2E33));
 
         // ---------- 厨房 ----------
-        // 两块一字型台面沿北墙、东墙摆成转角：北墙那块放灶台，东墙那块放水槽
-        F(scene, FurnitureKind.KitchenCounter, 8.05, 0.15, 1.20, 0.58, 0.90, color: C(0xB9B3A6), sinkAt: -1, stoveAt: 1);
-        F(scene, FurnitureKind.KitchenCounter, 9.55, 0.80, 0.55, 1.45, 0.90, color: C(0xB9B3A6), flipped: true, sinkAt: 1, stoveAt: -1);
-        F(scene, FurnitureKind.Fridge, 7.28, 0.15, 0.62, 0.68, 1.65, color: C(0xD7D9D6));
-        F(scene, FurnitureKind.PendantLamp, 8.25, 1.25, 0.30, 0.30, 0.15, 2.20, C(0x2B2E33));
+        // 两块一字型台面沿北墙、东墙在东北角拼成 L 形：北墙那块放灶台，东墙那块贴墙放水槽
+        F(scene, FurnitureKind.KitchenCounter, 7.98, 0.10, 1.35, 0.58, 0.90, color: C(0xB9B3A6), sinkAt: -1, stoveAt: 1);
+        F(scene, FurnitureKind.KitchenCounter, 8.78, 0.68, 0.55, 1.48, 0.90, color: C(0xB9B3A6), flipped: true, sinkAt: 1, stoveAt: -1);
+        F(scene, FurnitureKind.Fridge, 7.28, 0.10, 0.62, 0.68, 1.65, color: C(0xD7D9D6));
+        F(scene, FurnitureKind.PendantLamp, 7.98, 1.28, 0.34, 0.34, 0.15, 2.20, C(0x2B2E33));
 
         // ---------- 玄关 ----------
-        F(scene, FurnitureKind.Rug, 7.55, 3.35, 1.05, 1.15, 0.01, color: C(0x8B7A66));
-        F(scene, FurnitureKind.Dresser, 9.05, 4.38, 0.30, 0.62, 1.05, color: C(0x8A6748), flipped: true);
-        F(scene, FurnitureKind.Plant, 7.28, 3.40, 0.28, 0.28, 0.75, color: C(0x5E7D5A));
-        F(scene, FurnitureKind.PendantLamp, 8.15, 3.85, 0.30, 0.30, 0.15, 2.20, C(0x2B2E33));
+        F(scene, FurnitureKind.Rug, 7.50, 3.45, 1.20, 1.10, 0.01, color: C(0x8B7A66));
+        // 玄关柜放在入户门南侧的东墙，避开开门范围；门口不摆绿植，留出清爽的入户通道
+        F(scene, FurnitureKind.Dresser, 9.02, 4.33, 0.30, 0.60, 1.05, color: C(0x8A6748), flipped: true);
+        F(scene, FurnitureKind.PendantLamp, 8.00, 3.70, 0.30, 0.30, 0.15, 2.20, C(0x2B2E33));
 
         // ---------- 客厅 ----------
-        F(scene, FurnitureKind.Rug, 4.15, 6.15, 2.55, 2.35, 0.01, color: C(0x8D7C68));
-        F(scene, FurnitureKind.TvCabinet, 3.52, 6.40, 0.32, 1.75, 0.38, color: C(0x6E523C));
-        // 电视壁挂：底边离地 0.75m，背面贴墙，柜面上方留出正常的一段空档
-        F(scene, FurnitureKind.Tv, 3.47, 6.60, 0.05, 1.35, 0.55, 0.75, C(0x1A1D22));
-        F(scene, FurnitureKind.Sofa, 6.02, 6.15, 0.95, 1.95, 0.78, color: C(0x8C8F86), flipped: true);
-        F(scene, FurnitureKind.CoffeeTable, 4.90, 6.80, 0.55, 0.85, 0.38, color: C(0x7A5C44));
-        F(scene, FurnitureKind.FloorLamp, 6.78, 8.35, 0.28, 0.28, 1.55, color: C(0x2B2E33));
-        F(scene, FurnitureKind.PendantLamp, 5.20, 7.25, 0.36, 0.36, 0.17, 2.25, C(0x2B2E33));
+        F(scene, FurnitureKind.Rug, 4.20, 5.65, 2.50, 2.60, 0.01, color: C(0x8D7C68));
+        // 电视柜和壁挂电视贴西墙，和南侧沙发一起拉长并保持同一条中轴线对齐
+        F(scene, FurnitureKind.TvCabinet, 3.47, 5.85, 0.32, 2.20, 0.38, color: C(0x6E523C));
+        F(scene, FurnitureKind.Tv, 3.47, 6.18, 0.05, 1.55, 0.63, 0.75, C(0x1A1D22));
+        F(scene, FurnitureKind.Sofa, 6.15, 5.75, 0.95, 2.40, 0.78, color: C(0x8C8F86), flipped: true);
+        F(scene, FurnitureKind.CoffeeTable, 4.98, 6.50, 0.55, 0.90, 0.38, color: C(0x7A5C44));
+        F(scene, FurnitureKind.FloorLamp, 6.78, 8.30, 0.28, 0.28, 1.55, color: C(0x2B2E33));
+        F(scene, FurnitureKind.PendantLamp, 5.07, 6.77, 0.36, 0.36, 0.17, 2.25, C(0x2B2E33));
 
         // ---------- 餐厅 ----------
-        F(scene, FurnitureKind.Rug, 7.28, 5.28, 2.00, 2.00, 0.01, color: C(0x8B7A66));
-        // 圆餐桌一张，四把餐椅跟着桌子一起出（不放椅子时只留台面）
-        F(scene, FurnitureKind.RoundDiningTable, 7.60, 5.70, 1.10, 1.10, 0.74, color: C(0x8A6748));
-        // 岛台放在餐厅南侧，吧凳朝餐桌，把餐厅到南墙这一段用起来
-        F(scene, FurnitureKind.KitchenIsland, 7.45, 8.50, 1.50, 0.80, 0.90, color: C(0xB9B3A6), flipped: true);
-        F(scene, FurnitureKind.Dresser, 9.06, 7.00, 0.30, 1.55, 0.88, color: C(0x8A6748), flipped: true);
-        F(scene, FurnitureKind.TableLamp, 9.06, 7.15, 0.14, 0.14, 0.30, 0.88, C(0xC9A46A));
-        F(scene, FurnitureKind.Plant, 7.35, 9.55, 0.32, 0.32, 0.80, color: C(0x5E7D5A));
-        F(scene, FurnitureKind.Plant, 9.00, 9.55, 0.32, 0.32, 0.80, color: C(0x5E7D5A));
-        F(scene, FurnitureKind.PendantLamp, 8.15, 6.18, 0.34, 0.34, 0.17, 2.25, C(0x2B2E33));
+        F(scene, FurnitureKind.Rug, 7.40, 5.35, 1.80, 1.70, 0.01, color: C(0x8B7A66));
+        // 圆餐桌居中，四把餐椅跟着桌子一起出；岛台放在餐厅南侧，吧凳朝餐桌
+        F(scene, FurnitureKind.RoundDiningTable, 7.75, 5.75, 1.10, 1.10, 0.74, color: C(0x8A6748));
+        F(scene, FurnitureKind.KitchenIsland, 7.45, 8.80, 1.50, 0.80, 0.90, color: C(0xB9B3A6), flipped: true);
+        F(scene, FurnitureKind.Dresser, 9.02, 7.15, 0.30, 1.55, 0.88, color: C(0x8A6748), flipped: true);
+        F(scene, FurnitureKind.TableLamp, 9.10, 7.30, 0.14, 0.14, 0.30, 0.88, C(0xC9A46A));
+        F(scene, FurnitureKind.Plant, 7.25, 9.72, 0.32, 0.32, 0.80, color: C(0x5E7D5A));
+        F(scene, FurnitureKind.Plant, 8.92, 9.72, 0.32, 0.32, 0.80, color: C(0x5E7D5A));
+        F(scene, FurnitureKind.PendantLamp, 8.13, 6.13, 0.34, 0.34, 0.17, 2.25, C(0x2B2E33));
 
         // ---------- 卫生间 ----------
-        F(scene, FurnitureKind.Toilet, 0.30, 5.28, 0.42, 0.55, 0.72, color: C(0xE4E6E4));
-        F(scene, FurnitureKind.Vanity, 0.06, 6.25, 0.55, 0.90, 0.82, color: C(0xE4E6E4));
-        F(scene, FurnitureKind.WashingMachine, 2.75, 6.55, 0.55, 0.55, 0.85, color: C(0xD7D9D6), flipped: true);
-        F(scene, FurnitureKind.PendantLamp, 1.70, 6.10, 0.32, 0.32, 0.16, 2.30, C(0x2B2E33));
+        F(scene, FurnitureKind.Toilet, 0.30, 5.08, 0.42, 0.55, 0.72, color: C(0xE4E6E4));
+        F(scene, FurnitureKind.Vanity, 0.07, 6.15, 0.55, 0.90, 0.82, color: C(0xE4E6E4));
+        F(scene, FurnitureKind.WashingMachine, 2.78, 6.60, 0.55, 0.55, 0.85, color: C(0xD7D9D6), flipped: true);
+        F(scene, FurnitureKind.PendantLamp, 1.54, 5.94, 0.32, 0.32, 0.16, 2.30, C(0x2B2E33));
 
         // ---------- 阳台 ----------
-        F(scene, FurnitureKind.Chair, 4.35, 10.75, 0.42, 0.42, 0.45, color: C(0x6F6252));
-        F(scene, FurnitureKind.Chair, 5.85, 10.75, 0.42, 0.42, 0.45, color: C(0x6F6252));
-        F(scene, FurnitureKind.CoffeeTable, 5.00, 10.70, 0.50, 0.40, 0.35, color: C(0x7A5C44));
-        F(scene, FurnitureKind.Plant, 3.62, 10.35, 0.30, 0.30, 0.75, color: C(0x5E7D5A));
-        F(scene, FurnitureKind.Plant, 6.82, 10.35, 0.30, 0.30, 0.75, color: C(0x5E7D5A));
+        F(scene, FurnitureKind.Chair, 4.40, 10.80, 0.42, 0.42, 0.45, color: C(0x6F6252));
+        F(scene, FurnitureKind.Chair, 5.80, 10.80, 0.42, 0.42, 0.45, color: C(0x6F6252));
+        F(scene, FurnitureKind.CoffeeTable, 5.05, 10.72, 0.50, 0.40, 0.35, color: C(0x7A5C44));
+        F(scene, FurnitureKind.Plant, 3.62, 10.38, 0.30, 0.30, 0.75, color: C(0x5E7D5A));
+        F(scene, FurnitureKind.Plant, 6.82, 10.38, 0.30, 0.30, 0.75, color: C(0x5E7D5A));
 
-        // ---------- 设备点位 ----------
+        // ---------- 设备点位（和对应灯具 / 家具中心对齐） ----------
         Device(scene, "entry_light", "玄关灯", DeviceIconKind.Light, 8.15, 3.85, 1.90, "foyer", true);
-        Device(scene, "kitchen_light", "厨房灯", DeviceIconKind.Light, 8.25, 1.25, 1.90, "kitchen", false);
-        Device(scene, "dining_light", "餐厅灯", DeviceIconKind.Light, 8.10, 5.90, 1.90, "dining", true);
-        Device(scene, "living_light", "客厅灯", DeviceIconKind.Light, 5.30, 7.55, 1.90, "living", true);
+        Device(scene, "kitchen_light", "厨房灯", DeviceIconKind.Light, 8.15, 1.45, 1.90, "kitchen", false);
+        Device(scene, "dining_light", "餐厅灯", DeviceIconKind.Light, 8.30, 6.30, 1.90, "dining", true);
+        Device(scene, "living_light", "客厅灯", DeviceIconKind.Light, 5.25, 6.95, 1.90, "living", true);
         Device(scene, "living_ac", "客厅空调", DeviceIconKind.Ac, 3.52, 5.45, 1.25, "living", false);
         Device(scene, "living_curtain", "客厅窗帘", DeviceIconKind.Curtain, 5.30, 10.18, 1.20, "living", true);
-        Device(scene, "master_light", "主卧灯", DeviceIconKind.Light, 1.95, 1.65, 1.90, "master", true);
+        Device(scene, "master_light", "主卧灯", DeviceIconKind.Light, 1.95, 1.75, 1.90, "master", true);
         Device(scene, "master_ac", "主卧空调", DeviceIconKind.Ac, 3.70, 1.15, 1.25, "master", false);
-        Device(scene, "master_curtain", "主卧窗帘", DeviceIconKind.Curtain, 1.90, 0.06, 1.20, "master", false);
-        Device(scene, "second_light", "次卧灯", DeviceIconKind.Light, 5.50, 1.70, 1.90, "second", false);
+        Device(scene, "master_curtain", "主卧窗帘", DeviceIconKind.Curtain, 1.95, 0.06, 1.20, "master", false);
+        Device(scene, "second_light", "次卧灯", DeviceIconKind.Light, 5.50, 1.65, 1.90, "second", false);
         Device(scene, "second_curtain", "次卧窗帘", DeviceIconKind.Curtain, 5.50, 0.06, 1.20, "second", true);
-        Device(scene, "kids_light", "儿童房灯", DeviceIconKind.Light, 1.70, 8.75, 1.90, "kids", true);
+        Device(scene, "kids_light", "儿童房灯", DeviceIconKind.Light, 1.68, 8.70, 1.90, "kids", true);
         Device(scene, "bath_heater", "卫生间暖风", DeviceIconKind.BathHeater, 1.70, 6.10, 1.75, "bath", false);
-        Device(scene, "entry_camera", "玄关摄像头", DeviceIconKind.Camera, 9.28, 4.35, 2.00, "foyer", true);
+        Device(scene, "entry_camera", "玄关摄像头", DeviceIconKind.Camera, 9.28, 3.12, 2.00, "foyer", true);
 
         return scene;
     }

@@ -43,7 +43,30 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IThirdPartyAiPanel
     /// <summary>缺状态快照时云端自愈同步的最小间隔：5 分钟内不重复打石头云。</summary>
     private const int SyncRetryMs = 5 * 60_000;
 
+    /// <summary>登录态检查间隔：token 到期时主动打一拍云接口确认，把「过期了要重新授权」摆到界面上。</summary>
+    private const int AuthCheckIntervalMs = 10 * 60_000;
+
     private long _lastSyncAt = -SyncRetryMs;
+    private long _lastAuthCheckAt = -AuthCheckIntervalMs;
+    private int _authExpired;
+    private volatile string _authMessage = "";
+
+    /// <summary>石头云端登录态是否已过期（token 失效 / 未授权）：界面据此提示重新授权。</summary>
+    public bool AuthExpired => Volatile.Read(ref _authExpired) == 1;
+
+    public string AuthMessage => _authMessage;
+
+    /// <summary>登录态变化（过期 / 重新登录恢复）：在后台线程触发，订阅方自己切回 UI 线程。</summary>
+    public event Action? AuthStateChanged;
+
+    private void SetAuthState(bool expired, string message)
+    {
+        var wasExpired = AuthExpired;
+        var wasMessage = _authMessage;
+        Volatile.Write(ref _authExpired, expired ? 1 : 0);
+        _authMessage = message;
+        if (wasExpired != expired || wasMessage != message) AuthStateChanged?.Invoke();
+    }
 
     /// <summary>设备从没设过勿扰时段时用的默认窗口（22:00–08:00）：官方 App 的默认值。</summary>
     private const int DefaultDndStartHour = 22;
@@ -235,6 +258,8 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IThirdPartyAiPanel
         ThirdPartyCredentialStore.Save(Brand, map);
 
         ReplaceEntries(devices);
+        // 重新登录成功：登录态恢复，撤掉过期提示
+        SetAuthState(false, "");
         return devices.Count;
     }
 
@@ -262,11 +287,67 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IThirdPartyAiPanel
         };
         if (!user.IsComplete) return 0;
 
-        var devices = await RoborockCloudClient.GetDevicesAsync(user, homeId, ct);
+        List<RoborockCloudDevice> devices;
+        try
+        {
+            devices = await RoborockCloudClient.GetDevicesAsync(user, homeId, ct);
+        }
+        catch (RoborockCloudException ex) when (ex.IsAuthExpired)
+        {
+            SetAuthState(true, "石头登录已过期，重新登录后恢复");
+            throw;
+        }
         SaveDevices(map, devices);
         ThirdPartyCredentialStore.Save(Brand, map);
         ReplaceEntries(devices);
+        SetAuthState(false, "");
         return devices.Count;
+    }
+
+    /// <summary>
+    /// 轻量检查石头云端登录态（不重建设备表）：token 过期时把过期标记立起来，界面提示重新授权。
+    /// 网络抖动等非鉴权失败不算过期，保留现状。
+    /// </summary>
+    public async Task CheckAuthAsync(CancellationToken ct, bool force = false)
+    {
+        var now = Environment.TickCount64;
+        if (!force && now - _lastAuthCheckAt < AuthCheckIntervalMs) return;
+        _lastAuthCheckAt = now;
+
+        var map = ThirdPartyCredentialStore.Load(Brand);
+        if (!map.TryGetValue("token", out var token) || token.Length == 0)
+        {
+            SetAuthState(false, "");
+            return;
+        }
+        if (!int.TryParse(map.GetValueOrDefault("home_id"), out var homeId) || homeId <= 0) return;
+
+        var user = new RoborockUserData
+        {
+            Token = token,
+            U = map.GetValueOrDefault("u", ""),
+            S = map.GetValueOrDefault("s", ""),
+            H = map.GetValueOrDefault("h", ""),
+            A = map.GetValueOrDefault("a", ""),
+            BaseUrl = map.TryGetValue("base", out var savedBase) && savedBase.Length > 0
+                ? savedBase
+                : "https://cniot.roborock.com",
+        };
+        if (!user.IsComplete) return;
+
+        try
+        {
+            await RoborockCloudClient.GetDevicesAsync(user, homeId, ct);
+            SetAuthState(false, "");
+        }
+        catch (RoborockCloudException ex) when (ex.IsAuthExpired)
+        {
+            SetAuthState(true, "石头登录已过期，重新登录后恢复");
+        }
+        catch (Exception ex) when (ex is RoborockCloudException or HttpRequestException or TaskCanceledException)
+        {
+            // 网络不通 / 云暂时不可达不算登录失效，保留下一次再查
+        }
     }
 
     /// <summary>扫描局域网补齐 / 刷新 IP；云清单里的设备才会被更新。</summary>
@@ -276,6 +357,8 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IThirdPartyAiPanel
         try
         {
             var now = Environment.TickCount64;
+            // 登录态巡检：token 到期时主动确认一次，界面才能提示「重新授权」而不是静默残缺
+            await CheckAuthAsync(ct);
             // 有 token 但本地设备为空（上次同步失败），或设备还没落过云端状态快照（老版本缓存 / 账号里新加了设备）：
             // 静默同步一次，不用重新登录
             var missingStatus = _entries.Values.Any(e => e.Info.Status == null);
@@ -288,7 +371,7 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IThirdPartyAiPanel
                 }
                 catch (Exception ex) when (ex is RoborockCloudException or HttpRequestException or TaskCanceledException)
                 {
-                    // token 过期 / 网络不通：保留现状，等用户重新登录
+                    // token 过期时 SyncDevicesAsync 已立起过期标记；网络不通等其它失败保留现状
                 }
                 if (_entries.IsEmpty) LoadStoredDevices();
             }

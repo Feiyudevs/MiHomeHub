@@ -708,13 +708,21 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             if (_vm.IsTopmost)
             {
                 DesktopEmbed.EnsureTopmost(h);
-                if (exChanged) _frame.RepinBehindOwner();
+                if (exChanged)
+                {
+                    _frame.RepinBehindOwner();
+                    _frame.ReassertSampling();   // 修样式会触发 FRAMECHANGED，DWM 可能借机停掉宿主采样
+                }
             }
             else if (!_dragging && !_resizing && exChanged)
             {
                 DesktopEmbed.PinBottom(h);
                 _frame.RepinBehindOwner();
-                if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("guard");
+                if (_frame.UsesNativeGlass)
+                {
+                    if (!_frame.Sync()) _frame.FallbackToAcrylic("guard");
+                    else _frame.ReassertSampling();   // 修样式会触发 FRAMECHANGED，DWM 可能借机停掉宿主采样
+                }
             }
 
             if (++_guardTicks < 24) return;

@@ -5,6 +5,15 @@ import type { PlanWall } from './types';
 const CELL = 0.09;
 /** 一盏灯能照多远（米）。 */
 const REACH = 4.2;
+/** 线性灯（灯带）贴着灯带本身向两侧铺开的照射半径（米）。 */
+export const STRIP_REACH = 2.8;
+
+export interface LightStripSegment {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+}
 
 export interface LightBounds {
   minX: number;
@@ -217,15 +226,17 @@ export class RoomLightMap {
     return 0;
   }
 
-  /** 按当前开着的灯重算光贴图；没有灯就整块隐藏。zones 是明确划给亮灯房间的区域（矩形或带 points 的多边形）。 */
+  /** 按当前开着的灯重算光贴图；没有灯就整块隐藏。zones 是明确划给亮灯房间的区域（矩形或带 points 的多边形）。
+   *  strips 是灯带这类线性灯：光沿整条灯带铺开一条长光池，不在灯带中点聚成圆点。 */
   update(
     lamps: Array<{ x: number; z: number }>,
     zones: Array<{ x: number; z: number; w: number; h: number; points?: Array<{ x: number; z: number }> }> = [],
+    strips: LightStripSegment[] = [],
   ): void {
     this.values.fill(0);
     this.reaches.length = 0;
     const ctx = this.canvas.getContext('2d')!;
-    if (!lamps.length && !zones.length) {
+    if (!lamps.length && !zones.length && !strips.length) {
       this.plane.visible = false;
       ctx.clearRect(0, 0, this.cols, this.rows);
       this.texture.needsUpdate = true;
@@ -323,6 +334,29 @@ export class RoomLightMap {
         const d = Math.hypot(cx - lamp.x, cz - lamp.z);
         // 指数 < 1：中距离还留得住亮度，到边界平滑收干，不会出现一圈硬边。
         const v = Math.pow(Math.max(0, 1 - d / reach), 0.75) * (weights.get(cell) ?? 1);
+        if (v > this.values[cell]) this.values[cell] = v;
+      }
+    }
+    for (const strip of strips) {
+      const mx = (strip.x1 + strip.x2) / 2;
+      const mz = (strip.z1 + strip.z2) / 2;
+      const room = this.roomOf(mx, mz);
+      const all = this.rooms.get(room);
+      if (!all?.length) continue;
+      touched.add(room);
+      const vx = strip.x2 - strip.x1;
+      const vz = strip.z2 - strip.z1;
+      const len2 = vx * vx + vz * vz;
+      for (const cell of all) {
+        const r = Math.floor(cell / this.cols);
+        const c = cell - r * this.cols;
+        const cx = this.minX + (c + 0.5) * CELL;
+        const cz = this.minZ + (r + 0.5) * CELL;
+        // 到灯带线段的最近距离：光池沿整条灯带拉长，两端按灯带实际长度收住。
+        const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((cx - strip.x1) * vx + (cz - strip.z1) * vz) / len2)) : 0;
+        const d = Math.hypot(cx - (strip.x1 + vx * t), cz - (strip.z1 + vz * t));
+        if (d >= STRIP_REACH) continue;
+        const v = Math.pow(1 - d / STRIP_REACH, 0.75);
         if (v > this.values[cell]) this.values[cell] = v;
       }
     }

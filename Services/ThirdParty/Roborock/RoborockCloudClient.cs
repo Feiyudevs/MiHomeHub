@@ -16,7 +16,25 @@ namespace MiHomeHub.Services.ThirdParty.Roborock;
 /// <summary>石头云返回的一句话错误（带官方错误码），界面直接展示。</summary>
 internal sealed class RoborockCloudException : Exception
 {
-    public RoborockCloudException(string message) : base(message) { }
+    public RoborockCloudException(string message, int? code = null) : base(message) { Code = code; }
+
+    /// <summary>云端返回的错误码（没有就 null）。</summary>
+    public int? Code { get; }
+
+    /// <summary>云端判定登录态失效：token 过期 / 未授权 / HTTP 401、403 / 错误码 2010。</summary>
+    public bool IsAuthExpired =>
+        Code is 2010 or 401 or 403
+        || Message.Contains("登录已失效", StringComparison.Ordinal)
+        || Message.Contains("登录已过期", StringComparison.Ordinal)
+        || Message.Contains("登录过期", StringComparison.Ordinal)
+        || Message.Contains("未授权", StringComparison.Ordinal)
+        || Message.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+        || Message.Contains("token expired", StringComparison.OrdinalIgnoreCase)
+        || Message.Contains("HTTP 401", StringComparison.Ordinal)
+        || Message.Contains("HTTP 403", StringComparison.Ordinal)
+        || Message.Contains("错误码 2010", StringComparison.Ordinal)
+        || Message.Contains("错误码 401", StringComparison.Ordinal)
+        || Message.Contains("错误码 403", StringComparison.Ordinal);
 }
 
 /// <summary>邮箱归属的服务器与区域：后面所有登录 / 设备请求都发到 <see cref="BaseUrl"/>。</summary>
@@ -274,7 +292,7 @@ internal static class RoborockCloudClient
             new Dictionary<string, string> { ["Authorization"] = token })
             ?? throw new RoborockCloudException("云端没有响应");
         var code = Code(response);
-        if (code == 2010) throw new RoborockCloudException("登录已失效，重新登录一次");
+        if (code == 2010) throw new RoborockCloudException("登录已失效，重新登录一次", 2010);
         if (code != 200) throw new RoborockCloudException(Describe(response));
         var homeId = Int(response["data"] as JsonObject, "rrHomeId");
         if (homeId is null or <= 0) throw new RoborockCloudException("账号下没有家庭");
@@ -292,7 +310,10 @@ internal static class RoborockCloudClient
 
         var result = response["result"] as JsonObject;
         if (result == null || result["devices"] is not JsonArray)
-            throw new RoborockCloudException(Describe(response));
+        {
+            var code = Code(response);
+            throw new RoborockCloudException(Describe(response), code > 0 ? code : null);
+        }
         return ParseDevices(result);
     }
 

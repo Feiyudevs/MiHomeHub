@@ -21,7 +21,12 @@ public partial class MainViewModel
     {
         if (!_accountFeaturesReady) return;
 
-        if (AccountScopedData.HasAccount) AccountScopedData.DeleteGuest();
+        if (AccountScopedData.HasAccount)
+        {
+            // 未登录时另存的户型方案先并进当前账号，再清 guest 目录
+            AccountScopedData.AdoptGuestFloorPlans();
+            AccountScopedData.DeleteGuest();
+        }
 
         // 3D Home 默认选中的方案名属于上一个账号：清掉，重新进入时按当前账号的文件回落
         AppSettingsStore.SetFloorPlanPlan("");

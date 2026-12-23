@@ -304,11 +304,10 @@ public partial class MainViewModel : ObservableObject
         // 先按当前账号删缓存文件与账号记录，再清凭证（缓存路径靠 ActiveUid 定位）
         if (!string.IsNullOrEmpty(uid) && MijiaAuth.PersistToDisk) AccountStore.Remove(uid);
         DeviceCacheStore.Clear();
-        // 账号级数据（快捷键 / 定时联动 / 桌面布局 / 3D 方案）跟着账号一起删：先让排队中的旧写入作废 / 落完
+        // 账号级数据（快捷键 / 定时联动 / 桌面布局 / 3D 方案）按 uid 分目录留着：别的账号看不到，
+        // 重新登录原账号后照常恢复；退出只清凭证与设备缓存，不再整目录删掉
         HotkeyStore.AbortPendingWrites();
         DesktopGroupStore.Flush();
-        AccountScopedData.DeleteAccount(uid);
-        AccountScopedData.DeleteGuest();
         AccountStore.ActiveUid = "";
         _auth.Logout();
         // 临时登录开关跟着复位：退出后回到「默认保存」的常态

@@ -934,11 +934,36 @@ export function buildFurniture(
     }
 
     case 'LightStrip': {
-      // 灯带：一条细长灯体，下沿整条发光
+      // 灯带：一条细长灯体，整条都是发光面——从 2.5D 俯视或侧面看都是一整条亮线，不是只露一点光。
       const h = Math.max(0.02, H);
-      box(group, W, h, Math.max(0.02, D), white, 0, h / 2, 0);
-      // 发光面压在壳体下沿外面：塞在壳体里从任何角度看都只是一条白壳，看不见亮线
-      box(group, W * 0.985, 0.01, Math.max(0.014, D * 0.85), bulbMat, 0, -0.005, 0);
+      const d = Math.max(0.02, D);
+      box(group, W, h, d, bulbMat, 0, h / 2, 0);
+      // 下沿再压一条略薄的发光边，侧仰视时灯带下缘也亮着。
+      box(group, W * 0.99, Math.max(0.008, h * 0.5), d * 1.12, bulbMat, 0, -h * 0.25, 0);
+      // 绑了灯光控制器的灯带：沿整条铺一层柔光，开灯时整条一起亮；颜色由开关态控制。
+      if (boundLamp) {
+        const glowW = Math.max(0.2, W * 1.16);
+        const glowD = Math.max(0.36, d * 6);
+        const glowMat = new THREE.MeshBasicMaterial({
+          map: stripGlowTexture(),
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        });
+        // 贴图是缓存共用的，别在销毁家具时顺手释放掉。
+        glowMat.userData = { sharedMap: true };
+        const glow = new THREE.Mesh(new THREE.PlaneGeometry(glowW, glowD), glowMat);
+        glow.rotation.x = -Math.PI / 2;
+        glow.position.y = -0.012;
+        glow.renderOrder = 6;
+        glow.castShadow = false;
+        glow.receiveShadow = false;
+        group.add(glow);
+        group.userData.glowMat = glowMat;
+      }
       break;
     }
 
@@ -1695,6 +1720,28 @@ export function buildFurniture(
   }
 
   return group;
+}
+
+let cachedStripGlow: THREE.CanvasTexture | null = null;
+
+/** 灯带整条柔光：中心暖白、往四周和两端柔和收干，配合细长平面拉成一整条光晕。 */
+function stripGlowTexture(): THREE.CanvasTexture {
+  if (cachedStripGlow) return cachedStripGlow;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(255, 231, 187, 0.9)');
+  g.addColorStop(0.35, 'rgba(255, 211, 152, 0.45)');
+  g.addColorStop(0.7, 'rgba(255, 194, 128, 0.14)');
+  g.addColorStop(1, 'rgba(255, 186, 116, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  cachedStripGlow = new THREE.CanvasTexture(canvas);
+  cachedStripGlow.colorSpace = THREE.SRGBColorSpace;
+  return cachedStripGlow;
 }
 
 /**

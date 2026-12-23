@@ -1634,6 +1634,22 @@ extern "C"
         catch (...) { return winrt::to_hresult(); }
     }
 
+    // 兜底重建材质：首次挂上时可能撞上一次 CreateEffectFactory 偶发失败（materialBrush 为空），
+    // 之后卡片尺寸没再变过，ApplySize 就不会再被调到 —— 这块宿主永远「没有材质」，
+    // 卡片只剩自己的半透明底色（能透出壁纸却不模糊）。托管侧巡检发现缺失/待重试时调这里。
+    // 返回 S_FALSE = 材质正常、不需要重建；S_OK = 已重建成功；E_FAIL = 本次重建仍失败。
+    __declspec(dllexport) HRESULT __stdcall ZonexGlassEnsureMaterial(void* handle)
+    {
+        auto* host = static_cast<GlassHost*>(handle);
+        if (!host || !host->material || host->materialBlur <= 0.0f) return S_FALSE;
+        if (host->materialBrush && !host->materialDirty) return S_FALSE;
+        try
+        {
+            return RebuildMaterial(host) ? S_OK : E_FAIL;
+        }
+        catch (...) { return winrt::to_hresult(); }
+    }
+
     // 诊断：0 = 正常（裁剪靠重建图） 1 = 待重试（重建失败，沿用旧图）
     //       2 = 无裁剪（margin=0 时的正常态；margin>0 时背景会偏亮）
     //       3 = 正常且裁剪靠运行时属性  4 = **根本没有材质**（毛玻璃没建出来，画面会没有模糊）

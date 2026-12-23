@@ -154,7 +154,7 @@ public partial class MainWindow : SurfaceWindow
         {
             ThemeStore.ChromeChanged -= ApplyWindowChrome;
             _releasedContentTrimTimer?.Stop();
-            StopContentRelease();
+            StopContentPark();
             DisplayWatcher.Changed -= OnDisplayChanged;
             if (_observedMainViewModel is not null)
             {
@@ -246,9 +246,9 @@ public partial class MainWindow : SurfaceWindow
         // 和系统窗体一样先缩小淡出，动画结束再真正收进托盘
         PlayWindowExit();
         Vm?.PausePolling();
-        // 内容不在这里拆：见 UpdateMainContentLifetime / ContentKeepAlive。
+        // 内容不在这里拆：见 UpdateMainContentLifetime / ContentParkDelay。
         // 立刻拆树 + 立即压工作集会跑两轮压缩 GC，正好卡在用户点托盘图标的时候；
-        // 延迟到 ContentKeepAlive 之后再由 ScheduleContentRelease 收，那时再接 GPU 那一帧。
+        // 延迟到 ContentParkDelay 之后再由 ScheduleContentPark 停靠并排回收，那时再接 GPU 那一帧。
     }
 
     // ======== 隐藏后进托盘的 GPU 纹理释放（参考 Feido ReleaseRenderCacheAsync） ========
@@ -1325,7 +1325,7 @@ public partial class MainWindow : SurfaceWindow
         }
         Hide();
         Vm?.PausePolling();
-        // 同样不立刻拆树，交给 ContentKeepAlive 后的延迟回收
+        // 同样不立刻拆树，交给 ContentParkDelay 后的延迟停靠与回收
     }
 
     // 黄：最小化到 Dock。macOS 上 WindowState=Minimized 会真的把 NSWindow

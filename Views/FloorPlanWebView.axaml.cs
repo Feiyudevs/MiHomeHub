@@ -29,16 +29,28 @@ public partial class FloorPlanWebView : UserControl
 
     private FloorPlanDocument? _document;
     private bool _night = true;
+    private string _themeMode = "night";
+    private string _weather = "clear";
+    private string _weatherMode = "clear";
+    private bool _autoWeather;
+    private string _autoWeatherDesc = "";
+    private string _autoWeatherScene = "clear";
     private bool _devicesOn = true;
     private bool _labelsOn = true;
     private bool _doorsOn = true;
     private bool _lock25D;
     private double _ceiling = 2.7;
+    private bool _autoTheme;
+    private string _autoThemeSunrise = "";
+    private string _autoThemeSunset = "";
 
     /// <summary>默认样板间：只预览动画，任何设备 / 窗帘指令都不落到真机。</summary>
     private bool _previewOnly;
 
     public bool IsPreviewOnly => _previewOnly;
+
+    /// <summary>退出 3D 页面时调用：关掉 WebView2 controller，让内部浏览器进程跟着退出。</summary>
+    public void Shutdown() => Host.Close();
 
     /// <summary>网页设置里的「控制真实设备」开关：关掉后只更新画面，任何入口都不下发真机。</summary>
     private bool _realControlEnabled = true;
@@ -114,6 +126,18 @@ public partial class FloorPlanWebView : UserControl
 
     /// <summary>网页设置菜单里拖动了层高（米）：通知总览页落盘，不回推网页避免来回套娃。</summary>
     public event Action<double>? CeilingHeightChanged;
+
+    /// <summary>网页设置菜单里切了「跟随日出日落」：通知总览页算主题并落盘偏好。</summary>
+    public event Action<bool>? AutoThemeChanged;
+
+    /// <summary>网页顶栏切了昼夜模式：day / night / auto。</summary>
+    public event Action<string>? ThemeModeChanged;
+
+    /// <summary>网页顶栏切了天气模式：clear / rain / snow / auto。</summary>
+    public event Action<string>? WeatherModeChanged;
+
+    /// <summary>网页设置里切了「跟随当前天气」：与天气「自动」档绑定。</summary>
+    public event Action<bool>? AutoWeatherChanged;
 
     /// <summary>展馆说明胶囊尾部点了「退出展馆」：通知总览页收起展馆。</summary>
     public event EventHandler? ExitGalleryRequested;
@@ -408,6 +432,56 @@ public partial class FloorPlanWebView : UserControl
         Host.PostJson(JsonSerializer.Serialize(new { type = "theme", night }));
     }
 
+    /// <summary>昼夜模式与当前实际昼夜：网页顶栏同步高亮 白天 / 夜晚 / 自动。</summary>
+    public void SetThemeMode(string mode, bool night)
+    {
+        var nextMode = mode is "day" or "night" or "auto" ? mode : "night";
+        if (_themeMode == nextMode && _night == night) return;
+        _themeMode = nextMode;
+        if (_night != night)
+        {
+            _night = night;
+            UpdateWebBackdrop();
+            Host.SurfaceNight = night;
+        }
+        Host.PostJson(JsonSerializer.Serialize(new { type = "themeMode", mode = nextMode, night }));
+    }
+
+    /// <summary>网页设置里的「跟随日出日落」开关与当天日出日落时刻。</summary>
+    public void SetAutoTheme(bool on, string sunrise, string sunset, bool force = false)
+    {
+        if (!force && _autoTheme == on && _autoThemeSunrise == sunrise && _autoThemeSunset == sunset) return;
+        _autoTheme = on;
+        _autoThemeSunrise = sunrise;
+        _autoThemeSunset = sunset;
+        if (Host.IsAvailable)
+            Host.PostJson(JsonSerializer.Serialize(new { type = "autoTheme", on, sunrise, sunset }));
+    }
+
+    /// <summary>天气场景（实际生效的 clear / rain / snow）与模式（含 auto），供网页顶栏高亮。</summary>
+    public void SetWeather(string weather, string? mode = null)
+    {
+        var next = string.IsNullOrWhiteSpace(weather) ? "clear" : weather;
+        var nextMode = string.IsNullOrWhiteSpace(mode) ? _weatherMode : mode;
+        if (_weather == next && _weatherMode == nextMode) return;
+        _weather = next;
+        _weatherMode = nextMode;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "weather", weather = next, mode = nextMode }));
+    }
+
+    /// <summary>网页设置里的「跟随当前天气」开关、实况描述与解析出的天气场景。</summary>
+    public void SetAutoWeather(bool on, string desc, string weather)
+    {
+        var nextDesc = desc ?? "";
+        var nextScene = string.IsNullOrWhiteSpace(weather) ? "clear" : weather;
+        if (_autoWeather == on && _autoWeatherDesc == nextDesc && _autoWeatherScene == nextScene) return;
+        _autoWeather = on;
+        _autoWeatherDesc = nextDesc;
+        _autoWeatherScene = nextScene;
+        if (Host.IsAvailable)
+            Host.PostJson(JsonSerializer.Serialize(new { type = "autoWeather", on, desc = nextDesc, weather = nextScene }));
+    }
+
     /// <summary>跟随预览页的「显示设备」开关。</summary>
     public void SetDevicesVisible(bool on)
     {
@@ -465,10 +539,26 @@ public partial class FloorPlanWebView : UserControl
     {
         Host.PostJson(JsonSerializer.Serialize(new { type = "previewOnly", on = _previewOnly }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "theme", night = _night }));
+        Host.PostJson(JsonSerializer.Serialize(new { type = "themeMode", mode = _themeMode, night = _night }));
+        Host.PostJson(JsonSerializer.Serialize(new { type = "weather", weather = _weather, mode = _weatherMode }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "devices", on = _devicesOn }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "labels", on = _labelsOn }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "doors", on = _doorsOn }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "lock25d", on = _lock25D }));
+        Host.PostJson(JsonSerializer.Serialize(new
+        {
+            type = "autoTheme",
+            on = _autoTheme,
+            sunrise = _autoThemeSunrise,
+            sunset = _autoThemeSunset,
+        }));
+        Host.PostJson(JsonSerializer.Serialize(new
+        {
+            type = "autoWeather",
+            on = _autoWeather,
+            desc = _autoWeatherDesc,
+            weather = _autoWeatherScene,
+        }));
         PostHint();
         Host.PostJson(JsonSerializer.Serialize(new { type = "wallHeight", value = _ceiling }));
         PushDeviceStates();
@@ -629,6 +719,32 @@ public partial class FloorPlanWebView : UserControl
                 case "viewToggle":
                     HandleViewToggle(root);
                     break;
+                case "autoTheme":
+                {
+                    var on = root.TryGetProperty("on", out var autoOnElement) &&
+                             autoOnElement.ValueKind == JsonValueKind.True;
+                    AutoThemeChanged?.Invoke(on);
+                    break;
+                }
+                case "themeMode":
+                {
+                    var mode = root.TryGetProperty("mode", out var modeElement) ? modeElement.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(mode)) ThemeModeChanged?.Invoke(mode);
+                    break;
+                }
+                case "weatherMode":
+                {
+                    var mode = root.TryGetProperty("mode", out var modeElement) ? modeElement.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(mode)) WeatherModeChanged?.Invoke(mode);
+                    break;
+                }
+                case "autoWeather":
+                {
+                    var on = root.TryGetProperty("on", out var autoWeatherOn) &&
+                             autoWeatherOn.ValueKind == JsonValueKind.True;
+                    AutoWeatherChanged?.Invoke(on);
+                    break;
+                }
                 case "wallHeight":
                     if (root.TryGetProperty("value", out var heightElement) &&
                         heightElement.ValueKind == JsonValueKind.Number)

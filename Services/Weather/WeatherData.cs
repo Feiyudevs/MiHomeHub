@@ -95,6 +95,27 @@ public static class WeatherData
             && (DateTime.Now - _cache.FetchedAt).TotalMinutes < CacheMinutes)
             return _cache;
 
+        // 用户填了自己的和风 key 就优先走和风（近实时实况 + 1km 预报），失败自动回落 Open-Meteo
+        bool fromQWeather = false;
+        Forecast? f = null;
+        if (WeatherConfigStore.Current.HasKey)
+        {
+            f = await GetQWeatherForecastAsync(lat, lon).ConfigureAwait(false);
+            fromQWeather = f is not null;
+        }
+        f ??= await GetOpenMeteoForecastAsync(lat, lon).ConfigureAwait(false);
+        if (f is null) return null;
+
+        _cacheKey = key;
+        _cache = f;
+        Log?.Invoke($"[天气] 已拉取 {f.Days.Count} 天 / 逐时 {f.Hours.Count} 点 / "
+                    + $"当前 {Math.Round(f.CurrentTemp)}°C code={f.CurrentCode} "
+                    + $"来源={(fromQWeather ? "和风" : "Open-Meteo")}（{key}）");
+        return f;
+    }
+
+    private static async Task<Forecast?> GetOpenMeteoForecastAsync(double lat, double lon)
+    {
         try
         {
             string url = "https://api.open-meteo.com/v1/forecast"
@@ -107,12 +128,7 @@ public static class WeatherData
                          + "precipitation_probability_max,precipitation_sum,sunrise,sunset,uv_index_max"
                          + "&timezone=auto&forecast_days=" + Days;
             string json = await Http.GetStringAsync(url).ConfigureAwait(false);
-            var f = ParseForecast(json) ?? throw new FormatException("结构不符");
-            _cacheKey = key;
-            _cache = f;
-            Log?.Invoke($"[天气] 已拉取 {f.Days.Count} 天 / 逐时 {f.Hours.Count} 点 / "
-                        + $"当前 {Math.Round(f.CurrentTemp)}°C code={f.CurrentCode}（{key}）");
-            return f;
+            return ParseForecast(json) ?? throw new FormatException("结构不符");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException
                                    or JsonException or FormatException or KeyNotFoundException)
@@ -220,8 +236,14 @@ public static class WeatherData
     }
 
     private static double Num(JsonElement obj, string name, double fallback)
-        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var v)
-           && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : fallback;
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var v)) return fallback;
+        if (v.ValueKind == JsonValueKind.Number) return v.GetDouble();
+        if (v.ValueKind == JsonValueKind.String
+            && double.TryParse(v.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+            return d;
+        return fallback;
+    }
 
     private static string Str(JsonElement obj, string name)
         => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var v)
@@ -257,6 +279,184 @@ public static class WeatherData
         string[] dirs = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
         return dirs[(int)Math.Round(d / 45) % 8];
     }
+
+    // ───────────────────────── 和风天气（用户自填 API Key） ─────────────────────────
+    //
+    // 新版 v1 接口：/weather/v1/current|daily|hourly/{lat}/{lon}，1km 分辨率、近实时实况；
+    // 认证走 X-QW-Api-Key 请求头，域名用用户控制台里的专属 API Host（老账号留空走 api.qweather.com）。
+    // 三个接口分别对应现况 / 7 天 / 24 小时，拼成与 Open-Meteo 同一份 Forecast。
+
+    private static async Task<Forecast?> GetQWeatherForecastAsync(double lat, double lon)
+    {
+        var cfg = WeatherConfigStore.Current;
+        if (!cfg.HasKey) return null;
+        try
+        {
+            string host = cfg.NormalizedHost;
+            string latStr = lat.ToString("0.00", CultureInfo.InvariantCulture);
+            string lonStr = lon.ToString("0.00", CultureInfo.InvariantCulture);
+            string baseUrl = $"https://{host}/weather/v1";
+
+            var nowTask = QWeatherGetAsync(
+                $"{baseUrl}/current/{latStr}/{lonStr}?localTime=true&lang=zh", cfg.QWeatherKey);
+            var dailyTask = QWeatherGetAsync(
+                $"{baseUrl}/daily/{latStr}/{lonStr}?days={Days}&localTime=true&lang=zh", cfg.QWeatherKey);
+            var hourlyTask = QWeatherGetAsync(
+                $"{baseUrl}/hourly/{latStr}/{lonStr}?hours=24&localTime=true&lang=zh", cfg.QWeatherKey);
+            await Task.WhenAll(nowTask, dailyTask, hourlyTask).ConfigureAwait(false);
+
+            return ParseQWeather(nowTask.Result, dailyTask.Result, hourlyTask.Result)
+                   ?? throw new FormatException("结构不符");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException
+                                   or JsonException or FormatException or KeyNotFoundException)
+        {
+            Log?.Invoke($"[天气] 和风接口失败，回落 Open-Meteo：{ex.GetType().Name} {ex.Message}");
+            return null;
+        }
+    }
+
+    private static async Task<string> QWeatherGetAsync(string url, string key)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.TryAddWithoutValidation("X-QW-Api-Key", key);
+        using var resp = await Http.SendAsync(req).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+    }
+
+    private static Forecast? ParseQWeather(string nowJson, string dailyJson, string hourlyJson)
+    {
+        using var nowDoc = JsonDocument.Parse(nowJson);
+        using var dailyDoc = JsonDocument.Parse(dailyJson);
+        using var hourlyDoc = JsonDocument.Parse(hourlyJson);
+
+        var now = nowDoc.RootElement;
+        double curTemp = ValNum(now, "temperature", double.NaN);
+        if (double.IsNaN(curTemp)) return null;
+
+        int curHour = HourOf(Str(now, "validTime"), DateTime.Now.Hour);
+        int curCode = MapQWeatherCode(ParseInt(Str(Obj(now, "condition"), "code"), 999));
+
+        // 逐日：7 天最高最低、白天天气代码、降水概率/降水量、紫外线、日出日落
+        var days = new List<DayForecast>(Days);
+        string sunrise = "", sunset = "", todayDate = "";
+        double todayPrecip = double.NaN, todayUv = double.NaN, todayCloud = double.NaN;
+        if (dailyDoc.RootElement.TryGetProperty("days", out var dayArr)
+            && dayArr.ValueKind == JsonValueKind.Array)
+        {
+            int idx = 0;
+            foreach (var d in dayArr.EnumerateArray())
+            {
+                if (days.Count >= Days) break;
+                var dayTime = Obj(d, "daytime");
+                string date = DateOf(Str(d, "forecastStartTime"));
+                if (date.Length == 0)
+                    date = DateTime.Now.AddDays(idx).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                double tmax = ValNum(d, "temperatureMax", double.NaN);
+                double tmin = ValNum(d, "temperatureMin", double.NaN);
+                int code = MapQWeatherCode(ParseInt(Str(Obj(dayTime, "condition"), "code"), 999));
+                var precip = Obj(dayTime, "precipitation");
+                int pop = (int)Math.Round(Num(precip, "probability", 0) * 100);
+                days.Add(new DayForecast(date, code,
+                    double.IsNaN(tmax) ? curTemp : tmax,
+                    double.IsNaN(tmin) ? curTemp : tmin,
+                    Math.Clamp(pop, 0, 100)));
+
+                if (idx == 0)
+                {
+                    todayDate = date;
+                    var astro = Obj(d, "astro");
+                    sunrise = ClockFromIso(Str(astro, "sunrise"));
+                    sunset = ClockFromIso(Str(astro, "sunset"));
+                    todayPrecip = ValNum(precip, "amount", double.NaN);
+                    todayUv = Num(d, "uvIndexMax", double.NaN);
+                    todayCloud = Num(dayTime, "cloudCover", double.NaN) * 100;
+                }
+                idx++;
+            }
+        }
+        if (days.Count == 0) return null;
+
+        // 逐时：未来 24 小时（和风只给当前时刻之后的小时）
+        var hours = new List<HourPoint>(24);
+        if (hourlyDoc.RootElement.TryGetProperty("hours", out var hourArr)
+            && hourArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var h in hourArr.EnumerateArray())
+            {
+                if (hours.Count >= 24) break;
+                double t = ValNum(h, "temperature", double.NaN);
+                if (double.IsNaN(t)) continue;
+                int hour = HourOf(Str(h, "forecastTime"), hours.Count);
+                int pop = (int)Math.Round(Num(Obj(h, "precipitation"), "probability", 0) * 100);
+                hours.Add(new HourPoint(hour, t, Math.Clamp(pop, 0, 100)));
+            }
+        }
+
+        // 实况细节（和风 v1 的湿度 / 云量是 0-1 小数、风速 m/s，这里统一换算成界面口径）
+        double cloud = Num(now, "cloudCover", double.NaN);
+        cloud = double.IsNaN(cloud) ? todayCloud : cloud * 100;
+        double uv = Num(now, "uvIndex", double.NaN);
+        if (double.IsNaN(uv)) uv = todayUv;
+
+        var wind = Obj(now, "wind");
+        var today = new TodayDetail(
+            ValNum(now, "feelsLike", double.NaN),
+            Num(now, "humidity", double.NaN) * 100,
+            ValNum(wind, "speed", double.NaN) * 3.6,
+            Num(Obj(wind, "direction"), "degree", double.NaN),
+            todayPrecip,
+            cloud,
+            uv,
+            sunrise,
+            sunset);
+
+        return new Forecast(curTemp, curCode, curHour, days, hours, today, DateTime.Now);
+    }
+
+    private static JsonElement Obj(JsonElement obj, string name)
+        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var v)
+           && v.ValueKind == JsonValueKind.Object ? v : default;
+
+    /// <summary>取 { "value": x } 结构里的数值；缺项返回兜底值。</summary>
+    private static double ValNum(JsonElement obj, string name, double fallback)
+        => Num(Obj(obj, name), "value", fallback);
+
+    private static int ParseInt(string s, int fallback)
+        => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : fallback;
+
+    private static string DateOf(string iso) => iso.Length >= 10 ? iso[..10] : "";
+
+    /// <summary>ISO 时间（当地时区）→ "HH:mm"；解析不出返回空串。</summary>
+    private static string ClockFromIso(string iso) => iso.Length >= 16 ? iso.Substring(11, 5) : "";
+
+    /// <summary>和风天气现象代码 → WMO 代码（让图标与描述沿用现有那套映射）。</summary>
+    private static int MapQWeatherCode(int icon) => icon switch
+    {
+        100 or 150 => 0,
+        102 or 103 or 152 or 153 => 1,
+        101 or 151 => 2,
+        104 or 154 => 3,
+        302 or 303 => 95,
+        304 => 96,
+        300 or 350 => 80,
+        301 or 351 => 81,
+        305 => 61,
+        306 or 314 => 63,
+        307 or 308 or 310 or 311 or 312 or 315 or 316 or 317 or 318 => 65,
+        309 => 51,
+        313 => 66,
+        399 => 63,
+        400 => 71,
+        401 or 408 or 499 => 73,
+        402 or 403 or 409 or 410 => 75,
+        404 or 405 or 406 or 456 => 66,
+        407 or 457 => 85,
+        >= 500 and <= 515 => 45,
+        900 or 901 => 0,
+        _ => 3,
+    };
 
     // ───────────────────────── 城市搜索（返回候选列表） ─────────────────────────
 

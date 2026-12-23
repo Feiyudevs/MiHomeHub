@@ -439,6 +439,7 @@ public partial class App : Application
     private void SetupTray(MainWindow main, IClassicDesktopStyleApplicationLifetime desktop, bool silent)
     {
         _trayMenu = new TrayMenuWindow((MainViewModel)main.DataContext!);
+        _trayMenu.OpenMainRequested += () => ShowMainWindow(main);
         _trayMenu.OpenCameraWallRequested += () => OpenCameraWall(main);
         _trayMenu.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
         _trayMenu.OpenSettingsRequested += () => OpenSettings(main);
@@ -694,8 +695,28 @@ public partial class App : Application
         }
         if (_trayMenu is null) return;
         _trayMenuOpenedAt = DateTime.UtcNow;
-        var anchor = TrayMenuWindow.CursorPosition();
+        var anchor = TrayAnchor(main);
         _trayMenu.ShowNearAnchor(main.Screens.ScreenFromPoint(anchor) ?? main.Screens.Primary, anchor);
+    }
+
+    /// <summary>
+    /// 快捷键唤出托盘菜单的锚点：贴在托盘图标上，而不是当前鼠标位置——
+    /// 按快捷键时指针多半停在屏幕中间，跟着鼠标弹会跑到和托盘无关的地方。
+    /// 图标收在溢出区取不到矩形时，退回主屏工作区靠托盘的那条边（按任务栏所在方向判断）。
+    /// </summary>
+    private PixelPoint TrayAnchor(MainWindow main)
+    {
+        if (_trayIcon?.IconRect() is { } r)
+            return new PixelPoint(r.X + r.Width / 2, r.Y + r.Height / 2);
+
+        var screen = main.Screens.Primary ?? main.Screens.All.FirstOrDefault();
+        if (screen is null) return TrayMenuWindow.CursorPosition();
+        var full = screen.Bounds;
+        var work = screen.WorkingArea;
+        if (work.Y > full.Y) return new PixelPoint(work.Right - 8, work.Y - 1);        // 任务栏在顶部
+        if (work.X > full.X) return new PixelPoint(work.X - 1, work.Bottom - 8);       // 任务栏在左侧
+        if (work.Right < full.Right) return new PixelPoint(work.Right + 1, work.Bottom - 8); // 任务栏在右侧
+        return new PixelPoint(work.Right - 8, work.Bottom + 1);                        // 任务栏在底部（默认）
     }
 
     /// <summary>

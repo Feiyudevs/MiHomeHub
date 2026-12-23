@@ -25,7 +25,8 @@ public partial class MainViewModel
         if (!DeveloperEntriesVisible) return;
         AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
                       () => LoadScenesAsync(),
-                      (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
+                      (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct),
+                      (camera, request, capture, ct) => CameraPtzAction.RunAsync(this, camera, request, capture, ct));
         DismissAiButlerNewDot();
         AiChatHost.Open(AiChat);
     }
@@ -39,7 +40,8 @@ public partial class MainViewModel
         if (!DeveloperEntriesVisible) return;
         AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
                       () => LoadScenesAsync(),
-                      (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
+                      (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct),
+                      (camera, request, capture, ct) => CameraPtzAction.RunAsync(this, camera, request, capture, ct));
         AiChat.StartFloorPlanConversation();
         AiChatHost.Open(AiChat);
     }

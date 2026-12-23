@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Threading;
 using System.Threading.Tasks;
+using MiHomeHub.Models;
 using MiHomeHub.Services.ThirdParty;
 using Sdk = MiHomeHub.Plugin.Sdk;
 
@@ -86,6 +87,7 @@ public static class PluginRuntime
     public static IReadOnlyList<LoadedPlugin> Reload()
     {
         UnloadAll();
+        PluginRepository.EnsureCacheLoaded();
         PluginRepository.CleanupAtStartup();
 
         var result = new List<LoadedPlugin>();

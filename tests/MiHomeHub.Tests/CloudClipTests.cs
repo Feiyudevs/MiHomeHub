@@ -49,6 +49,73 @@ public class CloudClipTests
         Assert.Equal(new[] { "ABCD", "WXYZ" }, MdatPayloads(file));
     }
 
+    /// <summary>
+    /// 门锁云端分片里会塞多个 moof + mdat 片段，以前每段只搬第一个，
+    /// 后面的片段整个丢掉，表现是播开头一下、进度条直接跳结尾。这里确保一段里的片段全都保留。
+    /// </summary>
+    [Fact]
+    public void BuildFile_KeepsAllFragmentsInSegment()
+    {
+        var first = new List<byte>();
+        first.AddRange(Box("ftyp", Encoding.ASCII.GetBytes("isom")));
+        first.AddRange(Box("moov", Array.Empty<byte>()));
+        first.AddRange(Fragment(first, "AAAA", zeroLength: false));
+        first.AddRange(Fragment(first, "BBBB", zeroLength: true));
+        var second = new List<byte>();
+        second.AddRange(Fragment(second, "CCCC", zeroLength: true));
+        var clip = new CloudClip(
+            new[] { first.ToArray(), second.ToArray() },
+            new[] { 2.0, 1.0 },
+            new CameraCloudPlaylist());
+
+        var file = clip.BuildFile();
+
+        Assert.Equal(new[] { "AAAA", "BBBB", "CCCC" }, MdatPayloads(file));
+        // 每个 moof 的 base_data_offset 都要跟着它在新文件里的位置平移（这里原来指向 moof 起点 +64）
+        var moofCount = 0;
+        var t = 0;
+        while (t + 8 <= file.Length)
+        {
+            var size = (int)BinaryPrimitives.ReadUInt32BigEndian(file.AsSpan(t, 4));
+            var type = Encoding.ASCII.GetString(file, t + 4, 4);
+            if (type == "moof")
+            {
+                moofCount++;
+                var baseOffset = BinaryPrimitives.ReadUInt64BigEndian(file.AsSpan(t + 32, 8));
+                Assert.Equal((ulong)(t + 64), baseOffset);
+            }
+            t += size;
+        }
+        Assert.Equal(3, moofCount);
+    }
+
+    /// <summary>追加一个 moof + mdat 片段，tfhd 的 base_data_offset 写成「片段里 moof 起点 +64」。</summary>
+    private byte[] Fragment(List<byte> segment, string payload, bool zeroLength = true)
+    {
+        var oldMoofStart = (ulong)segment.Count;
+        var tfhdPayload = new byte[16];
+        // flags=0x01（带 base_data_offset）+ track_ID=1 + base_data_offset
+        tfhdPayload[3] = 0x01;
+        BinaryPrimitives.WriteUInt32BigEndian(tfhdPayload.AsSpan(4, 4), 1);
+        BinaryPrimitives.WriteUInt64BigEndian(tfhdPayload.AsSpan(8, 8), oldMoofStart + 64);
+        var bytes = new List<byte>();
+        bytes.AddRange(Box("moof", Box("traf", Box("tfhd", tfhdPayload))));
+        var body = Encoding.ASCII.GetBytes(payload);
+        if (zeroLength)
+        {
+            bytes.AddRange(new byte[] { 0, 0, 0, 0 });
+        }
+        else
+        {
+            var head = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(head, (uint)(8 + body.Length));
+            bytes.AddRange(head);
+        }
+        bytes.AddRange(Encoding.ASCII.GetBytes("mdat"));
+        bytes.AddRange(body);
+        return bytes.ToArray();
+    }
+
     /// <summary>把拼好的文件按 box 顺序走一遍，返回每条 mdat 的负载；size 写成 0 就直接判定失败。</summary>
     private static List<string> MdatPayloads(byte[] data)
     {

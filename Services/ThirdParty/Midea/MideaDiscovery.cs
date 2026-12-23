@@ -56,9 +56,11 @@ internal static class MideaDiscovery
     /// <summary>
     /// 广播并收集 <paramref name="window"/> 内的回包。手工 IP 也发同一份探测包（单播），
     /// 用于路由器挡住广播的现场。
+    /// <paramref name="stopOnDeviceId"/> 指定时只等这一台的回包：收到就立刻返回，不白等满整个窗口
+    /// （缓存里恢复的设备补扫要的就是这一台，等满 1.2 秒会把每次点击都拖慢）。
     /// </summary>
     public static async Task<IReadOnlyList<MideaScanResult>> ScanAsync(
-        TimeSpan window, IReadOnlyList<string> extraHosts, CancellationToken ct)
+        TimeSpan window, IReadOnlyList<string> extraHosts, CancellationToken ct, long? stopOnDeviceId = null)
     {
         var hits = new ConcurrentDictionary<long, MideaScanResult>();
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, 0)) { EnableBroadcast = true };
@@ -128,6 +130,7 @@ internal static class MideaDiscovery
             if (!TryParse(received.Buffer, received.RemoteEndPoint.Address.ToString(), out var hit, out _))
                 continue;
             hits[hit!.DeviceId] = hit;
+            if (stopOnDeviceId is { } want && hit.DeviceId == want) break;
         }
 
         return hits.Values.OrderBy(h => h.Name, StringComparer.Ordinal).ToList();

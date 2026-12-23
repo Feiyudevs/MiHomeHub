@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using MiHomeHub.Models;
+using MiHomeHub.Services.Plugins;
 using MiHomeHub.Services.ThirdParty.Roborock;
 using MiHomeHub.Services.ThirdParty.Tuya;
 
@@ -86,6 +87,9 @@ internal static class ThirdPartyProjection
         var isRoborock = string.Equals(device.Brand, "roborock", System.StringComparison.OrdinalIgnoreCase);
         var isTuya = string.Equals(device.Brand, "tuya", System.StringComparison.OrdinalIgnoreCase);
         var isHaier = string.Equals(device.Brand, "haier", System.StringComparison.OrdinalIgnoreCase);
+        // 社区插件品牌：manifest 里声明的中文名；内置品牌返回 null
+        var pluginName = PluginRuntime.DisplayNameOf(device.Brand);
+        var isPlugin = pluginName is not null;
         // 格力 / 早期设备沿用短品类码 ac：统一成 air-conditioner，后面所有分流（空调面板 / 伪 spec_type）只认一种写法
         var category = NormalizeCategory(device.Category);
         var isAc = category == "air-conditioner";
@@ -99,7 +103,11 @@ internal static class ThirdPartyProjection
             "mopping-machine" => "石头洗地机",
             "washing-machine" => isRoborock ? "石头洗衣机" : isTuya ? "涂鸦洗衣机" : "洗衣机",
             "mower" => "石头割草机",
-            _ => isMidea
+            _ => isPlugin
+                ? (string.IsNullOrWhiteSpace(device.TypeName)
+                    ? (isAc ? $"{pluginName}空调" : $"{pluginName}设备")
+                    : device.TypeName)
+                : isMidea
                 ? (string.IsNullOrWhiteSpace(device.Model) ? "美的设备" : $"美的{device.Model}")
                 : isTuya
                     ? $"涂鸦{(string.IsNullOrWhiteSpace(device.TypeName) ? TuyaDeviceCatalog.TypeNameOf(category) : device.TypeName)}"
@@ -116,7 +124,9 @@ internal static class ThirdPartyProjection
                             : "格力空调",
         };
         var name = string.IsNullOrWhiteSpace(device.Name) ? fallback : device.Name.Trim();
-        var modelPrefix = isMidea ? "midea" : isRoborock ? "roborock" : isTuya ? "tuya" : isHaier ? "haier" : "gree";
+        var modelPrefix = isPlugin
+            ? device.Brand.ToLowerInvariant()
+            : isMidea ? "midea" : isRoborock ? "roborock" : isTuya ? "tuya" : isHaier ? "haier" : "gree";
         // 涂鸦的 Model 在 Provider 里已经带了 tuya. 前缀，这里不能再叠一层
         var model = string.IsNullOrWhiteSpace(device.Model)
             ? $"{modelPrefix}.{category}"
@@ -146,8 +156,11 @@ internal static class ThirdPartyProjection
                 "fan" when isTuya => TuyaFanSpecType,
                 "feeder" when isTuya => TuyaFeederSpecType,
                 "switch" when isTuya => TuyaSwitchSpecType,
-                "air-conditioner" => isMidea ? MideaAcSpecType : isTuya ? TuyaAcSpecType : isHaier ? HaierAcSpecType : GreeAcSpecType,
+                "air-conditioner" => isPlugin
+                    ? $"urn:miot-spec-v2:device:{category}:0000A000:{modelPrefix}:1"
+                    : isMidea ? MideaAcSpecType : isTuya ? TuyaAcSpecType : isHaier ? HaierAcSpecType : GreeAcSpecType,
                 // 海尔暂未接入的非空调品类：只借同名大类识别，不套空调面板
+                _ when isPlugin => $"urn:miot-spec-v2:device:{category}:0000A000:{modelPrefix}:1",
                 _ when isHaier => $"urn:miot-spec-v2:device:{category}:0000A000:haier:1",
                 // 其余美的品类（热水器 / 烟机 / 洗碗机 / 扫地机…）：伪 spec_type 只借大类分流图标与面板，
                 // 不能落到空调上——以前不认识的型号码全按空调投影，挂出整块点不动的空调面板
@@ -197,14 +210,18 @@ internal static class ThirdPartyProjection
         string.IsNullOrWhiteSpace(category) || category == "ac" ? "air-conditioner" : category;
 
     /// <summary>品牌码 → 界面上给用户看的中文品牌名（设置页清单与卡片角标同一套写法）。</summary>
-    public static string BrandLabel(string? brand) => brand?.ToLowerInvariant() switch
+    public static string BrandLabel(string? brand)
     {
-        "midea" => "美的",
-        "roborock" => "石头",
-        "tuya" => "涂鸦",
-        "haier" => "海尔",
-        _ => "格力",
-    };
+        if (PluginRuntime.DisplayNameOf(brand) is { Length: > 0 } pluginName) return pluginName;
+        return brand?.ToLowerInvariant() switch
+        {
+            "midea" => "美的",
+            "roborock" => "石头",
+            "tuya" => "涂鸦",
+            "haier" => "海尔",
+            _ => "格力",
+        };
+    }
 
     /// <summary>本地控制参数：取值与品牌码一致，写路径不需要再翻译一层。</summary>
     public static AcControlSchema BuildAcSchema(string brand = "gree")

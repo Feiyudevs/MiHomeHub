@@ -87,4 +87,57 @@ public static class CameraPtzAim
 
         return "云台没能转到目标角度";
     }
+
+    /// <summary>
+    /// 一直朝某个方向（1 左 / 2 右 / 3 上 / 4 下）转到机械尽头：每次最多连走 4 步再读角度，
+    /// 连续两轮角度几乎不动就当到了限位，补一条「停」。读不到角度回传的机型由调用方另走盲转。
+    /// </summary>
+    public static async Task<string?> MoveToLimitAsync(
+        string source, int operation,
+        Action<double, double>? progress = null, CancellationToken ct = default)
+    {
+        if (operation is not (1 or 2 or 3 or 4)) return "方向不对";
+        var (first, error) = await CameraGo2Rtc.ReadPtzPositionAsync(source, 800, ct).ConfigureAwait(false);
+        if (first == null) return error ?? "读取云台角度失败";
+        var pos = first.Value;
+        progress?.Invoke(pos.Angle, pos.Elevation);
+
+        var pan = operation is 1 or 2;
+        var stalled = 0;
+        for (var round = 0; round < 90; round++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var before = pos;
+
+            for (var i = 0; i < 4; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var moveError = await CameraGo2Rtc.MoveAsync(source, operation, ct).ConfigureAwait(false);
+                if (moveError != null) return moveError;
+                if (i < 3) await Task.Delay(420, ct).ConfigureAwait(false);
+            }
+
+            await Task.Delay(650 + 3 * 300, ct).ConfigureAwait(false);
+            var (next, readError) = await CameraGo2Rtc.ReadPtzPositionAsync(source, 800, ct).ConfigureAwait(false);
+            if (next == null)
+            {
+                await CameraGo2Rtc.MoveAsync(source, -1001, ct).ConfigureAwait(false);
+                return readError ?? "读取云台角度失败";
+            }
+            pos = next.Value;
+            progress?.Invoke(pos.Angle, pos.Elevation);
+
+            var moved = pan ? Math.Abs(pos.Angle - before.Angle) : Math.Abs(pos.Elevation - before.Elevation);
+            if (moved > 0.5) stalled = 0;
+            else stalled++;
+            if (stalled >= 2)
+            {
+                await CameraGo2Rtc.MoveAsync(source, -1001, ct).ConfigureAwait(false);
+                return null;
+            }
+        }
+
+        await CameraGo2Rtc.MoveAsync(source, -1001, ct).ConfigureAwait(false);
+        return "云台没能转到最尽头";
+    }
 }

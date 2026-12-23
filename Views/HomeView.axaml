@@ -1352,6 +1352,7 @@
                  小卡按半宽半高铺，一格最多四枚（2×2）；同一列上下两枚正好是一张大卡的高度，
                  所以大卡和小卡可以混在同一行里，整块高度也不再被天气卡单独顶高。 -->
             <ctl:TrendBoardPanel MinItemWidth="300" Spacing="0" MaxColumns="0" MaxItemWidth="460"
+                                 ctl:CardDragSort.Zone="trend"
                                  Order="{Binding TrendCardOrder}" SkipInvisible="True">
                 <!-- 温度：用户没关掉就铺，没有能报温度的传感器时铺预览数据 -->
                 <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TrendTempCardTemplate}"

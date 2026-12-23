@@ -101,6 +101,7 @@ public partial class MainViewModel
     private void InitWeather()
     {
         WeatherData.Log = Log;
+        WeatherSettings.Changed += OnWeatherSettingsChanged;
         // 启动时家庭列表还没回来，先用上次选中的家庭回填；等 SelectedHome 落定再校正一次
         _weatherHomeId = SelectedHome?.Id ?? AppSettingsStore.HomeId;
         _weatherPlace = WeatherCityStore.Load(_weatherHomeId);
@@ -148,6 +149,25 @@ public partial class MainViewModel
 
         Log($"[天气] 跟随家庭切换：{city.Name}（{WeatherCityStore.CoordText(city)}）");
         _ = RefreshWeatherAsync();
+    }
+
+    /// <summary>换城市弹窗列表下方那行搜索说明。</summary>
+    public string WeatherSourceHint => "全国省市县离线可搜；点一个候选才切换";
+
+    private int _weatherConfigSeq;
+
+    /// <summary>
+    /// 设置里改了和风 key / host：落盘已由设置完成，这里清缓存、稍等一下再重拉，
+    /// 避免边输入边每敲一个字就打一次接口。
+    /// </summary>
+    private async void OnWeatherSettingsChanged()
+    {
+        OnPropertyChanged(nameof(WeatherSourceHint));
+        WeatherData.ClearCache();
+        var seq = ++_weatherConfigSeq;
+        await Task.Delay(900);
+        if (seq != _weatherConfigSeq) return;
+        await RefreshWeatherAsync();
     }
 
     /// <summary>拉一次当前城市的天气；失败时保留上一份读数（首拉失败则明确写「暂不可用」）。</summary>
@@ -238,6 +258,12 @@ public partial class MainViewModel
         WeatherPickerOpen = true;
     }
 
+    /// <summary>换城市弹窗关掉时顺手把「天气源设置」面板收起来，下次打开不还摊着。</summary>
+    partial void OnWeatherPickerOpenChanged(bool value)
+    {
+        if (!value) WeatherSettings.Close();
+    }
+
     /// <summary>关闭弹窗：遮罩点击 / Esc / 右上角 × 都走这里。</summary>
     [RelayCommand]
     private void CloseWeatherPicker() => WeatherPickerOpen = false;
@@ -255,6 +281,7 @@ public partial class MainViewModel
     /// <summary>独立城市窗关掉后复位：清掉搜索词、列表退回常用城市，下次打开不继承上次的半截搜索。</summary>
     public void ResetWeatherPicker()
     {
+        WeatherSettings.Close();
         WeatherSearchText = "";
         ShowPopularCities();
     }

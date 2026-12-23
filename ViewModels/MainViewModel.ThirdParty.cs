@@ -52,7 +52,7 @@ public partial class MainViewModel
     /// <summary>主页「第三方 · 接入设置」弹窗是否打开。</summary>
     [ObservableProperty] private bool _isThirdPartySetupOpen;
 
-    /// <summary>接入设置弹窗顶部页签：0 格力 / 1 美的 / 2 石头 / 3 涂鸦 / 4 海尔 / 5 水电燃气。</summary>
+    /// <summary>接入设置弹窗顶部页签：0 格力 / 1 美的 / 2 石头 / 3 涂鸦 / 4 海尔 / 5 水电燃气 / 6 插件。</summary>
     [ObservableProperty] private int _thirdPartySetupTab;
 
     /// <summary>扫描进行中：设置页的「扫描」按钮据此置灰，避免重复发广播。</summary>
@@ -507,6 +507,52 @@ public partial class MainViewModel
     /// <summary>已登录后点「切换账号」暂时展开输入框。</summary>
     [ObservableProperty] private bool _roborockSwitchingAccount;
 
+    /// <summary>石头云端登录态是否已过期：抽屉顶部与设置页据此给出「重新授权」入口。</summary>
+    [ObservableProperty] private bool _roborockAuthExpired = ThirdPartyHub.Instance.RoborockAuthExpired;
+
+    /// <summary>当前打开详情的设备是不是石头设备（过期提示只对石头显示）。</summary>
+    public bool ShowDrawerRoborockAuthBanner =>
+        RoborockAuthExpired && DrawerDevice is { } device
+        && device.Did.StartsWith(RoborockProvider.Prefix, StringComparison.OrdinalIgnoreCase);
+
+    partial void OnRoborockAuthExpiredChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowDrawerRoborockAuthBanner));
+        OnPropertyChanged(nameof(ShowRoborockLoginForm));
+        OnPropertyChanged(nameof(ShowRoborockAccountCard));
+        if (value) RoborockLoginStatus = "登录已过期，重新获取验证码登录";
+    }
+
+    /// <summary>石头登录态在后台线程变化：切回 UI 线程刷新提示。</summary>
+    private void OnRoborockAuthChanged()
+    {
+        void Apply()
+        {
+            RoborockAuthExpired = ThirdPartyHub.Instance.RoborockAuthExpired;
+            if (RoborockAuthExpired) RoborockLoginStatus = "登录已过期，重新获取验证码登录";
+        }
+        if (Dispatcher.UIThread.CheckAccess()) Apply();
+        else Dispatcher.UIThread.Post(Apply);
+    }
+
+    /// <summary>从过期提示点「重新授权」：直接打开设置弹窗的石头页签并展开验证码登录（邮箱已回填）。</summary>
+    [RelayCommand]
+    private void ReauthorizeRoborock()
+    {
+        if (!DeveloperEntriesVisible) return;
+        IsTuyaGuideOpen = false;
+        if (MideaSwitchingAccount) CancelMideaAccountSwitch();
+        if (TuyaSwitchingAccount) CancelTuyaAccountSwitch();
+        ThirdPartySetupTab = 2;
+        RoborockAccount = ThirdPartyHub.Instance.RoborockAccount;
+        RoborockCode = "";
+        RoborockSwitchingAccount = false;
+        RoborockLoginStatus = RoborockAuthExpired ? "登录已过期，重新获取验证码登录" : "";
+        RefreshThirdPartyRows();
+        IsThirdPartySetupOpen = true;
+        _ = ThirdPartyHub.Instance.CheckRoborockAuthAsync(CancellationToken.None, force: true);
+    }
+
     [ObservableProperty] private string _roborockLoginStatus = string.IsNullOrEmpty(ThirdPartyHub.Instance.RoborockAccount)
         ? "未登录：登录一次即可接入石头扫地机 / 洗地机"
         : "";
@@ -515,9 +561,9 @@ public partial class MainViewModel
 
     public bool CanLoginRoborock => !RoborockLoggingIn;
 
-    public bool ShowRoborockLoginForm => !RoborockLoggedIn || RoborockSwitchingAccount;
+    public bool ShowRoborockLoginForm => !RoborockLoggedIn || RoborockSwitchingAccount || RoborockAuthExpired;
 
-    public bool ShowRoborockAccountCard => RoborockLoggedIn && !RoborockSwitchingAccount;
+    public bool ShowRoborockAccountCard => RoborockLoggedIn && !RoborockSwitchingAccount && !RoborockAuthExpired;
 
     partial void OnRoborockSendingCodeChanged(bool value) => OnPropertyChanged(nameof(CanSendRoborockCode));
 
@@ -542,7 +588,7 @@ public partial class MainViewModel
     [RelayCommand]
     private void StartRoborockAccountSwitch()
     {
-        RoborockLoginStatus = "";
+        RoborockLoginStatus = RoborockAuthExpired ? "登录已过期，重新获取验证码登录" : "";
         RoborockSwitchingAccount = true;
     }
 
@@ -551,7 +597,7 @@ public partial class MainViewModel
     {
         RoborockAccount = ThirdPartyHub.Instance.RoborockAccount;
         RoborockCode = "";
-        RoborockLoginStatus = "";
+        RoborockLoginStatus = RoborockAuthExpired ? "登录已过期，重新获取验证码登录" : "";
         RoborockSwitchingAccount = false;
     }
 
@@ -625,6 +671,7 @@ public partial class MainViewModel
             RoborockLoggedInAccount = account;
             RoborockLoggedIn = true;
             RoborockSwitchingAccount = false;
+            RoborockAuthExpired = false;
             await ScanThirdPartyInternalAsync(force: true);
         }
         catch (Exception ex)
@@ -966,9 +1013,11 @@ public partial class MainViewModel
     private List<MijiaDevice> ApplyThirdPartyProjection(string homeId)
     {
         if (!DeveloperEntriesVisible) return new List<MijiaDevice>();
+        var cloud = _allDevices.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
+        // 先把米家这边的设备身份同步过去：已在米家接入的石头不在第三方页重复出现
+        ThirdPartyHub.Instance.SetMijiaDevices(cloud);
         // 投影必须在 UI 线程上建：同一个 did 复用旧实例，SetDisplayName 会触发绑定更新
         var projected = ThirdPartyHub.Instance.BuildProjection(homeId);
-        var cloud = _allDevices.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
         _allDevices = cloud.Concat(projected).ToList();
         ApplyRoomOverrides(_allDevices);
         ApplyNameOverrides(_allDevices);
@@ -1149,7 +1198,7 @@ public partial class MainViewModel
         Log($"第三方设备「{item.Name}」归到「{value}」");
     }
 
-    /// <summary>顶部页签对应的品牌标识：0 格力 / 1 美的 / 2 石头 / 3 涂鸦 / 4 海尔；5 水电燃气不列设备。</summary>
+    /// <summary>顶部页签对应的品牌标识：0 格力 / 1 美的 / 2 石头 / 3 涂鸦 / 4 海尔；5 水电燃气、6 插件不列设备。</summary>
     private static string? SetupTabBrand(int tab) => tab switch
     {
         0 => "gree",
@@ -1160,7 +1209,14 @@ public partial class MainViewModel
         _ => null,
     };
 
-    partial void OnThirdPartySetupTabChanged(int value) => RefreshThirdPartyRows();
+    partial void OnThirdPartySetupTabChanged(int value)
+    {
+        RefreshThirdPartyRows();
+        if (value == 2 && DeveloperEntriesVisible)
+            _ = ThirdPartyHub.Instance.CheckRoborockAuthAsync(CancellationToken.None);
+        if (value == PluginSetupTabIndex && DeveloperEntriesVisible)
+            _ = LoadPluginMarketAsync(force: false);
+    }
 
     // ===== 第三方导航页：只放第三方设备，房间清单里不再出现「第三方」这一段 =====
 
@@ -1272,6 +1328,8 @@ public partial class MainViewModel
         if (TuyaSwitchingAccount) CancelTuyaAccountSwitch();
         RefreshThirdPartyRows();
         IsThirdPartySetupOpen = true;
+        if (ThirdPartySetupTab == PluginSetupTabIndex && DeveloperEntriesVisible)
+            _ = LoadPluginMarketAsync(force: false);
     }
 
     [RelayCommand]
@@ -1296,6 +1354,11 @@ public partial class MainViewModel
             ThirdPartyPendingCount = 0;
             ThirdPartyDeviceItems.Clear();
             ThirdPartyPendingItems.Clear();
+            // 插件市场属于开发模式功能：关掉开发模式时整页收起，重新打开再按需拉清单
+            PluginMarketItems.Clear();
+            PluginMarketStatus = "打开本页自动获取插件清单";
+            HasPluginMarketItems = false;
+            _pluginIndexLoaded = false;
             _allDevices = _allDevices.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
             OnPropertyChanged(nameof(HasThirdPartyDevices));
             OnPropertyChanged(nameof(HasThirdPartyPendingItems));

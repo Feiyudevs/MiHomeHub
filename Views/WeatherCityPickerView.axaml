@@ -188,6 +188,62 @@
             <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
+        <!-- 换城市弹窗里的「天气数据源」卡片：整块标题栏可点开配置和风 Key / Host -->
+        <Style Selector="Border.WeatherSourceCard">
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+        </Style>
+        <Style Selector="Button.WeatherSourceHead">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="10,9" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="11" Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WeatherSourceHead:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Border.WeatherSourceIcon">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.WeatherSourcePill">
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Padding" Value="9,4" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.WeatherSourcePill TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Border.WeatherSourceBody">
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="0,1,0,0" />
+            <Setter Property="Padding" Value="10,10,10,10" />
+        </Style>
+        <Style Selector="TextBlock.WeatherSourceLabel">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="Width" Value="54" />
+        </Style>
     </UserControl.Styles>
 
     <StackPanel>
@@ -277,7 +333,81 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
         </ScrollViewer>
-        <TextBlock Classes="WeatherHint"
-                   Text="全国省市县离线可搜；点一个候选才切换，天气读数来自 Open-Meteo" />
+        <TextBlock Classes="WeatherHint" Text="{Binding WeatherSourceHint}" />
+        <!-- 天气数据源：标题栏常显，点开在卡片内展开 Key / Host 配置 -->
+        <Border Classes="WeatherSourceCard" Margin="0,12,0,0">
+            <StackPanel>
+                <Button Classes="WeatherSourceHead"
+                        Command="{Binding WeatherSettings.ToggleOpenCommand}"
+                        ToolTip.Tip="配置自己的和风天气 API Key / Host">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Border Classes="WeatherSourceIcon">
+                            <Viewbox Width="14" Height="14" HorizontalAlignment="Center"
+                                     VerticalAlignment="Center">
+                                <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Data="{StaticResource GeoSliders}" />
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center"
+                                    Spacing="1">
+                            <TextBlock Text="天气数据源" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="{Binding WeatherSettings.SourceText}" FontSize="10.5"
+                                       Foreground="{DynamicResource Text3Brush}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <Border Grid.Column="2" Classes="WeatherSourcePill">
+                            <TextBlock Text="{Binding WeatherSettings.EntryText}" />
+                        </Border>
+                    </Grid>
+                </Button>
+                <Border Classes="WeatherSourceBody" IsVisible="{Binding WeatherSettings.IsOpen}">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="Auto,*">
+                            <TextBlock Classes="WeatherSourceLabel" Text="API Key" />
+                            <Grid Grid.Column="1">
+                                <TextBox Height="32" Padding="8,0,30,0" FontSize="11.5"
+                                         Text="{Binding WeatherSettings.ApiKey, Mode=TwoWay}"
+                                         PasswordChar="{Binding WeatherSettings.ApiKeyMask}"
+                                         Watermark="和风天气 API KEY" />
+                                <Button Classes="ThemeBtn" Width="24" Height="24" Padding="0"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        Margin="0,0,3,0" ToolTip.Tip="显示 / 隐藏密钥"
+                                        Command="{Binding WeatherSettings.ToggleShowApiKeyCommand}">
+                                    <Panel Width="12" Height="12">
+                                        <Path Stretch="Uniform"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoEye}"
+                                              IsVisible="{Binding !WeatherSettings.ShowApiKey}" />
+                                        <Path Stretch="Uniform"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoEyeOff}"
+                                              IsVisible="{Binding WeatherSettings.ShowApiKey}" />
+                                    </Panel>
+                                </Button>
+                            </Grid>
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,*">
+                            <TextBlock Classes="WeatherSourceLabel" Text="API Host" />
+                            <TextBox Grid.Column="1" Height="32" Padding="8,0" FontSize="11.5"
+                                     Text="{Binding WeatherSettings.ApiHost, Mode=TwoWay}"
+                                     Watermark="控制台「设置 → API Host」，可留空" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                       TextWrapping="Wrap" VerticalAlignment="Center"
+                                       Text="留空继续用 Open-Meteo，只保存在本机" />
+                            <Button Grid.Column="1" Classes="LinkBtn" FontSize="10.5" Margin="8,0,0,0"
+                                    Content="打开和风控制台"
+                                    ToolTip.Tip="获取 API Key 与 API Host"
+                                    Command="{Binding WeatherSettings.OpenConsoleCommand}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
     </StackPanel>
 </UserControl>

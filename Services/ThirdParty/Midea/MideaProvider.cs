@@ -30,6 +30,14 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
     public const string Prefix = "midea:";
 
     private const int MinReadIntervalMs = 30_000;
+    /// <summary>电源指令刚下发后的一小段确认窗口：期间查询不认 30 秒缓存，每次都问设备真实状态。</summary>
+    private const int PowerConfirmWindowMs = 6_000;
+    /// <summary>启动 / 暂停后最多等设备进入目标运行态（并回读出刚下发的程序）的时长。</summary>
+    private const int StartSettleMs = 6_000;
+    /// <summary>启停确认的查询间隔。</summary>
+    private const int StartSettlePollMs = 450;
+    /// <summary>启停后的确认窗口：期间轮询读路径不认 30 秒缓存，每次都问设备。</summary>
+    private const int StartFreshWindowMs = 8_000;
 
     private sealed class Entry
     {
@@ -73,6 +81,9 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
 
         public long LastReadAt { get; set; }
         public int Failures { get; set; }
+
+        /// <summary>到这个时刻（TickCount64）之前不认 30 秒读缓存：电源刚下发，等设备状态跟上时每次都问设备。</summary>
+        public long ForceFreshUntilMs { get; set; }
         public SemaphoreSlim Gate { get; } = new(1, 1);
     }
 
@@ -95,7 +106,24 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
     /// <summary>按需补扫的节流时间戳：读轮询别对一台离线设备每拍都扫一遍。</summary>
     private readonly ConcurrentDictionary<long, long> _lastRediscoverAt = new();
 
+    /// <summary>回读失败日志节流：同一台设备 60 秒内只记一条（带失败原因，排障时能直接看出卡在哪一步）。</summary>
+    private readonly ConcurrentDictionary<long, long> _lastReadFailLog = new();
+
+    private void LogReadFailure(Entry entry, Exception ex)
+    {
+        var id = entry.Info.DeviceId;
+        var now = Environment.TickCount64;
+        if (_lastReadFailLog.TryGetValue(id, out var last) && now - last < 60_000) return;
+        _lastReadFailLog[id] = now;
+        DesktopLog.Write($"midea read fail: device={id} type=0x{entry.Info.DeviceType:X2} " +
+            $"ip={entry.Info.Ip}:{entry.Info.Port} failures={entry.Failures} " +
+            $"err={ex.GetType().Name}: {ex.Message}");
+    }
+
     private const int RediscoverMinIntervalMs = 15_000;
+    /// <summary>用户指令触发的补扫间隔：一次没扫到就等一会儿再扫，别在两次点击之间连着扫两遍。</summary>
+    private const int RediscoverForceGapMs = 1_500;
+    private static long RediscoverGap(bool force) => force ? RediscoverForceGapMs : RediscoverMinIntervalMs;
     private static readonly TimeSpan RediscoverWindow = TimeSpan.FromMilliseconds(1200);
 
     public string DidPrefix => Prefix;
@@ -578,7 +606,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
         if (!long.TryParse(raw, out var id)) return null;
 
         var now = Environment.TickCount64;
-        if (!force && _lastRediscoverAt.TryGetValue(id, out var last) && now - last < RediscoverMinIntervalMs)
+        if (_lastRediscoverAt.TryGetValue(id, out var last) && now - last < RediscoverGap(force))
             return null;
 
         try
@@ -588,14 +616,15 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
             {
                 if (_entries.TryGetValue(id, out entry)) return entry;
                 var current = Environment.TickCount64;
-                if (!force && _lastRediscoverAt.TryGetValue(id, out var lastAt) && current - lastAt < RediscoverMinIntervalMs)
+                if (_lastRediscoverAt.TryGetValue(id, out var lastAt) && current - lastAt < RediscoverGap(force))
                     return null;
                 _lastRediscoverAt[id] = current;
 
                 var hosts = new List<string>(ManualHosts());
                 if (_knownHosts.TryGetValue(id, out var knownIp) && !string.IsNullOrWhiteSpace(knownIp))
                     hosts.Insert(0, knownIp);
-                var found = await MideaDiscovery.ScanAsync(RediscoverWindow, hosts, ct);
+                // 只等这一台的回包：收到就返回（同网段一般几十毫秒），不用白等满 1.2 秒窗口
+                var found = await MideaDiscovery.ScanAsync(RediscoverWindow, hosts, ct, stopOnDeviceId: id);
                 ApplyScanResults(found);
             }
             finally
@@ -674,7 +703,22 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
         {
             // 缓存里还挂着、本轮却还没扫到：先补扫一次；仍然找不到就按离线算，别让卡片假装在线还能点
             entry = await EnsureEntryAsync(deviceId, force: false, ct);
-            if (entry == null) return new DeviceSnapshot { Online = false };
+            if (entry == null)
+            {
+                var missId = long.TryParse(deviceId.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+                    ? deviceId[Prefix.Length..] : deviceId, out var parsed) ? parsed : 0;
+                if (missId > 0)
+                {
+                    var now = Environment.TickCount64;
+                    if (!_lastReadFailLog.TryGetValue(missId, out var lastMiss) || now - lastMiss >= 60_000)
+                    {
+                        _lastReadFailLog[missId] = now;
+                        _knownHosts.TryGetValue(missId, out var known);
+                        DesktopLog.Write($"midea read fail: device={missId} 局域网未发现（上次地址 {known ?? "无"}，可能已换 IP 或休眠）");
+                    }
+                }
+                return new DeviceSnapshot { Online = false };
+            }
         }
         // 只识别品类的电器没有接协议：不发报文、不判离线，卡片上认出是什么就够了
         if (MideaDeviceCatalog.IsIdentificationOnly(entry.Info.DeviceType))
@@ -692,7 +736,9 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
         try
         {
             var now = Environment.TickCount64;
-            if (entry.Snapshot != null && now - entry.LastReadAt < MinReadIntervalMs) return entry.Snapshot;
+            // 电源刚下发后的确认窗口里不认缓存：每次都问一下设备，拿到真实状态
+            if (entry.Snapshot != null && now >= entry.ForceFreshUntilMs && now - entry.LastReadAt < MinReadIntervalMs)
+                return entry.Snapshot;
 
             // 空调 / 冰箱 / 家电是三套命令体：按发现回包里的型号码分流。
             // 0xCA 是冰箱不是空调，拿空调 0x41 查询帧去问它永远收不到回包，会被一直判离线
@@ -759,15 +805,31 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
             }
             if (MideaApplianceKindOf.FromDeviceType(entry.Info.DeviceType) is { } kind)
             {
-                await WriteApplianceCoreAsync(entry, kind, command, ct);
+                try
+                {
+                    await WriteApplianceCoreAsync(entry, kind, command, ct);
+                }
+                catch
+                {
+                    // 没等到回包不等于设备没执行（刚通电时控制回包可能超时 / 丢）：别让失败前的旧快照顶着，
+                    // 接下来几秒读路径不认缓存，每次都问设备真实状态，免得设备已经开着、界面还停在关着
+                    if (command.Kind is ThirdPartyCommandKind.Power or ThirdPartyCommandKind.Start or ThirdPartyCommandKind.StartParams)
+                    {
+                        entry.LastReadAt = 0;
+                        entry.ForceFreshUntilMs = Environment.TickCount64
+                            + (command.Kind == ThirdPartyCommandKind.Power ? PowerConfirmWindowMs : StartFreshWindowMs);
+                    }
+                    throw;
+                }
                 entry.Failures = 0; // 指令已成功送达：此前偶发回读失败不应累计成离线
                 return;
             }
             if (entry.Info.DeviceType == (int)MideaDeviceType.Refrigerator)
                 throw new NotSupportedException("美的冰箱暂不支持远程控制，当前只展示状态");
 
-            // 控制报文是全量状态：先读一次，读不到就别下发，避免把没动的字段写成 0
-            await ReadCoreAsync(entry, ct, force: true);
+            // 控制报文是全量状态：手头没有近 30 秒的缓存状态时才先读一次，读不到就别下发（避免把没动的字段写成 0）
+            if (entry.State is null || Environment.TickCount64 - entry.LastReadAt >= MinReadIntervalMs)
+                await ReadCoreAsync(entry, ct, force: true);
             var state = entry.State ?? throw new MideaProtocolException("没有读到当前状态，已取消下发");
 
             switch (command.Kind)
@@ -855,6 +917,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
             entry.Client?.Dispose();
             entry.Client = null;
             entry.Failures++;
+            LogReadFailure(entry, ex);
             // 失败也按最小读取间隔节流：离线后每隔 30 秒才重新连一次，别每一拍都去撞一台连不上的设备
             entry.LastReadAt = Environment.TickCount64;
             if (force) throw;
@@ -1196,40 +1259,98 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
         await entry.Client.SendFrameAsync(frame, phase, ct);
     }
 
+    /// <summary>问一次家电状态：连上先学协议版本，再按品类发查询，只解析不写进条目（由调用方决定落下还是继续等）。</summary>
+    private async Task<MideaApplianceState> QueryApplianceStateAsync(
+        Entry entry, MideaApplianceKind kind, CancellationToken ct)
+    {
+        entry.Client ??= await ConnectApplianceAsync(entry, ct);
+
+        var frame = MideaFrame.Build((MideaDeviceType)entry.Info.DeviceType, MideaFrameType.Query,
+            MideaApplianceCommand.QueryBody(kind), entry.ProtocolVersion, appendMessageIdCrc: false);
+        var reply = await entry.Client.SendFrameAsync(frame, "appliance-query", ct);
+
+        // 控制指令刚发完时设备可能先吐来上一帧 ACK / 主动上报，不能把它当查询失败把设备判离线；
+        // 最多丢几帧，等到真正的状态回包再解析。
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            if (MideaFrame.TryParseAppliance(reply, out _, out var payload)
+                && MideaApplianceCommand.TryParseState(kind, payload, out var parsed))
+                return parsed;
+            if (attempt == 3) break;
+            reply = await entry.Client.ReadFrameAsync(ct);
+        }
+        throw new MideaProtocolException("状态回包解析失败");
+    }
+
+    /// <summary>把读到的家电状态落进条目与快照。</summary>
+    private DeviceSnapshot PublishApplianceState(Entry entry, MideaApplianceKind kind, MideaApplianceState state)
+    {
+        // 回读一律照设备实际报回来的算：不拿目标态盖住真实状态
+        entry.Appliance = state;
+        entry.Snapshot = ApplianceSnapshot(entry, kind, state);
+        entry.LastReadAt = Environment.TickCount64;
+        entry.Failures = 0;
+        return entry.Snapshot;
+    }
+
+    /// <summary>
+    /// 启动 / 暂停后等设备真正切到目标运行态（并回读出刚下发的程序）：
+    /// 洗衣机点完启动要过一两秒才进运行态，中间几拍状态回包还会先报待机 / 旧程序，
+    /// 半路拍的旧状态会把面板与状态卡打回原样。最多等 <see cref="StartSettleMs"/>，等不到就按最后读到的真实状态落定。
+    /// </summary>
+    private async Task SettleApplianceAfterStartAsync(
+        Entry entry, MideaApplianceKind kind, bool expectRunning, int? expectedProgram, CancellationToken ct)
+    {
+        // 接下来几拍的轮询也不认 30 秒缓存：每次都问设备，读完就能对上
+        entry.ForceFreshUntilMs = Environment.TickCount64 + StartFreshWindowMs;
+        var deadline = Environment.TickCount64 + StartSettleMs;
+        MideaApplianceState? last = null;
+        var polls = 0;
+        while (true)
+        {
+            await Task.Delay(StartSettlePollMs, ct);
+            polls++;
+            try
+            {
+                var state = await QueryApplianceStateAsync(entry, kind, ct);
+                last = state;
+                var switched = expectRunning
+                    ? state.Running || state.StatusText is "已暂停" or "已完成" or "故障"
+                    : !state.Running;
+                // 设备可能把某些程序归一成另一个编号：运行态切过去后再多看两拍程序，仍对不上就认运行态
+                var programOk = expectedProgram is null
+                    || ExtraNullable(state, "program") == expectedProgram || polls >= 4;
+                if (switched && programOk)
+                {
+                    PublishApplianceState(entry, kind, state);
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is TimeoutException or MideaProtocolException or System.IO.IOException)
+            {
+                entry.Client?.Dispose();
+                entry.Client = null;
+                // 这一拍没读到：下一拍再试，不把已经发出的启停指令当失败
+            }
+            if (Environment.TickCount64 >= deadline) break;
+        }
+        if (last != null)
+        {
+            PublishApplianceState(entry, kind, last);
+            return;
+        }
+        // 一直没读到：别让旧快照顶着 30 秒，下一拍轮询立刻去问设备
+        entry.LastReadAt = 0;
+    }
+
     /// <summary>家电（洗衣机 / 干衣机 / 蒸烤箱）读状态：连上先学协议版本，再按品类发查询。</summary>
     private async Task<DeviceSnapshot> ReadApplianceCoreAsync(
         Entry entry, MideaApplianceKind kind, CancellationToken ct, bool force = false, bool countFailure = true)
     {
         try
         {
-            entry.Client ??= await ConnectApplianceAsync(entry, ct);
-
-            var frame = MideaFrame.Build((MideaDeviceType)entry.Info.DeviceType, MideaFrameType.Query,
-                MideaApplianceCommand.QueryBody(kind), entry.ProtocolVersion, appendMessageIdCrc: false);
-            var reply = await entry.Client.SendFrameAsync(frame, "appliance-query", ct);
-
-            // 控制指令刚发完时设备可能先吐来上一帧 ACK / 主动上报，不能把它当查询失败把设备判离线；
-            // 最多丢几帧，等到真正的状态回包再解析。
-            MideaApplianceState? state = null;
-            for (var attempt = 0; attempt < 4; attempt++)
-            {
-                if (MideaFrame.TryParseAppliance(reply, out _, out var payload)
-                    && MideaApplianceCommand.TryParseState(kind, payload, out var parsed))
-                {
-                    state = parsed;
-                    break;
-                }
-                if (attempt == 3) break;
-                reply = await entry.Client.ReadFrameAsync(ct);
-            }
-            if (state is null)
-                throw new MideaProtocolException("状态回包解析失败");
-
-            entry.Appliance = state;
-            entry.Snapshot = ApplianceSnapshot(entry, kind, state);
-            entry.LastReadAt = Environment.TickCount64;
-            entry.Failures = 0;
-            return entry.Snapshot;
+            var state = await QueryApplianceStateAsync(entry, kind, ct);
+            return PublishApplianceState(entry, kind, state);
         }
         catch (Exception ex) when (ex is TimeoutException or MideaProtocolException or System.IO.IOException)
         {
@@ -1241,6 +1362,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
                 throw;
             }
             entry.Failures++;
+            LogReadFailure(entry, ex);
             // 失败也按最小读取间隔节流：离线后每隔 30 秒才重新连一次，别每一拍都去撞一台连不上的设备
             entry.LastReadAt = Environment.TickCount64;
             if (force) throw;
@@ -1286,13 +1408,9 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
                     MideaApplianceCommand.PowerBody(kind, power), entry.ProtocolVersion,
                     appendMessageIdCrc: false);
                 await entry.Client.SendFrameAsync(frame, "appliance-power", ct);
-                if (entry.Appliance is { } state)
-                {
-                    state.ApplyPower(power);
-                    entry.Snapshot = ApplianceSnapshot(entry, kind, state);
-                }
-                await Task.Delay(350, ct);
-                await RefreshApplianceAsync(entry, kind, ct);
+                // 指令回包到了就算送达：不在这里再等 350ms 加一次完整状态查询才返回（连点第二下不用排在后面）。
+                // 不改写快照里的电源态：设备真实状态由调用方紧接着的回读确认，窗口内读路径不认缓存、每次都问设备
+                entry.ForceFreshUntilMs = Environment.TickCount64 + PowerConfirmWindowMs;
                 break;
             }
 
@@ -1355,9 +1473,9 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
                 var frame = MideaFrame.Build((MideaDeviceType)entry.Info.DeviceType,
                     MideaFrameType.Control, body, entry.ProtocolVersion, appendMessageIdCrc: false);
                 await entry.Client.SendFrameAsync(frame, "appliance-start", ct);
+                var expectProgram = flushPending && start ? pending?.Program : null;
                 if (flushPending) entry.PendingParams = null;
-                await Task.Delay(350, ct);
-                await RefreshApplianceAsync(entry, kind, ct);
+                await SettleApplianceAfterStartAsync(entry, kind, start, expectProgram, ct);
                 break;
             }
 
@@ -1403,8 +1521,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
                 }
 
                 entry.PendingParams = null;
-                await Task.Delay(350, ct);
-                await RefreshApplianceAsync(entry, kind, ct);
+                await SettleApplianceAfterStartAsync(entry, kind, true, program, ct);
                 break;
             }
 
@@ -1638,6 +1755,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
                 throw;
             }
             entry.Failures++;
+            LogReadFailure(entry, ex);
             // 失败也按最小读取间隔节流：离线后每隔 30 秒才重新连一次，别每一拍都去撞一台连不上的设备
             entry.LastReadAt = Environment.TickCount64;
             if (force) throw;
@@ -1992,6 +2110,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
             entry.Client?.Dispose();
             entry.Client = null;
             entry.Failures++;
+            LogReadFailure(entry, ex);
             // 失败也按最小读取间隔节流：离线后每隔 30 秒才重新连一次，别每一拍都去撞一台连不上的设备
             entry.LastReadAt = Environment.TickCount64;
             if (force) throw;
@@ -2033,6 +2152,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
             entry.Client?.Dispose();
             entry.Client = null;
             entry.Failures++;
+            LogReadFailure(entry, ex);
             // 失败也按最小读取间隔节流：离线后每隔 30 秒才重新连一次，别每一拍都去撞一台连不上的设备
             entry.LastReadAt = Environment.TickCount64;
             if (force) throw;

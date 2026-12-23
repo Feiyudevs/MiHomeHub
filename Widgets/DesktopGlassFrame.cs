@@ -46,6 +46,12 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>拖动 / 拉伸降载中：磨砂与投影已摘掉，宿主窗口留在原地不再跟随。</summary>
     private bool _dragLite;
 
+    /// <summary>贴桌面后的低频自检：把「没有任何消息可听」时丢掉的磨砂补回来（见 <see cref="OnHealthTick"/>）。</summary>
+    private DispatcherTimer? _healthTimer;
+    private const int HealthTickMs = 2000;
+    /// <summary>上一次自检时卡片是否被别的窗口整块盖住（用来抓「盖住→露出」的跳变）。</summary>
+    private bool _wasCovered;
+
     /// <param name="window">卡片窗本身。</param>
     /// <param name="card">承载底色的 Border：圆角由这里统一写，保证和宿主裁切一致。</param>
     /// <param name="handle">当前窗口句柄（可能尚未创建，所以是委托）。</param>
@@ -153,6 +159,7 @@ internal sealed class DesktopGlassFrame : IDisposable
             };
             _host.SetBlur(DesktopPalette.GlassOn(DesktopHost.Look) ? GlassBlurDip : 0f);
             // 等磨砂宿主拿到 HWND 后再创建投影。
+            StartHealth();
             return true;
         }
         catch (Exception ex)
@@ -331,6 +338,7 @@ internal sealed class DesktopGlassFrame : IDisposable
 
     private void ReleaseHosts()
     {
+        StopHealth();
         ReleaseShadow();
         _retryShadowAt = 0;
         try { _host?.Dispose(); } catch { /* 关闭过程中宿主可能已销毁 */ }
@@ -530,7 +538,110 @@ internal sealed class DesktopGlassFrame : IDisposable
     public void Dispose()
     {
         _closed = true;
+        StopHealth();
         _window.ScalingChanged -= OnCardScalingChanged;
         ReleaseHosts();
+    }
+
+    // ================= 低频自检（毛玻璃自愈） =================
+
+    /// <summary>
+    /// 每 2s 对账一次磨砂宿主。贴桌面卡片收不到的消息/丢掉的采样都在这里兜住：
+    /// <list type="bullet">
+    /// <item>被系统 cloak 时摘掉内容、恢复后没人再发消息 → <see cref="SyncHostOnly"/> 会重新打开内容；</item>
+    /// <item>宿主被 60s 回收真隐藏过 → Sync 重新显示并重采背景；</item>
+    /// <item>材质首次建图偶发失败（没有磨砂、只剩半透明裸底）→ <see cref="GlassBackdropHost.EnsureMaterial"/> 补建；</item>
+    /// <item>被别的窗口整块盖住后重新露出 → DWM 停了 host backdrop 采样，补采一次背景。</item>
+    /// </list>
+    /// 几何没变时 Sync 不写窗口位置，不会触发 DWM 重采。
+    /// </summary>
+    private void StartHealth()
+    {
+        if (_healthTimer != null) return;
+        _healthTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(HealthTickMs) };
+        _healthTimer.Tick += OnHealthTick;
+        _healthTimer.Start();
+    }
+
+    private void StopHealth()
+    {
+        if (_healthTimer == null) return;
+        _healthTimer.Tick -= OnHealthTick;
+        _healthTimer.Stop();
+        _healthTimer = null;
+    }
+
+    private void OnHealthTick(object? sender, EventArgs e)
+    {
+        if (_closed || _dragLite || _host is null || !UsesNativeGlass) return;
+        if (!DesktopEmbed.SystemEffectsEnabled) return;
+
+        var h = _handle();
+        if (h == nint.Zero) return;
+        if (!SyncHostOnly()) return;
+
+        _host.EnsureMaterial();
+
+        // 投影宿主若被 60s 回收藏掉了，补派一次（正常情况下不碰投影窗口，避免每拍 SetWindowPos）
+        if (_shadow is not null)
+        {
+            var sh = _shadow.WindowHandle;
+            if (sh == nint.Zero || !DesktopNative.IsWindowVisible(sh))
+                SyncShadow(CardScale(h), seat: false);
+        }
+
+        var covered = IsCoveredByOtherWindow(h);
+        if (_wasCovered && !covered)
+        {
+            _host.RefreshBackdropSampling("uncovered");
+            DesktopLog.Write($"[{_tag}] 被遮挡后重新露出，已重采玻璃背景");
+        }
+        _wasCovered = covered;
+    }
+
+    /// <summary>只对账磨砂宿主（不碰投影层）。可见性 / cloak 判断与 <see cref="Sync"/> 一致。</summary>
+    private bool SyncHostOnly()
+    {
+        if (_closed || _dragLite || _host is null) return false;
+        var h = _handle();
+        if (h == nint.Zero) return false;
+        if (!DesktopNative.IsWindowVisible(h)) return false;
+        if (DesktopNative.DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, out var cloaked, sizeof(int)) == 0
+            && cloaked != 0) return false;
+        if (!DesktopNative.GetWindowRect(h, out var r) || r.Right <= r.Left || r.Bottom <= r.Top) return false;
+        return _host.Sync(h, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
+            CardScale(h), RadiusDip, 0u);
+    }
+
+    /// <summary>卡片是否被别的窗口整块盖住：取 5 个采样点，全部命中别的窗口才算（局部重叠不误判）。</summary>
+    private static bool IsCoveredByOtherWindow(nint card)
+    {
+        if (!DesktopNative.GetWindowRect(card, out var r)) return false;
+        var w = r.Right - r.Left;
+        var ht = r.Bottom - r.Top;
+        if (w <= 8 || ht <= 8) return false;
+        ReadOnlySpan<(int X, int Y)> pts =
+        [
+            (r.Left + w / 2, r.Top + ht / 2),
+            (r.Left + w / 4, r.Top + ht / 4),
+            (r.Left + w * 3 / 4, r.Top + ht / 4),
+            (r.Left + w / 4, r.Top + ht * 3 / 4),
+            (r.Left + w * 3 / 4, r.Top + ht * 3 / 4),
+        ];
+        foreach (var (x, y) in pts)
+        {
+            var hit = DesktopNative.WindowFromPoint(new DesktopNative.POINT { X = x, Y = y });
+            if (hit == nint.Zero) return false;
+            var root = DesktopNative.GetAncestor(hit, DesktopNative.GA_ROOT);
+            if ((root == nint.Zero ? hit : root) == card) return false;
+        }
+        return true;
+    }
+
+    /// <summary>窗口样式被系统重置后补重申一次 host backdrop 采样（不销毁合成树）。</summary>
+    internal void ReassertSampling()
+    {
+        if (_closed || _host is null) return;
+        try { _host.ReassertHostBackdropBrush(); } catch { /* 重申失败最多磨砂晚一拍 */ }
     }
 }

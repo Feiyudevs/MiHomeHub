@@ -15,8 +15,12 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using CommunityToolkit.Mvvm.Input;
+using MiHomeHub.Controls;
 using MiHomeHub.FloorPlan;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.Weather;
 using MiHomeHub.ViewModels;
 using Path = Avalonia.Controls.Shapes.Path;
 
@@ -55,6 +59,16 @@ public partial class FloorPlanOverviewView : UserControl
     private bool _showDoors = true;
     private bool _lock25D;
     private double _ceilingHeight;
+
+    /// <summary>跟随日出日落自动切换昼夜（网页设置里的开关，落盘在 app.json）。</summary>
+    private bool _autoTheme;
+    /// <summary>自动模式下手动切过一次：到这个时刻（下一次日出 / 日落）之前先按手动的来。</summary>
+    private DateTime? _autoThemeOverrideUntil;
+    private DateTime _lastAutoThemeCheck = DateTime.MinValue;
+    private string _sunriseText = "";
+    private string _sunsetText = "";
+    /// <summary>昼夜模式：day 白天 / night 夜晚 / auto 跟随日出日落。</summary>
+    private string _themeMode = "night";
 
     private string _deviceSignature = "";
     private string _curtainSignature = "";
@@ -125,6 +139,24 @@ public partial class FloorPlanOverviewView : UserControl
         _document = RestoreSavedPlan();
         _scene = _document.ToScene();
         RestoreTogglePrefs();
+        // 每次进入 3D 总览默认先跟随自动（昼夜按日出日落、天气按实况），手动切换只在当次生效。
+        AppSettingsStore.SetFloorPlanAutoTheme(true);
+        _autoTheme = true;
+        _night = ComputeAutoNight(DateTime.Now);
+        _themeMode = "auto";
+        ThemePicker.Options = ThemeModes.Select(m => new OptionItem { Label = m.MenuLabel, ShortLabel = m.ShortLabel, Value = m.Key }).ToList();
+        ThemePicker.SelectedValue = _themeMode;
+        ThemePicker.Command = new RelayCommand<object>(value =>
+        {
+            if (value is string mode) SetThemeMode(mode);
+        });
+        WeatherPicker.Options = WeatherScenes.Select(m => new OptionItem { Label = m.MenuLabel, ShortLabel = m.ShortLabel, Value = m.Key }).ToList();
+        _weatherIndex = Math.Max(0, Array.FindIndex(WeatherScenes, item => item.Key == _weatherMode));
+        WeatherPicker.SelectedValue = _weatherMode;
+        WeatherPicker.Command = new RelayCommand<object>(value =>
+        {
+            if (value is string mode) SetWeatherMode(mode);
+        });
 
         _ceilingHeight = AppSettingsStore.FloorPlanCeiling;
 
@@ -134,12 +166,18 @@ public partial class FloorPlanOverviewView : UserControl
             UpdateTopBleed();
         };
 
-        _syncTimer.Tick += (_, _) => SyncStates();
+        _syncTimer.Tick += (_, _) =>
+        {
+            SyncStates();
+            ApplyAutoTheme();
+            if (_weatherMode == "auto") _ = RefreshAutoWeatherAsync();
+        };
 
         Loaded += (_, _) =>
         {
             UpdateHeader();
-            UpdateThemeUi();
+            ApplyAutoTheme(force: true);
+            if (_weatherMode == "auto") _ = RefreshAutoWeatherAsync(force: true);
             _syncTimer.Start();
             Refresh();
         };
@@ -203,12 +241,23 @@ public partial class FloorPlanOverviewView : UserControl
         _toolbarFullWidth = width + ToolbarStack.Spacing * (count - 1) + CapsuleChrome;
     }
 
-    /// <summary>收起工作区时调用：把网页画布先收起来，下次显示不用重建。</summary>
+    /// <summary>收起工作区时调用：彻底关掉 3D 画布的 WebView2 和内部浏览器进程，下次进入再重新创建。</summary>
     public void ReleaseCaches()
     {
         _syncTimer.Stop();
         _bleedTimer.Stop();
-        if (_web is not null) _web.IsVisible = false;
+        DestroyWeb();
+    }
+
+    private void DestroyWeb()
+    {
+        if (_web is null) return;
+        var web = _web;
+        _web = null;
+        _webOpened = false;
+        _webLoaded = false;
+        web.Shutdown();
+        SceneHost.Children.Remove(web);
     }
 
     /// <summary>每次切回本页都补一次：把隐藏期间的改动推给网页，再对齐一次真机状态。</summary>
@@ -216,7 +265,8 @@ public partial class FloorPlanOverviewView : UserControl
     {
         _syncTimer.Start();
         UpdateHeader();
-        UpdateThemeUi();
+        ApplyAutoTheme(force: true);
+        UpdateWeatherUi();
         var web = ShowWeb();
         // 展馆开着时画面还是展馆：编辑器那边推来的户型先记在 _document 里，
         // 等退出展馆时 CloseGallery 再用它切回户型，别在半路把展馆页面顶掉。
@@ -265,6 +315,10 @@ public partial class FloorPlanOverviewView : UserControl
         view.ViewLoaded += (_, _) => OnWebLoaded();
         view.ViewToggleChanged += OnWebViewToggleChanged;
         view.CeilingHeightChanged += OnWebCeilingChanged;
+        view.AutoThemeChanged += OnWebAutoThemeChanged;
+        view.ThemeModeChanged += OnWebThemeModeChanged;
+        view.WeatherModeChanged += OnWebWeatherModeChanged;
+        view.AutoWeatherChanged += OnWebAutoWeatherChanged;
         view.RealControlChanged += OnWebRealControlChanged;
         view.ExitGalleryRequested += (_, _) =>
         {
@@ -281,7 +335,12 @@ public partial class FloorPlanOverviewView : UserControl
         var web = EnsureWeb();
         web.SetPreviewOnly(_galleryOpen || IsDefaultPlan);
 
+        RefreshSunTexts(DateTime.Now);
+        web.SetThemeMode(_themeMode, _night);
         web.SetNight(_night);
+        web.SetWeather(_weather, _weatherMode);
+        web.SetAutoWeather(_weatherMode == "auto", _autoWeatherDesc, _weather);
+        web.SetAutoTheme(_autoTheme, _sunriseText, _sunsetText);
         web.SetDevicesVisible(_showDevices);
         web.SetLabelsVisible(_showLabels);
         web.SetDoorsVisible(_showDoors);
@@ -299,6 +358,7 @@ public partial class FloorPlanOverviewView : UserControl
             UpdateTopBleed(animateBase: false);
             if (openFirst is not null) openFirst(web);
             else if (_livePreview && _document is not null) web.OpenLiveDocument(_document);
+            else if (_galleryOpen) web.OpenGallery();
             else web.OpenPlan(CurrentPlanName);
             _webOpened = true;
         }
@@ -502,19 +562,264 @@ public partial class FloorPlanOverviewView : UserControl
         AppSettingsStore.SetFloorPlanLock25D(_lock25D);
     }
 
-    private void OnThemePressed(object? sender, PointerPressedEventArgs e)
+    private static readonly (string Key, string Label, string MenuLabel, string ShortLabel)[] ThemeModes =
     {
-        e.Handled = true;
-        _night = !_night;
+        ("day", "白天", "白天", "白天"),
+        ("night", "夜晚", "夜晚", "夜晚"),
+        ("auto", "自动", "跟随日出日落", "日出日落"),
+    };
+
+    /// <summary>顶栏「昼夜」：白天 / 夜晚 / 跟随日出日落；自动按所在城市日出日落切换。</summary>
+    private void SetThemeMode(string mode)
+    {
+        mode = mode is "day" or "night" or "auto" ? mode : "night";
+        _themeMode = mode;
+        var auto = mode == "auto";
+        if (_autoTheme != auto)
+        {
+            _autoTheme = auto;
+            AppSettingsStore.SetFloorPlanAutoTheme(auto);
+        }
+        _autoThemeOverrideUntil = null;
+        if (auto)
+        {
+            var now = DateTime.Now;
+            RefreshSunTexts(now);
+            _night = ComputeAutoNight(now);
+        }
+        else
+        {
+            _night = mode == "night";
+        }
         UpdateThemeUi();
-        _web?.SetNight(_night);
+        _web?.SetThemeMode(_themeMode, _night);
+        _web?.SetAutoTheme(_autoTheme, _sunriseText, _sunsetText);
         UpdateTopBleed(animateBase: true);
     }
 
     private void UpdateThemeUi()
     {
-        ThemeText.Text = _night ? "夜晚" : "白天";
-        ThemeIcon.Data = _night ? PreviewIcons.PanelMoonIcon : PreviewIcons.PanelSunIcon;
+        var auto = _themeMode == "auto";
+        if (!Equals(ThemePicker.SelectedValue, _themeMode)) ThemePicker.SelectedValue = _themeMode;
+        ToolTip.SetTip(ThemePicker, auto
+            ? _sunriseText.Length > 0 && _sunsetText.Length > 0
+                ? $"跟随日出日落（日出 {_sunriseText} · 日落 {_sunsetText}），当前{(_night ? "夜晚" : "白天")}"
+                : $"跟随日出日落，当前{(_night ? "夜晚" : "白天")}"
+            : "选择昼夜：白天 / 夜晚 / 跟随日出日落");
+    }
+
+    /// <summary>网页设置菜单里切了「跟随日出日落」：切到自动或退回当前手动模式。</summary>
+    private void OnWebAutoThemeChanged(bool on)
+    {
+        SetThemeMode(on ? "auto" : (_night ? "night" : "day"));
+    }
+
+    private void OnWebThemeModeChanged(string mode) => SetThemeMode(mode);
+
+    // ===================== 天气场景（晴 / 雨 / 雪 / 自动） =====================
+
+    private static readonly (string Key, string Label, string MenuLabel, string ShortLabel)[] WeatherScenes =
+    {
+        ("clear", "晴", "晴天", "晴天"),
+        ("rain", "雨", "下雨", "下雨"),
+        ("snow", "雪", "下雪", "下雪"),
+        ("auto", "自动", "跟随当前天气", "当前天气"),
+    };
+
+    /// <summary>顶栏「天气」：默认跟随当前天气，也可手动选晴天 / 下雨 / 下雪。</summary>
+    private string _weatherMode = "auto";
+    private string _weather = "clear";
+    private int _weatherIndex;
+    private bool _autoWeatherBusy;
+    private DateTime _lastAutoWeatherCheck = DateTime.MinValue;
+    private string _autoWeatherDesc = "";
+
+    /// <summary>顶栏「天气」：下拉选择晴天 / 下雨 / 下雪 / 跟随当前天气；自动跟随当前城市实况。</summary>
+
+    private void SetWeatherMode(string mode)
+    {
+        mode = mode is "clear" or "rain" or "snow" or "auto" ? mode : "clear";
+        _weatherMode = mode;
+        _weatherIndex = Math.Max(0, Array.FindIndex(WeatherScenes, item => item.Key == mode));
+        if (mode == "auto")
+        {
+            _weather = "clear";
+            _autoWeatherDesc = "";
+            UpdateWeatherUi();
+            _web?.SetWeather(_weather, _weatherMode);
+            _ = RefreshAutoWeatherAsync(force: true);
+        }
+        else
+        {
+            _weather = mode;
+            UpdateWeatherUi();
+            _web?.SetWeather(_weather, _weatherMode);
+        }
+    }
+
+    private void OnWebWeatherModeChanged(string mode) => SetWeatherMode(mode);
+
+    private void OnWebAutoWeatherChanged(bool on)
+    {
+        SetWeatherMode(on ? "auto" : (_weather is "rain" or "snow" ? _weather : "clear"));
+    }
+
+    private void UpdateWeatherUi()
+    {
+        var mode = WeatherScenes[_weatherIndex];
+        if (!Equals(WeatherPicker.SelectedValue, _weatherMode)) WeatherPicker.SelectedValue = _weatherMode;
+        if (mode.Key == "auto")
+        {
+            var current = WeatherScenes.FirstOrDefault(item => item.Key == _weather).Label;
+            var desc = _autoWeatherDesc.Length > 0 ? _autoWeatherDesc : current;
+            ToolTip.SetTip(WeatherPicker, $"跟随当前天气（当前：{desc}）");
+        }
+        else
+        {
+            ToolTip.SetTip(WeatherPicker, $"选择天气：晴天 / 下雨 / 下雪 / 跟随当前天气，当前：{mode.Label}");
+        }
+        _web?.SetAutoWeather(_weatherMode == "auto", _autoWeatherDesc, _weather);
+    }
+
+    /// <summary>自动模式：取当前家庭城市的实况天气（共享天气缓存），把 WMO 代码映射成 晴 / 雨 / 雪。</summary>
+    private async Task RefreshAutoWeatherAsync(bool force = false)
+    {
+        if (_weatherMode != "auto" || _autoWeatherBusy) return;
+        var now = DateTime.Now;
+        if (!force && now - _lastAutoWeatherCheck < TimeSpan.FromMinutes(5)) return;
+        _lastAutoWeatherCheck = now;
+        _autoWeatherBusy = true;
+        try
+        {
+            var city = WeatherCityStore.Load(AppSettingsStore.HomeId);
+            var forecast = await WeatherData.GetForecastAsync(city.Lat, city.Lon);
+            if (forecast is null) return;
+            var scene = WeatherSceneFromCode(forecast.CurrentCode);
+            var desc = WeatherData.Describe(forecast.CurrentCode);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_weatherMode != "auto") return;
+                _autoWeatherDesc = desc;
+                if (_weather != scene)
+                {
+                    _weather = scene;
+                    _web?.SetWeather(_weather, _weatherMode);
+                }
+                UpdateWeatherUi();
+            });
+        }
+        catch
+        {
+            // 天气拉取失败：保留上一次结果，过一会儿再试
+        }
+        finally
+        {
+            _autoWeatherBusy = false;
+        }
+    }
+
+    private static string WeatherSceneFromCode(int code)
+    {
+        if (code is 71 or 73 or 75 or 77 or 85 or 86) return "snow";
+        if ((code >= 51 && code <= 67) || code is 80 or 81 or 82 || code >= 95) return "rain";
+        return "clear";
+    }
+
+    /// <summary>
+    /// 日出日落自动切换：网页开着时按当前城市坐标与本地时间算昼夜，到点翻主题；
+    /// 手动切过一次就先让到下一次日出 / 日落。
+    /// </summary>
+    private void ApplyAutoTheme(bool force = false)
+    {
+        // 实时预览窗里也可能改了开关：以落盘值为准
+        var saved = AppSettingsStore.FloorPlanAutoTheme;
+        if (saved != _autoTheme)
+        {
+            _autoTheme = saved;
+            _autoThemeOverrideUntil = null;
+            _themeMode = saved ? "auto" : (_night ? "night" : "day");
+            force = true;
+        }
+
+        var now = DateTime.Now;
+        if (!force && now - _lastAutoThemeCheck < TimeSpan.FromSeconds(15)) return;
+        _lastAutoThemeCheck = now;
+        RefreshSunTexts(now);
+
+        if (_themeMode == "auto" && _autoTheme)
+        {
+            if (_autoThemeOverrideUntil is { } until && now < until)
+            {
+                UpdateThemeUi();
+                _web?.SetAutoTheme(_autoTheme, _sunriseText, _sunsetText);
+                return;
+            }
+            _autoThemeOverrideUntil = null;
+
+            var night = ComputeAutoNight(now);
+            if (_night != night)
+            {
+                _night = night;
+                _web?.SetNight(_night);
+                UpdateTopBleed(animateBase: true);
+            }
+        }
+
+        UpdateThemeUi();
+        _web?.SetThemeMode(_themeMode, _night);
+        _web?.SetAutoTheme(_autoTheme, _sunriseText, _sunsetText);
+    }
+
+    /// <summary>当前家庭天气城市对应的今日日出日落（本地钟表时间）；极昼极夜时给空串。</summary>
+    private void RefreshSunTexts(DateTime now)
+    {
+        var day = CurrentSunDay(now);
+        if (day.AlwaysDay || day.AlwaysNight)
+        {
+            _sunriseText = "";
+            _sunsetText = "";
+            return;
+        }
+        _sunriseText = FormatClock(day.Sunrise);
+        _sunsetText = FormatClock(day.Sunset);
+    }
+
+    private static SunDay CurrentSunDay(DateTime now)
+    {
+        var city = WeatherCityStore.Load(AppSettingsStore.HomeId);
+        return SunTimes.ForDate(
+            DateOnly.FromDateTime(now),
+            city.Lat,
+            city.Lon,
+            TimeZoneInfo.Local.GetUtcOffset(now));
+    }
+
+    private static bool ComputeAutoNight(DateTime now) => CurrentSunDay(now).IsNight(now.TimeOfDay);
+
+    private static string FormatClock(TimeSpan time) => $"{(int)time.TotalHours:00}:{time.Minutes:00}";
+
+    /// <summary>下一次日出或日落（本地时间）；极昼极夜没有边界时返回 null。</summary>
+    private static DateTime? NextSunBoundary(DateTime now)
+    {
+        var date = DateOnly.FromDateTime(now);
+        var today = CurrentSunDay(now);
+        if (today.AlwaysDay || today.AlwaysNight) return null;
+        if (today.Sunrise > today.Sunset) return null; // 时区与坐标错位跨午夜时不多算，直接交给下一次轮询
+
+        var sunrise = date.ToDateTime(TimeOnly.FromTimeSpan(today.Sunrise));
+        var sunset = date.ToDateTime(TimeOnly.FromTimeSpan(today.Sunset));
+        if (now < sunrise) return sunrise;
+        if (now < sunset) return sunset;
+
+        var tomorrowDate = date.AddDays(1);
+        var city = WeatherCityStore.Load(AppSettingsStore.HomeId);
+        var tomorrow = SunTimes.ForDate(
+            tomorrowDate,
+            city.Lat,
+            city.Lon,
+            TimeZoneInfo.Local.GetUtcOffset(now.AddDays(1)));
+        if (tomorrow.AlwaysDay || tomorrow.AlwaysNight) return null;
+        return tomorrowDate.ToDateTime(TimeOnly.FromTimeSpan(tomorrow.Sunrise));
     }
 
     // ===================== 一键全开 / 全关灯 =====================
@@ -892,7 +1197,7 @@ public partial class FloorPlanOverviewView : UserControl
             // 删的是当前这套：先切回默认户型，画面别继续指着已经删掉的方案
             if (string.Equals(planName, _planName, StringComparison.Ordinal)) SwitchPlan(null);
 
-            System.IO.File.Delete(FloorPlanDocument.PlanPath(planName));
+            FloorPlanDocument.RetirePlan(FloorPlanDocument.PlanPath(planName));
             if (string.Equals(AppSettingsStore.FloorPlanPlan, planName, StringComparison.Ordinal))
                 AppSettingsStore.SetFloorPlanPlan("");
 

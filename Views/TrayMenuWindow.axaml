@@ -46,21 +46,31 @@
                 </ControlTemplate>
             </Setter>
         </Style>
+        <!-- 图标线宽与主界面细线图标同一档：14px 下 1.5 会糊成一根粗线，收到 1.25 -->
         <Style Selector="Button.TrayItem Path">
-            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
-            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="Stroke" Value="{DynamicResource TrayItemIconBrush}" />
+            <Setter Property="StrokeThickness" Value="1.25" />
             <Setter Property="StrokeLineCap" Value="Round" />
             <Setter Property="StrokeJoin" Value="Round" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
+        <!-- 显式 Normal：Fluent 的 Button 会把更粗的字重带给内容，菜单项和卡片文字要同一档 -->
         <Style Selector="Button.TrayItem TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
-            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="Foreground" Value="{DynamicResource TrayItemInkBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <!-- 禁用项：整行压暗，别让用户以为点了没反应 -->
         <Style Selector="Button.TrayItem:disabled">
             <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <!-- 危险项（退出）：静息就亮危险红，不用等悬停才知道点了会退出 -->
+        <Style Selector="Button.TrayItem.Danger Path">
+            <Setter Property="Stroke" Value="{DynamicResource DangerBrush}" />
+        </Style>
+        <Style Selector="Button.TrayItem.Danger TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
         </Style>
         <!-- 悬停底是实心紫：图标和文字一起翻白。危险项自己的红色规则写在后面，同优先级按顺序取后者。 -->
         <Style Selector="Button.TrayItem:pointerover Path">
@@ -103,7 +113,7 @@
             <Setter Property="CornerRadius" Value="17" />
         </Style>
         <Style Selector="Button.TrayMedia Path">
-            <Setter Property="Fill" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Fill" Value="{DynamicResource TrayItemIconBrush}" />
         </Style>
         <Style Selector="Button.TrayMedia:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
@@ -309,10 +319,13 @@
             <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="Button.QuickAdd Path">
-            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Stroke" Value="{DynamicResource TrayItemIconBrush}" />
             <Setter Property="StrokeThickness" Value="1.8" />
             <Setter Property="StrokeLineCap" Value="Round" />
             <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <Style Selector="Button.QuickAdd TextBlock">
+            <Setter Property="FontWeight" Value="Normal" />
         </Style>
         <Style Selector="Button.QuickAdd:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
@@ -354,7 +367,7 @@
             <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="Button.QuickGroup Path">
-            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Stroke" Value="{DynamicResource TrayItemIconBrush}" />
             <Setter Property="StrokeThickness" Value="1.8" />
             <Setter Property="StrokeLineCap" Value="Round" />
             <Setter Property="StrokeJoin" Value="Round" />
@@ -364,7 +377,8 @@
         </Style>
         <Style Selector="Button.QuickGroup TextBlock">
             <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Foreground" Value="{DynamicResource TrayItemInkBrush}" />
         </Style>
         <Style Selector="Button.QuickGroup:pointerover TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
@@ -398,7 +412,8 @@
         </Style>
         <Style Selector="Button.QuickTab TextBlock">
             <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Foreground" Value="{DynamicResource TrayItemIconBrush}" />
         </Style>
         <Style Selector="Button.QuickTab:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
@@ -471,7 +486,7 @@
         </Style>
         <!-- 图钉是描边图形，不写 Stroke 就什么都不出：静息给次级灰，悬停 / 钉住后翻白 -->
         <Style Selector="Button.Pin Path">
-            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Stroke" Value="{DynamicResource TrayItemIconBrush}" />
             <Setter Property="StrokeThickness" Value="1.8" />
             <Setter Property="StrokeLineCap" Value="Round" />
             <Setter Property="StrokeJoin" Value="Round" />
@@ -698,6 +713,14 @@
         <Style Selector="Button.QuickCard TextBlock.DevMeta">
             <Setter Property="FontSize" Value="10" />
         </Style>
+        <!-- 托盘里的设备 / 场景卡文字统一用托盘这一套：浅底上名称要压到主文字色、房间与读数加深一档，
+             否则沿用主界面那套次级灰会糊在浅冷灰面板上看不清 -->
+        <Style Selector="TextBlock.DevName">
+            <Setter Property="Foreground" Value="{DynamicResource TrayItemInkBrush}" />
+        </Style>
+        <Style Selector="TextBlock.DevMeta">
+            <Setter Property="Foreground" Value="{DynamicResource TrayHintBrush}" />
+        </Style>
 
         <!-- ======== 双列小卡里的电源键：换一份自己的模板 ======== -->
         <!-- 全局那份模板（ControlStyles.axaml）里电源符号是「裸 Path + Stretch=Uniform」，
@@ -827,10 +850,10 @@
         <Border x:Name="QuickCard" Grid.Column="0" Width="340" CornerRadius="{DynamicResource WindowMenuRadius}"
                 Background="{DynamicResource TrayPanelBrush}"
                 BorderBrush="{DynamicResource WindowLineBrush}" BorderThickness="1"
-                BoxShadow="{DynamicResource WindowMenuShadow}">
+                BoxShadow="{DynamicResource TrayMenuShadow}">
             <Grid Margin="7,7,7,0" RowDefinitions="Auto,Auto,Auto,Auto,*">
                 <Grid Grid.Row="0" Height="26" Margin="10,4,6,0" ColumnDefinitions="*,Auto,Auto,Auto">
-                    <TextBlock x:Name="QuickTitle" Text="常用设备 / 场景" FontSize="12.5" LetterSpacing="0.4"
+                    <TextBlock x:Name="QuickTitle" Text="托盘组件" FontSize="12.5" LetterSpacing="0.4"
                                Foreground="{DynamicResource TextBrush}"
                                VerticalAlignment="Center"
                                PointerPressed="OnHeaderDragPressed" />
@@ -919,13 +942,14 @@
                 <!-- 操作提示挂在页签下面，内容区独占剩余高度，才能一路滚到最底 -->
                 <TextBlock Grid.Row="3" Text="点卡片看详情或执行 · 右键更多" FontSize="10.5"
                            Margin="10,0,10,3"
-                           Foreground="{DynamicResource Text3Brush}" />
+                           Foreground="{DynamicResource TrayHintBrush}" />
 
                 <Panel Grid.Row="4">
                     <!-- 列表一路铺到卡片底边，底部不再留一截内边距：
                          圆角交给这层裁，最后一张卡滚到底就是完整的一张，不会被半途截在半空 -->
                     <Border CornerRadius="0,0,10,10" ClipToBounds="True">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                    <ScrollViewer x:Name="QuickItemScroll"
+                                  VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
                                   IsVisible="{Binding !Quick.IsEmpty}">
                         <StackPanel>
@@ -1132,9 +1156,10 @@
                                                 <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                                               Classes.key="{Binding CardPowerIsKey}"
                                                               Classes.lamp="{Binding IsLightLike}"
+                                                              Classes.loading="{Binding PowerSending}"
                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
                                                               IsVisible="{Binding ShowCardPower}"
-                                                              IsChecked="{Binding CardPowerChecked}" IsEnabled="{Binding !IsBusy}"
+                                                              IsChecked="{Binding CardPowerChecked}"
                                                               ToolTip.Tip="{Binding CardPowerTip}"
                                                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
                                                               CommandParameter="{Binding}" />
@@ -1340,10 +1365,11 @@
                                                 <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                                               Classes.key="{Binding CardPowerIsKey}"
                                                               Classes.lamp="{Binding IsLightLike}"
+                                                              Classes.loading="{Binding PowerSending}"
                                                               Width="26" Height="26"
                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
                                                               IsVisible="{Binding ShowCardPower}"
-                                                              IsChecked="{Binding CardPowerChecked}" IsEnabled="{Binding !IsBusy}"
+                                                              IsChecked="{Binding CardPowerChecked}"
                                                               ToolTip.Tip="{Binding CardPowerTip}"
                                                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
                                                               CommandParameter="{Binding}" />
@@ -1445,7 +1471,7 @@
         <Border x:Name="Card" Grid.Column="2" Width="232" CornerRadius="{DynamicResource WindowMenuRadius}"
                 Background="{DynamicResource TrayPanelBrush}"
                 BorderBrush="{DynamicResource WindowLineBrush}" BorderThickness="1"
-                BoxShadow="{DynamicResource WindowMenuShadow}">
+                BoxShadow="{DynamicResource TrayMenuShadow}">
             <StackPanel Margin="7" Spacing="1">
                 <!-- 标题行：中间是名字，右边是「钉住」——钉住后整行就是独立面板的拖动把手 -->
                 <Panel Height="26" Margin="10,4,10,0">
@@ -1514,7 +1540,7 @@
                                        Foreground="{DynamicResource TextBrush}"
                                        TextTrimming="CharacterEllipsis" MaxLines="1" />
                             <TextBlock Text="{Binding MediaTrack.Subtitle}" FontSize="10"
-                                       Foreground="{DynamicResource Text3Brush}"
+                                       Foreground="{DynamicResource TrayHintBrush}"
                                        TextTrimming="CharacterEllipsis" MaxLines="1" />
                         </StackPanel>
                     </Grid>
@@ -1560,7 +1586,7 @@
                         <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
                                 <Path StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
-                                      Stroke="{DynamicResource Text3Brush}" Data="{StaticResource GeoVolume}" />
+                                      Stroke="{DynamicResource TrayItemIconBrush}" Data="{StaticResource GeoVolume}" />
                             </Panel>
                         </Viewbox>
                         <Slider x:Name="TrayVolSlider" Grid.Column="1" Classes="DrSlider"
@@ -1604,6 +1630,16 @@
                         </Border.RenderTransform>
                     </Border>
                     <StackPanel Spacing="1">
+                        <Button Classes="TrayItem" Click="OnOpenMainClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoHome}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="打开主界面" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
+
                         <Button Classes="TrayItem" Click="OnOpenCameraWallClick">
                             <Grid ColumnDefinitions="20,*">
                                 <Border Width="20" Height="40" Grid.Column="0">

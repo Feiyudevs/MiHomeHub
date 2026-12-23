@@ -394,37 +394,54 @@ public sealed class WebViewHost : NativeControlHost
         return handle;
     }
 
-    protected override void DestroyNativeControlCore(IPlatformHandle control)
+    /// <summary>
+    /// 退出 3D 页面时立刻释放 WebView2：关闭 controller 后，本程序专用的 WebView 浏览器进程
+    /// 没有存活视图就会自行退出。控件被移出视觉树时也会走这里，重复调用安全。
+    /// </summary>
+    public void Close()
     {
         _disposed = true;
         _hostHandle = nint.Zero;
         _awaitingFirstPaint = false;
 #if MHH_WEBVIEW
-        try
-        {
-            _controller?.Close();
-        }
-        catch
-        {
-            // 窗口已经在销毁途中，WebView2 自己会收尾
-        }
-
+        var controller = _controller;
         _controller = null;
         _core = null;
-        IsAvailable = false;
-#elif MHH_MACWEBVIEW
-        try
+        if (controller is not null)
         {
-            _mac?.Dispose();
-        }
-        catch
-        {
-            // 窗口已经在销毁途中，WKWebView 自己会收尾
+            try
+            {
+                controller.Close();
+            }
+            catch
+            {
+                // 窗口已经在销毁途中，WebView2 自己会收尾
+            }
         }
 
+        IsAvailable = false;
+#elif MHH_MACWEBVIEW
+        var mac = _mac;
         _mac = null;
+        if (mac is not null)
+        {
+            try
+            {
+                mac.Dispose();
+            }
+            catch
+            {
+                // 窗口已经在销毁途中，WKWebView 自己会收尾
+            }
+        }
+
         IsAvailable = false;
 #endif
+    }
+
+    protected override void DestroyNativeControlCore(IPlatformHandle control)
+    {
+        Close();
         base.DestroyNativeControlCore(control);
     }
 

@@ -36,9 +36,13 @@ internal sealed class GlassBackdropHost : IDisposable
     [DllImport("Zonex.Glass.dll")]
     private static extern int ZonexGlassCommitSize(nint handle);
 
-    /// <summary>0=正常 1=待重试 2=无裁剪降级（背景偏亮） 3=正常且裁剪走运行时属性</summary>
+    /// <summary>0=正常 1=待重试 2=无裁剪降级（背景偏亮） 3=正常且裁剪走运行时属性 4=没有材质</summary>
     [DllImport("Zonex.Glass.dll")]
     private static extern int ZonexGlassMaterialState(nint handle);
+
+    /// <summary>材质缺失/待重试时按当前尺寸重建一次：S_FALSE=不用建，S_OK=已重建，负值=失败。</summary>
+    [DllImport("Zonex.Glass.dll")]
+    private static extern int ZonexGlassEnsureMaterial(nint handle);
 
     [DllImport("Zonex.Glass.dll")]
     private static extern int ZonexGlassLastMaterialError(nint handle);
@@ -376,6 +380,12 @@ internal sealed class GlassBackdropHost : IDisposable
             _contentSuppressed = false;
             if (_handle != nint.Zero) try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
         }
+        else if (wasHidden && _handle != nint.Zero && !_contentSuppressed
+                 && !_holdContent && !_seatSuppressOnAttach)
+        {
+            // 宿主被 Hide（60s 回收 / 隐藏）后再显示回来：原生内容开关可能还停在关的状态，补开一次
+            try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
+        }
 
         // 卡片尺寸本身就是物理像素（GetWindowRect 来的），直接交给原生
         var wUnit = (float)width;
@@ -631,8 +641,10 @@ internal sealed class GlassBackdropHost : IDisposable
             {
                 _contentSuppressed = false;
                 _holdContent = false;
-                if (_handle != nint.Zero) ZonexGlassSetContentVisible(_handle, 1);
             }
+            // 无条件打开一次：宿主被 60s 回收真隐藏过时 _contentSuppressed 已被 Hide 清掉，
+            // 但原生内容开关可能还是关的，只靠标记会一直停在「没有内容」。
+            if (_handle != nint.Zero) try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
         }
         catch { }
     }
@@ -693,6 +705,12 @@ internal sealed class GlassBackdropHost : IDisposable
     {
         if (_unified) { DesktopGlassLayer.Instance.HidePanel(_panelId); _shown = false; return; }
         if (_hwnd != nint.Zero) Win32.ShowWindow(_hwnd, Win32.SW_HIDE);
+        // 隐藏时把原生内容开关恢复成开：之前若正被 SuppressContent 压着（60s 回收走到 Hide），
+        // 托管侧 _contentSuppressed 会被清成 false，重新显示时不会再补开，内容就永远出不来。
+        if (_handle != nint.Zero)
+        {
+            try { ZonexGlassSetContentVisible(_handle, 1); } catch { /* 宿主已释放，隐藏流程继续 */ }
+        }
         _shown = false;
         _contentSuppressed = false;
         ResetRepinGuard();
@@ -838,6 +856,45 @@ internal sealed class GlassBackdropHost : IDisposable
         }
         catch (Exception ex) { AppLog.Warn("fenceglass", $"[GlassHost] 布局定稿失败 {ex.Message}"); }
     }
+
+    /// <summary>
+    /// 材质缺失 / 待重试时按当前尺寸补建一次（原生返回 S_FALSE = 不用建，S_OK = 已补建）。
+    /// <para>
+    /// 为什么需要：宿主首次挂上时建材质图可能撞上 CreateEffectFactory 偶发失败，之后卡片尺寸
+    /// 没再变过，Resize 就不会再被调到 —— 这块宿主永远没有模糊，卡片只剩半透明底色
+    /// （能透出壁纸却不毛玻璃），而且只有个别卡中招。托管侧低频巡检时调用。
+    /// </para>
+    /// </summary>
+    internal bool EnsureMaterial()
+    {
+        if (_unified || ShadowOnly || _handle == nint.Zero || _hwnd == nint.Zero) return false;
+        if (!Win32.IsWindowVisible(_hwnd)) return false;
+        try
+        {
+            var hr = ZonexGlassEnsureMaterial(_handle);
+            if (hr == 1 /* S_FALSE：材质正常，不用重建 */) return false;
+            if (hr >= 0)
+            {
+                _modeLogged = false;
+                LogMaterialMode();
+                AppLog.Warn("fenceglass",
+                    $"[GlassHost] 材质缺失/待重试已补建 state={ZonexGlassMaterialState(_handle)}");
+                ReassertHostBackdropBrush();
+                return true;
+            }
+            var now = Environment.TickCount64;
+            if (now - _lastMaterialRetryLogMs > 10_000)
+            {
+                _lastMaterialRetryLogMs = now;
+                AppLog.Warn("fenceglass",
+                    $"[GlassHost] 材质重建仍失败 hr=0x{hr:X8} err=0x{(uint)ZonexGlassLastMaterialError(_handle):X8}");
+            }
+        }
+        catch { /* 补建失败下一次巡检再试 */ }
+        return false;
+    }
+
+    private long _lastMaterialRetryLogMs;
 
     /// <summary>
     /// owner 重新可见（最小化还原 / Win+D 还原 / 从隐藏变可见）时把底板放回来：

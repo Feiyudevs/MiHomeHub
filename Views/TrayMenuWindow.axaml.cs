@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Animation;
@@ -90,6 +91,7 @@ public partial class TrayMenuWindow : Window
     /// </summary>
     private bool _preferPinned;
 
+    public event Action? OpenMainRequested;
     public event Action? OpenCameraWallRequested;
     public event Action? ToggleDesktopWidgetsRequested;
     public event Action? OpenSettingsRequested;
@@ -192,7 +194,8 @@ public partial class TrayMenuWindow : Window
         }
 
         ApplyQuickLayout();
-        // 宽度可能刚变过（组件中心开关），高度没变也要重新贴边
+        // 只弹常用卡时先把真实布局跑一遍，拖出 ScrollViewer 的内容高度，再按它定窗口高度
+        if (QuickCard.IsVisible && !Card.IsVisible) UpdateLayout();
         FitToContent();
         if (_pinned) ClampPinned();
         else if (_screen is not null) PlaceNear(_screen, _anchor);
@@ -211,37 +214,78 @@ public partial class TrayMenuWindow : Window
         var showQuick = QuickCard.IsVisible;
         var showMenu = Card.IsVisible;
 
-        // 菜单卡被隐藏（只弹常用卡）时也要量一次它的高度当参照：量的时候临时摆出来，量完收回
-        Card.IsVisible = true;
-        Card.Measure(new Size(MenuCardWidth, double.PositiveInfinity));
-        var menuH = Math.Ceiling(Card.DesiredSize.Height);
-        Card.IsVisible = showMenu;
-        if (!(menuH > 0) || double.IsInfinity(menuH)) return false;
-
         double bodyH;
-        if (showQuick && showMenu)
+        if (showMenu)
         {
-            // 常用卡按菜单卡的高度钉死：先给高度再量，ScrollViewer 才会在这个高度里滚动
-            QuickCard.Height = menuH;
+            // 菜单卡的实测高度当基准（只弹菜单时就是窗口高度，两张卡都在时常用卡钉成同高）
+            Card.IsVisible = true;
+            Card.Measure(new Size(MenuCardWidth, double.PositiveInfinity));
+            var menuH = Math.Ceiling(Card.DesiredSize.Height);
+            Card.IsVisible = showMenu;
+            if (!(menuH > 0) || double.IsInfinity(menuH)) return false;
+            if (showQuick) QuickCard.Height = menuH;
             bodyH = menuH;
         }
-        else if (showMenu)
+        else if (showQuick)
         {
-            bodyH = menuH;
+            bodyH = QuickOnlyBodyHeight();
+            QuickCard.Height = bodyH;
         }
         else
         {
-            // 只弹常用卡：高度跟着内容走，设备多了封顶后卡内滚动
-            QuickCard.Height = double.NaN;
-            QuickCard.Measure(new Size(QuickCardWidth, double.PositiveInfinity));
-            bodyH = Math.Clamp(Math.Ceiling(QuickCard.DesiredSize.Height), 180, 560);
-            QuickCard.Height = bodyH;
+            return false;
         }
 
         var target = bodyH + ShadowMargin * 2;
         if (Math.Abs(target - Height) < 0.5) return false;
         Height = target;
         return true;
+    }
+
+    private const double QuickMinBodyHeight = 180;
+    private const double QuickMaxBodyHeight = 560;
+
+    /// <summary>
+    /// 只弹常用卡时卡片要的高度：按已排好的 ScrollViewer 量（卡片头 + 列表全部内容），
+    /// 内容多了封顶后卡内滚动。
+    /// <para>
+    /// 不能对卡片直接 <c>Measure(∞)</c>：卡片内部是星号行，窗口还没显示 / 刚变可见时
+    /// 星号行量出来是 0，高度会算成最小值（卡片短一截、下面几项被窗口裁掉）。
+    /// 没布局过就先按上限摆出来，<see cref="Open"/> / <see cref="RefitQuickOnlyHeight"/> 在真实布局后再收回来。
+    /// </para>
+    /// </summary>
+    private double QuickOnlyBodyHeight()
+    {
+        if (_vm.Quick.IsEmpty) return QuickMinBodyHeight;
+        if (QuickCard.Bounds.Height > 0
+            && QuickItemScroll.Bounds.Height > 0
+            && QuickItemScroll.Extent.Height > 0)
+        {
+            var header = QuickCard.Bounds.Height - QuickItemScroll.Bounds.Height;
+            if (header >= 0)
+                return Math.Clamp(Math.Ceiling(header + QuickItemScroll.Extent.Height),
+                    QuickMinBodyHeight, QuickMaxBodyHeight);
+        }
+        return QuickMaxBodyHeight;
+    }
+
+    /// <summary>只弹常用卡时，内容变化（设备加载完 / 切分组 / 切单双列 / 增删项）后按真实布局重算高度。</summary>
+    private void RefitQuickOnlyHeight()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(RefitQuickOnlyHeight);
+            return;
+        }
+        if (!IsVisible) return;
+        // 两张卡一起弹时常用卡固定跟菜单卡同高，卡内自己滚动，不需要改窗口高度
+        if (!QuickCard.IsVisible || Card.IsVisible) return;
+
+        UpdateLayout();
+        if (!FitToContent()) return;
+        if (_pinned) ClampPinned();
+        else if (_screen is not null) PlaceNear(_screen, _anchor);
+        else if (_anchor != default) PlaceNear(Screens.ScreenFromWindow(this) ?? Screens.Primary, _anchor);
     }
 
     /// <summary>
@@ -283,6 +327,7 @@ public partial class TrayMenuWindow : Window
             if (modeChanged)
             {
                 ApplyQuickLayout();
+                if (QuickCard.IsVisible && !Card.IsVisible) UpdateLayout();
                 FitToContent();
             }
             if (screen is not null)
@@ -406,7 +451,13 @@ public partial class TrayMenuWindow : Window
         RuntimeDiagnostics.Phase("traymenu.show");
         Show();
         RuntimeDiagnostics.Phase("traymenu.activate");
-        Activate();
+        ActivateWindow();
+        if (QuickCard.IsVisible && !Card.IsVisible)
+        {
+            // 刚显示出来才知道内容真实高度（Show 前星号行量不出来），这里收回到内容高度并重新贴边
+            UpdateLayout();
+            if (FitToContent()) PlaceNear(screen, anchor);
+        }
         RuntimeDiagnostics.Phase("idle");
         _openedAt = Environment.TickCount64;
         Dispatcher.UIThread.Post(PlayAppear, DispatcherPriority.Render);
@@ -487,11 +538,28 @@ public partial class TrayMenuWindow : Window
         if (_quickHooked) return;
         _quickHooked = true;
         _vm.Quick.PropertyChanged += OnQuickPropertyChanged;
+        // 设备列表加载完 / 切分组 / 增删常用项都会换 ShownItems，只弹常用卡时窗口高度得跟着变
+        _vm.Quick.ShownItems.CollectionChanged += OnQuickContentChanged;
+        _vm.Quick.ShownScenes.CollectionChanged += OnQuickContentChanged;
+    }
+
+    private void OnQuickContentChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScheduleQuickRefit();
+
+    /// <summary>等这一轮数据更新和布局都落完，再按真实内容重算窗口高度。</summary>
+    private void ScheduleQuickRefit()
+    {
+        if (!IsVisible) return;
+        Dispatcher.UIThread.Post(RefitQuickOnlyHeight, DispatcherPriority.Loaded);
     }
 
     /// <summary>输入行一出现就把焦点送进文本框并全选，直接打字就能覆盖默认名。</summary>
     private void OnQuickPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(TrayQuickVm.IsTwoColumn)
+            or nameof(TrayQuickVm.IsEmpty)
+            or nameof(TrayQuickVm.HasGroups)
+            or nameof(TrayQuickVm.IsEditingGroup))
+            ScheduleQuickRefit();
         if (e.PropertyName != nameof(TrayQuickVm.IsEditingGroup)) return;
         if (!_vm.Quick.IsEditingGroup || !IsVisible) return;
         if (!Dispatcher.UIThread.CheckAccess())
@@ -638,6 +706,12 @@ public partial class TrayMenuWindow : Window
         Dismiss();
     }
 
+    private void OnOpenMainClick(object? sender, RoutedEventArgs e)
+    {
+        Dismiss();
+        OpenMainRequested?.Invoke();
+    }
+
     private void OnOpenCameraWallClick(object? sender, RoutedEventArgs e)
     {
         Dismiss();
@@ -782,10 +856,27 @@ public partial class TrayMenuWindow : Window
         Position = new PixelPoint(target.Value.X - margin, target.Value.Y - margin);
         SnapToCollapsed();
         Show();
-        Activate();
+        ActivateWindow();
         Dispatcher.UIThread.Post(PlayAppear, DispatcherPriority.Render);
         ClampPinned();
+        if (QuickCard.IsVisible && !Card.IsVisible)
+        {
+            UpdateLayout();
+            if (FitToContent()) ClampPinned();
+        }
         DesktopLog.Write($"[quickcenter] pinned at {target.Value.X},{target.Value.Y} size={Width}x{Height}");
+    }
+
+    /// <summary>
+    /// 把托盘菜单叫到最前。Windows 上从托盘图标唤出时系统常把前台锁住，
+    /// 只调 Activate 可能不生效——窗口拿不到焦点，鼠标滚轮消息也会发给别的窗口（列表滚不动）。
+    /// </summary>
+    private void ActivateWindow()
+    {
+        Activate();
+        if (!OperatingSystem.IsWindows()) return;
+        var hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (hwnd != nint.Zero) Services.Windows.ForegroundFullScreen.TryTakeForeground(hwnd);
     }
 
     /// <summary>钉住按钮：弹层就地转成独立面板（不换位置），再点一次收回托盘入口。</summary>

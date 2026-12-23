@@ -255,6 +255,14 @@ public partial class MainViewModel : ObservableObject
     /// <summary>窗帘下发后等停稳的窗口：2 秒一拍、25 秒足够覆盖大多数轨道，停稳后靠 <see cref="CurtainSettle"/> 收口。</summary>
     private const long CurtainFastPollWindowMs = 25_000;
     private const int SuppressMs = 5000;
+    /// <summary>第三方设备（涂鸦 / 格力 / 美的 / 海尔…）状态同步慢：下发后隔这么久回读一次核对。</summary>
+    private const int ThirdPartySettleReadMs = 800;
+    /// <summary>第三方设备回读还是旧值时最多按目标态再补发几次（总共 1 + N 次）。</summary>
+    private const int ThirdPartySettleMaxResends = 4;
+    /// <summary>整机电源下发后等设备确认的总窗口：这期间开关显示加载态，到期按读到的真实状态落定。</summary>
+    private const int ThirdPartyConfirmMs = 5000;
+    /// <summary>等确认期间多久回读一次设备状态。</summary>
+    private const int ThirdPartyConfirmPollMs = 300;
     /// <summary>窗帘电机从下发到云端位置追平常常要十几秒，期间先信本地目标值。</summary>
     private const int CurtainSettleMs = 20_000;
 
@@ -1600,6 +1608,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>设置 → 语音：豆包流式识别的凭证，与两处麦克风共用一份配置。</summary>
     public SpeechSettingsVm Speech { get; } = new();
 
+    /// <summary>换城市弹窗里的天气数据源：自填的和风天气 API Key / Host，留空继续用 Open-Meteo。</summary>
+    public WeatherSettingsVm WeatherSettings { get; } = new();
+
     public MainViewModel()
     {
         var ctorSw = Stopwatch.StartNew();
@@ -1618,6 +1629,7 @@ public partial class MainViewModel : ObservableObject
         Zoom.Log = Log;
         // 第三方设备回读在线位翻转时把卡片挪进 / 挪出离线区（在线位在轮询线程里改）
         ThirdPartyHub.Instance.ProjectionOnlineChanged += OnThirdPartyProjectionOnlineChanged;
+        ThirdPartyHub.Instance.RoborockAuthChanged += OnRoborockAuthChanged;
         // 空气小卡的来源下拉：用户选了一台就写回配置（程序内回填不触发）
         foreach (var item in AirCardItems) item.PropertyChanged += OnAirCardItemChanged;
         SceneItems.CollectionChanged += (_, _) =>
@@ -2230,6 +2242,10 @@ HomeWatchTick();
             // 老缓存文件里可能还带着上一版的 isOn：一律按关处理，不拿上次的状态铺屏
             d.IsOn = false;
         }
+        // 第三方账号同样绑定进米家的设备（如石头）：缓存里米家那台先认出来，第三方那份重复投影别跟着缓存上屏
+        ThirdPartyHub.Instance.SetMijiaDevices(cached);
+        cached = cached.Where(d => !ThirdPartyHub.Instance.IsShadowedDuplicate(d.Did)).ToList();
+        if (cached.Count == 0) return;
         var generation = _loadGeneration;
         Dispatcher.UIThread.Post(() =>
         {
@@ -2398,6 +2414,9 @@ HomeWatchTick();
                     ResetExtraSourcesForHome(home.Id);
                     // 只留本次拉到的那批：其他家庭的旧卡片在这里被丢掉
                     _allDevices = MergeDevices(_allDevices, fresh);
+                    // 米家清单同步给第三方中心：第三方账号同样绑定进米家的设备（如石头）在米家这边已经能控，
+                    // 第三方入口不再把它重复投影成另一台离线设备
+                    if (DeveloperEntriesVisible) ThirdPartyHub.Instance.SetMijiaDevices(fresh);
                     // 第三方设备不在云端清单里：重载后把本机已发现的那一段补回来，
                     // 否则要等下一次局域网重扫（最长 5 分钟）它们才会重新出现
                     if (DeveloperEntriesVisible && ThirdPartyEnabled)
@@ -2736,6 +2755,8 @@ HomeWatchTick();
         }
         if (_client == null) return;
         await FillLegacySocketPowerAsync(map);
+        // 读这一批可能花了几秒：压制窗口按落地这一刻算，刚点过的设备不会被期间的旧读数覆盖
+        now = Environment.TickCount64;
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             // 每拍的回填是轮询里唯一占 UI 线程的一段（122 台设备时可达几百毫秒），
@@ -3343,8 +3364,8 @@ HomeWatchTick();
                 EnergyScaleStore.RatioOf(ScaleKind.Network, d.TargetDid));
             // 路由器下载 / 上传两枚标签都是「数字 + 单位」：套上 ↑ / ↓，卡片上一眼分清方向
             text = CardMetricsCatalog.TagText(metricKey, text);
-            // 电水壶报的是水温，卡片上单写「55℃」会被当成室温
-            if (d.IsKettle && metricKey == "temperature") text = $"水温 {text}";
+            // 电水壶 / 鱼缸报的是水温，卡片上单写「55℃」会被当成室温
+            if ((d.IsKettle || d.IsFishTank) && metricKey == "temperature") text = $"水温 {text}";
             if (!d.CardMetricTexts.TryGetValue(metricKey, out var old) || old != text)
             {
                 d.CardMetricTexts[metricKey] = text;
@@ -3353,8 +3374,8 @@ HomeWatchTick();
 
             if (metricKey == "temperature")
             {
-                // 热水器/净水器/电水壶的 temperature 是水温：记到 WaterTempC，不能混进室温
-                if (d.IsWaterDevice || d.IsKettle) d.WaterTempC = value;
+                // 热水器/净水器/电水壶/鱼缸的 temperature 是水温：记到 WaterTempC，不能混进室温
+                if (d.IsWaterDevice || d.IsKettle || d.IsFishTank) d.WaterTempC = value;
                 else d.TemperatureC = CardMetricsCatalog.NormalizeTemperature(value);
             }
             else if (metricKey is "relative-humidity" or "humidity")
@@ -3438,8 +3459,8 @@ HomeWatchTick();
         var spec = d.Spec;
         if (spec == null) return false;
 
-        // 热水器/净水器只有水温、电水壶的也是水温：环境概览与温度趋势不该被一壶开水拉高
-        if (d.IsWaterDevice || d.IsKettle) return false;
+        // 热水器/净水器只有水温、电水壶与鱼缸的也是水温：环境概览与温度趋势不该被一壶开水或鱼缸水温拉高
+        if (d.IsWaterDevice || d.IsKettle || d.IsFishTank) return false;
 
         var changed = false;
 
@@ -3855,6 +3876,8 @@ HomeWatchTick();
         d.ApplyRouterStates(map);
         // 电饭煲 / 电热水壶的工作状态、温度、剩余时间与控制参数
         d.ApplyCookingStates(map);
+        // 电暖器 / 暖风机：目标温度与模式
+        d.ApplyHeaterStates(map);
     }
 
     private static int ToInt(object? v) => v switch

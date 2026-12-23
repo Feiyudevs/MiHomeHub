@@ -60,6 +60,16 @@ public static class PreviewIcons
     private const string PanelMoon =
         "M20,14.6 A8,8 0 1 1 9.4,4 A6.6,6.6 0 0 0 20,14.6 Z";
 
+    // 天气 · 雨：云朵 + 三滴雨点
+    private const string PanelRain =
+        "M7.2,15 H16.8 A3.2,3.2 0 0 0 17.4,8.7 A4.6,4.6 0 0 0 8.4,7.5 A3.8,3.8 0 0 0 7.2,15 Z " +
+        "M8.6,17.6 L7.9,20.2 M12,17.6 L11.3,20.2 M15.4,17.6 L14.7,20.2";
+
+    // 天气 · 雪：六向雪花
+    private const string PanelSnow =
+        "M12,3 V21 M4.2,7.5 L19.8,16.5 M19.8,7.5 L4.2,16.5 " +
+        "M9.4,4.8 L12,7 L14.6,4.8 M9.4,19.2 L12,17 L14.6,19.2";
+
     // 重置视角：一段环形箭头，箭头落在右上
     private const string PanelReset =
         "M19.4,12 A7.4,7.4 0 1 1 16.9,6.6 M16.9,6.6 L20.6,5.2 M16.9,6.6 L18.2,2.9";
@@ -170,6 +180,8 @@ public static class PreviewIcons
     private static readonly Geometry PanelZoomOutGeometry = Center(Geometry.Parse(PanelZoomOut), 4, 4, 20, 20);
     private static readonly Geometry PanelSunGeometry = Center(Geometry.Parse(PanelSun), 3, 3, 21, 21);
     private static readonly Geometry PanelMoonGeometry = Center(Geometry.Parse(PanelMoon), 3.6, 4, 20, 20.6);
+    private static readonly Geometry PanelRainGeometry = Center(Geometry.Parse(PanelRain), 4.2, 3.4, 19.8, 20.2);
+    private static readonly Geometry PanelSnowGeometry = Center(Geometry.Parse(PanelSnow), 3, 3, 21, 21);
     private static readonly Geometry PanelResetGeometry = Center(Geometry.Parse(PanelReset), 4.8, 2.9, 20.6, 19.4);
     private static readonly Geometry BulbGeometry = Center(Geometry.Parse(Bulb), 6, 2, 18, 22);
     private static readonly Geometry PanelLayersGeometry = Center(Geometry.Parse(PanelLayers), 4, 3.5, 20, 20.7);
@@ -202,6 +214,8 @@ public static class PreviewIcons
     public static Geometry PanelZoomOutIcon => PanelZoomOutGeometry;
     public static Geometry PanelSunIcon => PanelSunGeometry;
     public static Geometry PanelMoonIcon => PanelMoonGeometry;
+    public static Geometry PanelRainIcon => PanelRainGeometry;
+    public static Geometry PanelSnowIcon => PanelSnowGeometry;
     public static Geometry PanelResetIcon => PanelResetGeometry;
     public static Geometry PanelLightsIcon => BulbGeometry;
     public static Geometry PanelLayersIcon => PanelLayersGeometry;

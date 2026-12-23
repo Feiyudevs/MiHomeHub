@@ -58,6 +58,9 @@ public partial class TargetPickerVm : ObservableObject
 
     private readonly List<PickerItem> _all = new();
 
+    /// <summary>灯组成员 did → 所在灯组的房间（成员在米家房间表里常留着旧房间）。</summary>
+    private readonly Dictionary<string, string> _memberGroupRooms = new(StringComparer.Ordinal);
+
     private readonly List<PickerGroup> _rooms = new();
     private PickerGroup? _thirdPartyGroup;
     private PickerGroup? _sceneGroup;
@@ -570,13 +573,27 @@ public partial class TargetPickerVm : ObservableObject
 
         var q = SearchText.Trim();
 
+        _memberGroupRooms.Clear();
+        foreach (var group in _all
+                     .Select(i => i.Device)
+                     .Where(d => d is { IsGroup: true, GroupMembers.Count: > 0 }))
+        {
+            var room = (group!.RoomName ?? "").Trim();
+            if (room.Length == 0 || room == NoRoom) continue;
+            foreach (var memberDid in group.GroupMembers)
+            {
+                if (!string.IsNullOrWhiteSpace(memberDid))
+                    _memberGroupRooms.TryAdd(memberDid, room);
+            }
+        }
+
         _rooms.Clear();
         _thirdPartyGroup = null;
         foreach (var g in _all
                      .Where(i => i.Device != null)
                      .Where(i => q.Length == 0
                                  || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
-                                 || i.Device!.RoomName.Contains(q, StringComparison.OrdinalIgnoreCase))
+                                 || RoomOf(i.Device!).Contains(q, StringComparison.OrdinalIgnoreCase))
                      .GroupBy(i => RoomOf(i.Device!))
                      .OrderBy(g => string.Equals(g.Key, NoRoom, StringComparison.Ordinal) ? 1 : 0)
                      .ThenByDescending(g => g.Count())
@@ -695,8 +712,24 @@ public partial class TargetPickerVm : ObservableObject
         OnPropertyChanged(nameof(EmptyText));
     }
 
-    private static string RoomOf(MijiaDevice device)
-        => string.IsNullOrWhiteSpace(device.RoomName) ? NoRoom : device.RoomName;
+    /// <summary>
+    /// 这台设备在弹窗里的归类房间：灯组成员跟着灯组所在房间走。
+    /// 米家房间表里组员的条目常停在旧房间（组已经搬到餐厅、成员还挂在客厅），
+    /// 米家 App 的房间里只显示灯组，这里也和它保持一致，免得客厅里冒出餐厅的灯。
+    /// </summary>
+    private string RoomOf(MijiaDevice device)
+    {
+        // 多键开关 / 中控屏的按键归属跟着按键自己走（米家给每一路分的房间优先），不跟灯组房间走
+        if (!IsSwitchKey(device) &&
+            !string.IsNullOrEmpty(device.Did) &&
+            _memberGroupRooms.TryGetValue(device.Did, out var groupRoom))
+            return groupRoom;
+        return string.IsNullOrWhiteSpace(device.RoomName) ? NoRoom : device.RoomName;
+    }
+
+    /// <summary>开关 / 中控屏的按键：拆出来的子键、通道卡、带通道的父设备。</summary>
+    private static bool IsSwitchKey(MijiaDevice device)
+        => device.IsChannelCard || device.IsSplitChild || device.Channels.Count > 0 || device.IsSwitchDevice;
 
     /// <summary>设备大类名（卡片副标题）。房间已经在分组标题上了，副标题改显示类别才有信息量。</summary>
     internal static string CategoryOf(MijiaDevice device)

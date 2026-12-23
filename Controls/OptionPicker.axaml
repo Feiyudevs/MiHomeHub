@@ -497,6 +497,33 @@
         <Style Selector="Border.PickPanel.glass.multi Path.Tick">
             <Setter Property="Stroke" Value="#FFFFFFFF" />
         </Style>
+        <!-- ======== 顶栏档（Topbar = True）：和顶栏右侧的 BarChip 并排，视觉必须连成同一排 ========
+             触发器去掉玻璃胶囊的压深底与描边，只留悬停浅白垫，文字亮度和字号跟 BarChip 对齐；
+             浮层选中项不用玻璃档的白叠层（压在深底上发灰，像禁用），改回品牌主色实心垫 + 白字。 -->
+        <Style Selector="Button.PickBtn.topbar">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Padding" Value="8,0,6,0" />
+        </Style>
+        <Style Selector="Button.PickBtn.topbar /template/ Border#Hov">
+            <Setter Property="Background" Value="#24FFFFFF" />
+        </Style>
+        <Style Selector="Button.PickBtn.topbar TextBlock.Cur">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="#D9FFFFFF" />
+        </Style>
+        <Style Selector="Button.PickBtn.topbar:pointerover TextBlock.Cur, Button.PickBtn.topbar.open TextBlock.Cur">
+            <Setter Property="Foreground" Value="#FFFFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.topbar Button.PickItem.is-on /template/ Border#Bd,
+                         Border.PickPanel.topbar Button.PickItem.is-on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.topbar Button.PickItem.is-on TextBlock.Lbl,
+                         Border.PickPanel.topbar Button.PickItem.is-on:pointerover TextBlock.Lbl">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
     </UserControl.Styles>
     <Grid>
         <Button Name="Trigger" Classes="PickBtn">

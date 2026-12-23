@@ -17,6 +17,9 @@ namespace MiHomeHub.ViewModels;
 /// </summary>
 public partial class MainViewModel : ICardReorderSink
 {
+    /// <summary>首页数据看板的分区 key：面板里的可见卡片按拖动结果换位，顺序写回 trendCardOrder。</summary>
+    private const string TrendZone = "trend";
+
     /// <summary>房间页设备宫格的分区前缀：后面接房间名，和首页的房间宫格共用同一份顺序。</summary>
     private const string RoomZonePrefix = "room:";
 
@@ -26,10 +29,15 @@ public partial class MainViewModel : ICardReorderSink
     /// </summary>
     public string? RoomDragZone => RoomZonePrefix + _selectedRoom;
 
-    public void CardReorder(object? zone, int from, int to, System.Collections.IList source)
+    public void CardReorder(object? zone, int from, int to, System.Collections.IList? source)
     {
         switch (zone)
         {
+            // 首页数据看板：直接拖卡片，顺序写回 trendCardOrder（与编辑弹窗同一份）
+            case TrendZone:
+                MoveTrendCard(from, to);
+                break;
+
             // 首页房间宫格：分区 key 就是那一组本身
             case DeviceGroup group:
                 MoveDevice(group, from, to);
@@ -47,6 +55,42 @@ public partial class MainViewModel : ICardReorderSink
                 else ReorderRoomPageCards(room, from, to);
                 break;
         }
+    }
+
+    /// <summary>
+    /// 首页数据看板里换位：按面板当前铺出来的可见卡片序列换，换完按原槽位回填完整顺序，
+    /// 隐藏的、开发中的卡片留在原位；编辑弹窗已建好的行序也一起对齐。
+    /// </summary>
+    private void MoveTrendCard(int from, int to)
+    {
+        var visible = TrendCardOrder.Where(TrendCardOnScreen).ToList();
+        if (from < 0 || from >= visible.Count || to < 0 || to >= visible.Count || from == to) return;
+
+        var moved = visible[from];
+        visible.RemoveAt(from);
+        visible.Insert(to, moved);
+
+        var visibleSet = visible.ToHashSet(StringComparer.Ordinal);
+        var queue = new Queue<string>(visible);
+        var keys = new List<string>(TrendCardOrder.Count);
+        foreach (var key in TrendCardOrder)
+            keys.Add(visibleSet.Contains(key) ? queue.Dequeue() : key);
+
+        AppSettingsStore.SetTrendCardOrder(keys);
+        TrendCardOrder = keys;
+        if (_trendCardOptionsBuilt) ApplyTrendCardOrderToOptions(keys);
+
+        var name = TrendCardOptions.FirstOrDefault(o => o.Key == moved)?.Title ?? moved;
+        Log($"「{name}」移到数据看板第 {to + 1} 位");
+    }
+
+    /// <summary>这张数据卡现在会不会铺在首页看板上：空气小卡按它自己的 IsOn（面板 IsVisible 绑的就是它），大卡按 CardShown。</summary>
+    private bool TrendCardOnScreen(string key)
+    {
+        foreach (var air in AirCardItems)
+            if (string.Equals(air.Key, key, StringComparison.Ordinal))
+                return air.IsOn;
+        return CardShown(key);
     }
 
     /// <summary>

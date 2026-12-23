@@ -23,7 +23,7 @@ public partial class MainViewModel
     private static ObservableCollection<OptionItem> CreateTrayClickOptions() => new()
     {
         new OptionItem { Label = "打开主界面", Value = TrayClickActions.MainKey },
-        new OptionItem { Label = "常用设备 / 场景", Value = TrayClickActions.QuickKey },
+        new OptionItem { Label = "托盘组件", Value = TrayClickActions.QuickKey },
         new OptionItem { Label = "托盘菜单", Value = TrayClickActions.MenuKey },
         new OptionItem { Label = "无操作", Value = TrayClickActions.NoneKey }
     };

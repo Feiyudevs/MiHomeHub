@@ -1898,7 +1898,7 @@ public sealed class FloorPlanDocument
         }
     }
 
-    /// <summary>户型方案按账号存放：登录态在 accounts\&lt;uid&gt;\，未登录只在 guest 目录，退出登录时整目录清掉。</summary>
+    /// <summary>户型方案按账号存放：登录态在 accounts\&lt;uid&gt;\，未登录只在 guest 目录；退出登录不清账号目录，重新登录原账号还在。</summary>
     private static string StorageDir
     {
         get
@@ -1915,6 +1915,31 @@ public sealed class FloorPlanDocument
 
     public static string PlanPath(string name) =>
         Path.Combine(PlansDir, SanitizeFileName(name) + ".json");
+
+    /// <summary>
+    /// 删除方案不直接擦文件：先挪进 backup\floorplans-retired\&lt;时间&gt;\ 留底，方案列表里立刻消失，
+    /// 用户误删还能从备份找回。挪不动时先复制一份再删原文件，复制也失败就抛给调用方（原方案还在）。
+    /// </summary>
+    public static string? RetirePlan(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var dir = Path.Combine(AppPaths.Dir, "backup", "floorplans-retired", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        Directory.CreateDirectory(dir);
+        var dest = Path.Combine(dir, Path.GetFileName(path));
+        for (var i = 2; File.Exists(dest); i++)
+            dest = Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + $" ({i})" + Path.GetExtension(path));
+        try
+        {
+            File.Move(path, dest);
+        }
+        catch
+        {
+            File.Copy(path, dest);
+            try { File.Delete(path); }
+            catch { /* 原文件被占用就留着，备份里已有一份 */ }
+        }
+        return dest;
+    }
 
     /// <summary>家具配色只认棕 / 黑 / 白 / 灰四档，其他值（含老文件空值）一律落回灰。</summary>
     public static string NormalizeTone(string? tone) => tone switch
@@ -1995,7 +2020,8 @@ public sealed class FloorPlanDocument
     /// 读取默认户型文件；不存在时从内置「云汀样板间」生成一份。
     /// 如果文件还是最早那套内置样张（数量与独有区域 id 都对得上），升级后直接换成样板间；
     /// 换之前先留一份 floorplan.legacy.json，用户自己改过、另存过的方案不动。
-    /// 已经是样板间、但还停在「没门 + 茶几横放」那一版的，就地补门洞、转茶几，其余内容原样保留。
+    /// 已经是样板间、但还停在「没门 + 茶几横放」那一版的，就地补门洞、转茶几，其余内容原样保留；
+    /// 仍然是未改动过的旧版样板间（厨房橱柜还在墙外那一版）时，整套换成重新摆位后的新样板间。
     /// </summary>
     public static FloorPlanDocument LoadDefault()
     {
@@ -2007,7 +2033,17 @@ public sealed class FloorPlanDocument
                 var existing = Load(path);
                 if (!IsLegacyBuiltInSample(existing))
                 {
-                    // 升级只补门洞、转茶几；万一没对上就原样返回，绝不能因为升级失手把整份方案当成坏文件重生成
+                    // 未改动过的旧版样板间（或上一版重排后的样板间）：整套换成当前最新布置
+                    if (IsUntouchedShowroomV1(existing) || IsUntouchedShowroomV2(existing) || IsUntouchedShowroomV3(existing))
+                    {
+                        var backup = Path.Combine(StorageDir, "floorplan.prev-showroom.json");
+                        try { if (!File.Exists(backup)) File.Copy(path, backup); } catch { /* 备份失败不拦升级 */ }
+                        var relaid = FromScene(FloorPlanSamples.CreateShowroom());
+                        try { relaid.Save(path); } catch { /* 写不进去就先用内存里这份 */ }
+                        return relaid;
+                    }
+
+                    // 用户自己改过的方案只做就地小修：补门洞、转茶几、把跑出墙外的橱柜挪回墙内
                     var upgraded = false;
                     try { upgraded = UpgradeBuiltInShowroom(existing); } catch { /* 对不上就保持原样 */ }
                     if (upgraded)
@@ -2087,7 +2123,132 @@ public sealed class FloorPlanDocument
             changed = true;
         }
 
+        // 用户自己改过的旧样板间不做整屋重排，但东墙那组水槽橱柜原先写到了墙外（X=9.55），
+        // 这里只把它挪回东墙内侧，其余布置保持原样。
+        foreach (var f in doc.Furniture)
+        {
+            if (!string.Equals(f.Kind, "KitchenCounter", StringComparison.Ordinal)) continue;
+            if (Math.Abs(f.X - 9.55) > 0.01 || Math.Abs(f.Y - 0.80) > 0.01) continue;
+            if (Math.Abs(f.W - 0.55) > 0.01 || Math.Abs(f.D - 1.45) > 0.01) continue;
+            f.X = 8.80;
+            changed = true;
+        }
+
         return changed;
+    }
+
+    /// <summary>
+    /// 未改动过的旧版「云汀样板间」布置指纹：房间 / 墙体 / 家具 / 设备数量，
+    /// 加上各字段合计与那组写到墙外的橱柜坐标，全部对上才认定可以整份换成新布置。
+    /// </summary>
+    private static bool IsUntouchedShowroomV1(FloorPlanDocument doc)
+    {
+        if (!string.Equals(doc.Name, "云汀样板间", StringComparison.Ordinal)) return false;
+        if (doc.Rooms.Count != 10 || doc.Walls.Count != 20 ||
+            doc.Furniture.Count != 55 || doc.Devices.Count != 14) return false;
+
+        var strayCounter = doc.Furniture.Any(f =>
+            string.Equals(f.Kind, "KitchenCounter", StringComparison.Ordinal) &&
+            (Math.Abs(f.X - 9.55) < 0.005 || Math.Abs(f.X - 8.80) < 0.005) &&
+            Math.Abs(f.Y - 0.80) < 0.005 &&
+            Math.Abs(f.W - 0.55) < 0.005 &&
+            Math.Abs(f.D - 1.45) < 0.005);
+        if (!strayCounter) return false;
+        if (doc.Furniture.Count(f => f.Flipped) != 11) return false;
+        if (doc.Furniture.Sum(f => f.SinkAt) != 53 || doc.Furniture.Sum(f => f.StoveAt) != -53) return false;
+
+        static bool Near(double actual, double expected) => Math.Abs(actual - expected) < 0.005;
+
+        var sumX = doc.Furniture.Sum(f => f.X);
+        return (Near(sumX, 257.54) || Near(sumX, 256.79))
+            && Near(doc.Furniture.Sum(f => f.Y), 284.25)
+            && Near(doc.Furniture.Sum(f => f.W), 38.06)
+            && Near(doc.Furniture.Sum(f => f.D), 47.25)
+            && Near(doc.Devices.Sum(d => d.X), 69.85)
+            && Near(doc.Devices.Sum(d => d.Y), 58.00)
+            && Near(doc.Devices.Sum(d => d.Z), 23.15)
+            && Near(doc.Walls.Sum(w => w.At), 113.80)
+            && Near(doc.Walls.Sum(w => w.From), 70.40)
+            && Near(doc.Walls.Sum(w => w.To), 143.60)
+            && doc.Walls.Sum(w => w.Openings.Count) == 6;
+    }
+
+    /// <summary>
+    /// 上一版整体重排后的「云汀样板间」（玄关还有绿植、衣柜较短、沙发电视柜较短那一版）的未改动指纹。
+    /// 同样按数量、关键家具坐标与尺寸合计校验，用户动过任何一件就保持原样。
+    /// </summary>
+    private static bool IsUntouchedShowroomV2(FloorPlanDocument doc)
+    {
+        if (!string.Equals(doc.Name, "云汀样板间", StringComparison.Ordinal)) return false;
+        if (doc.Rooms.Count != 10 || doc.Walls.Count != 20 ||
+            doc.Furniture.Count != 55 || doc.Devices.Count != 14) return false;
+
+        bool Has(string kind, double x, double y, double w, double d) => doc.Furniture.Any(f =>
+            string.Equals(f.Kind, kind, StringComparison.Ordinal) &&
+            Math.Abs(f.X - x) < 0.005 && Math.Abs(f.Y - y) < 0.005 &&
+            Math.Abs(f.W - w) < 0.005 && Math.Abs(f.D - d) < 0.005);
+
+        if (!Has("KitchenCounter", 8.00, 0.10, 1.35, 0.58)) return false;
+        if (!Has("KitchenCounter", 8.80, 0.68, 0.55, 1.48)) return false;
+        if (!Has("Plant", 7.26, 3.10, 0.30, 0.30)) return false;
+        if (doc.Furniture.Count(f => f.Flipped) != 11) return false;
+        if (doc.Furniture.Sum(f => f.SinkAt) != 53 || doc.Furniture.Sum(f => f.StoveAt) != -53) return false;
+
+        static bool Near(double actual, double expected) => Math.Abs(actual - expected) < 0.005;
+
+        return Near(doc.Furniture.Sum(f => f.X), 255.16)
+            && Near(doc.Furniture.Sum(f => f.Y), 282.53)
+            && Near(doc.Furniture.Sum(f => f.W), 38.42)
+            && Near(doc.Furniture.Sum(f => f.D), 46.89)
+            && Near(doc.Devices.Sum(d => d.X), 69.93)
+            && Near(doc.Devices.Sum(d => d.Y), 56.97)
+            && Near(doc.Devices.Sum(d => d.Z), 23.15)
+            && Near(doc.Walls.Sum(w => w.At), 113.80)
+            && Near(doc.Walls.Sum(w => w.From), 70.40)
+            && Near(doc.Walls.Sum(w => w.To), 143.60)
+            && doc.Walls.Sum(w => w.Openings.Count) == 6;
+    }
+
+    /// <summary>
+    /// 刚做完加长调整、但柜体离墙只有几毫米的「云汀样板间」指纹；整份换成柜体收回墙内的版本。
+    /// </summary>
+    private static bool IsUntouchedShowroomV3(FloorPlanDocument doc)
+    {
+        if (!string.Equals(doc.Name, "云汀样板间", StringComparison.Ordinal)) return false;
+        if (doc.Rooms.Count != 10 || doc.Walls.Count != 20 ||
+            doc.Furniture.Count != 54 || doc.Devices.Count != 14) return false;
+
+        bool Has(string kind, double x, double y, double w, double d) => doc.Furniture.Any(f =>
+            string.Equals(f.Kind, kind, StringComparison.Ordinal) &&
+            Math.Abs(f.X - x) < 0.005 && Math.Abs(f.Y - y) < 0.005 &&
+            Math.Abs(f.W - w) < 0.005 && Math.Abs(f.D - d) < 0.005);
+
+        if (!Has("KitchenCounter", 8.00, 0.10, 1.35, 0.58)) return false;
+        if (!Has("KitchenCounter", 8.80, 0.68, 0.55, 1.48)) return false;
+        if (!Has("Wardrobe", 0.06, 1.15, 0.55, 2.40)) return false;
+        if (!Has("Wardrobe", 6.60, 1.15, 0.55, 2.40)) return false;
+        if (!Has("Bookshelf", 3.86, 2.30, 0.28, 0.80)) return false;
+        if (!Has("Bookshelf", 3.06, 7.30, 0.28, 0.75)) return false;
+        if (!Has("Dresser", 9.05, 4.35, 0.30, 0.60)) return false;
+        if (!Has("Dresser", 9.05, 7.15, 0.30, 1.55)) return false;
+        if (!Has("TvCabinet", 3.46, 5.85, 0.32, 2.20)) return false;
+        if (!Has("Sofa", 6.15, 5.75, 0.95, 2.40)) return false;
+        if (!Has("Vanity", 0.06, 6.15, 0.55, 0.90)) return false;
+        if (doc.Furniture.Count(f => f.Flipped) != 11) return false;
+
+        static bool Near(double actual, double expected) => Math.Abs(actual - expected) < 0.02;
+
+        return Near(doc.Furniture.Sum(f => f.X), 247.90)
+            && Near(doc.Furniture.Sum(f => f.Y), 276.38)
+            && Near(doc.Furniture.Sum(f => f.W), 38.12)
+            && Near(doc.Furniture.Sum(f => f.D), 49.99)
+            && Near(doc.Devices.Sum(d => d.X), 69.93)
+            && Near(doc.Devices.Sum(d => d.Y), 56.77)
+            && Near(doc.Devices.Sum(d => d.Z), 23.15)
+            && Near(doc.Walls.Sum(w => w.At), 113.80)
+            && Near(doc.Walls.Sum(w => w.From), 70.40)
+            && Near(doc.Walls.Sum(w => w.To), 143.60)
+            && doc.Walls.Sum(w => w.Openings.Count) == 6;
     }
 
     private static bool MergeDoor(

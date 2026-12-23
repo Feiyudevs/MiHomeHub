@@ -16,13 +16,49 @@ public partial class ThirdPartySetupDialogView : UserControl
         InitializeComponent();
     }
 
-    /// <summary>顶部页签切换：0 格力 / 1 美的 / 2 石头 / 3 涂鸦 / 4 海尔 / 5 水电燃气。</summary>
+    /// <summary>顶部页签切换：0 格力 / 1 美的 / 2 石头 / 3 涂鸦 / 4 海尔 / 5 水电燃气 / 6 插件。</summary>
     private void OnTabClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
             && DataContext is MainViewModel vm)
         {
             vm.ThirdPartySetupTab = idx;
+        }
+    }
+
+    /// <summary>插件市场：安装 / 更新插件。</summary>
+    private async void OnInstallPluginClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: PluginMarketItem item } button
+            && DataContext is MainViewModel vm)
+        {
+            button.IsEnabled = false;
+            try { await vm.InstallOrUpdatePluginAsync(item); }
+            finally { button.IsEnabled = true; }
+        }
+    }
+
+    /// <summary>插件市场：卸载插件。</summary>
+    private async void OnUninstallPluginClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: PluginMarketItem item } button
+            && DataContext is MainViewModel vm)
+        {
+            button.IsEnabled = false;
+            try { await vm.UninstallPluginAsync(item); }
+            finally { button.IsEnabled = true; }
+        }
+    }
+
+    /// <summary>插件市场：提交登录表单，调用插件自己的登录流程。</summary>
+    private async void OnAuthorizePluginClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: PluginMarketItem item } button
+            && DataContext is MainViewModel vm)
+        {
+            button.IsEnabled = false;
+            try { await vm.AuthorizePluginAsync(item); }
+            finally { button.IsEnabled = true; }
         }
     }
 

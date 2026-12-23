@@ -554,21 +554,28 @@
                          描边会占掉 1px 内容区，滑块坐标按外包尺寸 3px 的内缩重算（2 + 1） -->
                     <Border Name="Track" CornerRadius="11" Background="{TemplateBinding Background}"
                             BorderBrush="{DynamicResource SwitchOffStrokeBrush}" BorderThickness="1">
-                        <Canvas>
-                            <Ellipse Name="Thumb" Width="16" Height="16" Canvas.Left="2" Canvas.Top="2"
-                                     Fill="{TemplateBinding Foreground}"
-                                     Stroke="{DynamicResource SwitchKnobStrokeBrush}" StrokeThickness="1">
-                                <Ellipse.Transitions>
-                                    <Transitions>
-                                        <DoubleTransition Property="Canvas.Left" Duration="0:0:0.24">
-                                            <DoubleTransition.Easing>
-                                                <ani:BackEaseOut/>
-                                            </DoubleTransition.Easing>
-                                        </DoubleTransition>
-                                    </Transitions>
-                                </Ellipse.Transitions>
-                            </Ellipse>
-                        </Canvas>
+                        <Panel>
+                            <Canvas>
+                                <Ellipse Name="Thumb" Width="16" Height="16" Canvas.Left="2" Canvas.Top="2"
+                                         Fill="{TemplateBinding Foreground}"
+                                         Stroke="{DynamicResource SwitchKnobStrokeBrush}" StrokeThickness="1">
+                                    <Ellipse.Transitions>
+                                        <Transitions>
+                                            <DoubleTransition Property="Canvas.Left" Duration="0:0:0.24">
+                                                <DoubleTransition.Easing>
+                                                    <ani:BackEaseOut/>
+                                                </DoubleTransition.Easing>
+                                            </DoubleTransition>
+                                        </Transitions>
+                                    </Ellipse.Transitions>
+                                </Ellipse>
+                            </Canvas>
+                            <!-- 电源下发 / 等设备确认：滑块让位给转圈，开关先停在原状态不翻过去 -->
+                            <ctl:LoadingSpinner Name="SwitchSpinner" Size="13"
+                                                Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                IsVisible="False"/>
+                        </Panel>
                     </Border>
                 </ControlTemplate>
             </Setter>
@@ -607,6 +614,16 @@
         </Style>
         <Style Selector="ToggleButton.Switch:disabled">
             <Setter Property="Opacity" Value="0.4"/>
+        </Style>
+        <!-- 下发 / 等设备确认（.loading）：滑块收起转圈，期间点击由命令侧防抖忽略 -->
+        <Style Selector="ToggleButton.Switch.loading /template/ Ellipse#Thumb">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ToggleButton.Switch.loading /template/ ctl|LoadingSpinner#SwitchSpinner">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="ToggleButton.Switch.loading">
+            <Setter Property="Cursor" Value="Wait"/>
         </Style>
         <!-- ======== 墙开按键（极简无缝 · 凌动）：详情页多路开关的按键墙 ========
              一块白面板上并排放键，键与键之间只留一道细缝，不再做成一张张浮起的小卡片。
@@ -904,6 +921,11 @@
                                           StrokeLineCap="Round" Data="{StaticResource GeoBulbBase}" />
                                 </Panel>
                             </Viewbox>
+                            <!-- 电源下发 / 等设备确认：图标让位给转圈，不把还没确认的目标态画成已开或已关 -->
+                            <ctl:LoadingSpinner Name="PowerSpinner" Size="14"
+                                                Stroke="{TemplateBinding Foreground}" StrokeThickness="1.8"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                IsVisible="False"/>
                         </Panel>
                     </Border>
                 </ControlTemplate>
@@ -989,6 +1011,28 @@
         </Style>
         <Style Selector="ctl|DevicePowerButton.Power.lamp:checked /template/ Path#BulbBase">
             <Setter Property="Stroke" Value="{DynamicResource LampBulbBaseBrush}"/>
+        </Style>
+        <!-- 下发 / 等设备确认（.loading）：所有图标收起，正中转圈；底圆跟着当前显示态保持原样 -->
+        <Style Selector="ctl|DevicePowerButton.Power.loading /template/ ctl|LoadingSpinner#PowerSpinner">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.loading /template/ Path#PowerIcon">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.loading /template/ Viewbox#CurtainIcons">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.loading /template/ Viewbox#KeyIcons">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.loading /template/ Viewbox#BulbIcons">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.loading">
+            <Setter Property="Cursor" Value="Wait"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.loading:pointerover /template/ Border#Disc">
+            <Setter Property="Opacity" Value="1"/>
         </Style>
         <Style Selector="ctl|DevicePowerButton.Power:disabled">
             <Setter Property="Opacity" Value="0.4"/>

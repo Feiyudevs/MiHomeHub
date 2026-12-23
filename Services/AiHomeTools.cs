@@ -50,6 +50,12 @@ public sealed class AiToolContext
     /// </summary>
     public Func<MijiaDevice, CancellationToken, Task<(string? Path, string? Error)>>? CaptureCamera { get; init; }
 
+    /// <summary>
+    /// 转摄像头云台（宿主负责借正在播的会话或临时起流，转完可按需要抓一帧）；
+    /// 没接线时转镜头工具直接汇报不可用。
+    /// </summary>
+    public Func<MijiaDevice, CameraPtzMoveRequest, bool, CancellationToken, Task<CameraPtzMoveResult>>? MoveCameraPtz { get; init; }
+
     /// <summary>当前模型能不能收图片：不支持时抓了帧也看不了，工具提前拒绝。</summary>
     public bool SupportsVision { get; init; } = true;
 }
@@ -133,6 +139,10 @@ public static partial class AiHomeTools
             """
             {"type":"object","properties":{"name":{"type":"string","description":"摄像头设备名，如 门口摄像头"}},"required":["name"]}
             """),
+        new("ptz_camera", "远程转动带云台的摄像头：left 左 / right 右 / up 上 / down 下。amount=max 转到该方向尽头（最左/最右/最上/最下），medium 转一段，small 挪一点（默认）；用户说了具体角度时改传 angle（水平角度，度）或 elevation（仰角，度）。用户说「把书房摄像头转到最左边」「往右转一点」「镜头抬高点」「转到右边看看情况」时调它。转完会抓一张转完后的当前画面随下一条消息附上（当前模型支持识图时）：有图就等拿到图再回答画面内容，只描述确实看得到的东西。摄像头离线、这台没云台/转不动或抓不到画面时按返回原因如实说明。",
+            """
+            {"type":"object","properties":{"name":{"type":"string","description":"摄像头设备名，如 书房摄像头"},"direction":{"type":"string","enum":["left","right","up","down"],"description":"往哪边转"},"amount":{"type":"string","enum":["small","medium","max"],"description":"转多少：small 挪一点（默认）、medium 转一段、max 转到该方向尽头"},"angle":{"type":"number","description":"可选：目标水平角度（度）"},"elevation":{"type":"number","description":"可选：目标仰角（度）"}},"required":["name"]}
+            """),
     ];
 
     public static async Task<AiToolResult> ExecuteAsync(AiToolCall call, AiToolContext ctx, CancellationToken ct = default)
@@ -152,6 +162,7 @@ public static partial class AiHomeTools
                 "diagnose_device" => await DiagnoseDeviceAsync(call, ctx, ct).ConfigureAwait(false),
                 "lookup_device_model" => await LookupDeviceModelAsync(call, ctx, ct).ConfigureAwait(false),
                 "capture_camera_frame" => await CaptureCameraFrameAsync(call, ctx, ct).ConfigureAwait(false),
+                "ptz_camera" => await MoveCameraPtzAsync(call, ctx, ct).ConfigureAwait(false),
                 "read_link" => await ReadLinkToolAsync(call, ct).ConfigureAwait(false),
                 "list_skills" => ListSkillsTool(call),
                 "search_skill" => await SearchSkillToolAsync(call, ct).ConfigureAwait(false),

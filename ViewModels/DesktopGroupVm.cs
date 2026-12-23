@@ -238,7 +238,7 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost, IPickerTar
     /// <summary>
     /// 统一拖拽引擎的落点回调：设备面与场景面各自成面，只在按下时的这一面里换顺序。
     /// </summary>
-    public void CardReorder(object? zone, int from, int to, System.Collections.IList source)
+    public void CardReorder(object? zone, int from, int to, System.Collections.IList? source)
     {
         if (zone is "device") MoveDevice(from, to);
         else if (zone is "scene") MoveScene(from, to);

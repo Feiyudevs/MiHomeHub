@@ -132,12 +132,14 @@ public class AiFeatureSwitchTests
     {
         var noCamera = AiFeatures.FilterTools(true, k => k != AiFeatures.CameraFrame).Select(t => t.Name).ToList();
         Assert.DoesNotContain("capture_camera_frame", noCamera);
+        Assert.DoesNotContain("ptz_camera", noCamera);
         Assert.Contains("lookup_device_model", noCamera);
 
         var noAudit = AiFeatures.FilterTools(true, k => k != AiFeatures.HomeAudit).Select(t => t.Name).ToList();
         Assert.DoesNotContain("audit_home", noAudit);
         Assert.DoesNotContain("diagnose_device", noAudit);
         Assert.Contains("capture_camera_frame", noAudit);
+        Assert.Contains("ptz_camera", noAudit);
 
         var noIcon = AiFeatures.FilterTools(true, k => k != AiFeatures.IconSearch).Select(t => t.Name).ToList();
         Assert.DoesNotContain("search_icon_from_web", noIcon);

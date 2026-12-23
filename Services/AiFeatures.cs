@@ -50,7 +50,7 @@ public static class AiFeatures
         [
             new(HomeRead, "查看设备与场景", "查设备、读实时状态、列场景与自动化"),
             new(Vision, "识图问答", "发照片或截图提问，需模型支持图片"),
-            new(CameraFrame, "摄像头实时画面", "说「看看门口摄像头」，抓当前一帧来回答"),
+            new(CameraFrame, "摄像头实时画面", "说「看看门口摄像头」抓当前一帧，也能转云台镜头"),
             new(DeviceIdentify, "认设备型号", "拍铭牌或从设备详情页点「问 AI」，查型号与规格"),
             new(HomeAudit, "体检 · 简报 · 排障", "找离线、低电量、场景失效，也能排查单台故障"),
         ]),
@@ -87,7 +87,7 @@ public static class AiFeatures
             or "get_device_controls" or "get_device_triggers" or "list_scenes" => HomeRead,
         "audit_home" or "diagnose_device" => HomeAudit,
         "lookup_device_model" => DeviceIdentify,
-        "capture_camera_frame" => CameraFrame,
+        "capture_camera_frame" or "ptz_camera" => CameraFrame,
         "search_icon_from_web" => IconSearch,
         "list_skills" or "search_skill" or "load_skill" or "read_skill_file" or "install_skill" => Skills,
         "set_power" or "set_light" or "set_ac" or "set_curtain" or "run_scene" or "run_device_action" => DeviceControl,

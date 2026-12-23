@@ -9,8 +9,9 @@ namespace MiHomeHub.Services;
 
 /// <summary>
 /// 账号级本地数据的统一目录：%APPDATA%\Feiyu\MiHomeHub\data\accounts\&lt;uid&gt;\。
-/// 快捷键、本地定时 / 联动、桌面组件布局、3D Home 方案都放这里，切号互不可见，退出登录整目录删掉。
-/// 未登录时落在一个临时 guest 目录（3D Home 默认样板间用），登录后清空，避免成了第二个账号。
+/// 快捷键、本地定时 / 联动、桌面组件布局、3D Home 方案都放这里，切号互不可见；
+/// 退出登录只清登录凭证与设备缓存，账号目录原样留着，重新登录原账号后照常恢复。
+/// 未登录时落在一个临时 guest 目录（3D Home 默认样板间用），登录后把 guest 里另存的户型方案并进账号再清空，避免成了第二个账号。
 /// </summary>
 public static class AccountScopedData
 {
@@ -27,15 +28,9 @@ public static class AccountScopedData
     /// <summary>当前账号的数据目录；未登录时是 guest 目录（退出时会整目录清掉）。</summary>
     public static string Dir => Path.Combine(AccountsRoot, HasAccount ? Uid : GuestKey);
 
-    public static string DirOf(string uid)
-    {
-        var safe = AccountStore.SafeUid(uid);
-        return Path.Combine(AccountsRoot, string.IsNullOrEmpty(safe) ? GuestKey : safe);
-    }
-
     /// <summary>
     /// 把单账号版本留在旧位置的数据认领到当前账号目录：目标是空位时直接搬过去，
-    /// 目标已存在就删掉旧副本，保证旧文件不会被下一个登录的账号再认领一次。
+    /// 目标已存在就把旧副本挪进 backup 留底（不直接删文件），保证旧文件不会被下一个登录的账号再认领一次。
     /// 只在登录态执行，未登录不碰旧文件。
     /// </summary>
     public static void ClaimLegacyFile(string legacyPath, string relativeName)
@@ -52,7 +47,7 @@ public static class AccountScopedData
             var target = Path.Combine(Dir, relativeName);
             if (File.Exists(target))
             {
-                try { File.Delete(legacyPath); } catch { /* 旧副本删不掉也不影响新账号读取自己的文件 */ }
+                KeepBackupCopy(legacyPath);
                 return;
             }
             var dir = Path.GetDirectoryName(target);
@@ -91,7 +86,7 @@ public static class AccountScopedData
                 var dest = Path.Combine(target, Path.GetFileName(file));
                 try
                 {
-                    if (File.Exists(dest)) File.Delete(file);
+                    if (File.Exists(dest)) KeepBackupCopy(file);
                     else File.Move(file, dest);
                 }
                 catch
@@ -126,26 +121,81 @@ public static class AccountScopedData
         ClaimLegacyDir(Path.Combine(AppPaths.Dir, "floorplan-ai"), "floorplan-ai");
     }
 
-    /// <summary>退出登录：删掉这个账号在本机的全部账号级数据。</summary>
-    public static void DeleteAccount(string uid)
+    /// <summary>
+    /// 登录后清 guest 目录前，先把未登录时另存的 3D 户型方案并进当前账号，用户刚画的方案不会因为登录被清掉。
+    /// 与账号已有方案重名时给并入的一份加序号，不覆盖账号自己的方案。
+    /// </summary>
+    public static void AdoptGuestFloorPlans()
     {
-        var dir = DirOf(uid);
-        DeleteDir(dir);
-        Claimed.RemoveWhere(k => k.StartsWith(AccountStore.SafeUid(uid) + "|", StringComparison.Ordinal));
-    }
-
-    /// <summary>清掉未登录时的 guest 方案目录（登录后不该留着，退出时也不该留）。</summary>
-    public static void DeleteGuest() => DeleteDir(Path.Combine(AccountsRoot, GuestKey));
-
-    private static void DeleteDir(string dir)
-    {
+        if (!HasAccount) return;
+        var srcDir = Path.Combine(AccountsRoot, GuestKey, "floorplans");
+        if (!Directory.Exists(srcDir)) return;
         try
         {
-            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+            var destDir = Path.Combine(Dir, "floorplans");
+            Directory.CreateDirectory(destDir);
+            foreach (var file in Directory.EnumerateFiles(srcDir, "*.json"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                var dest = Path.Combine(destDir, name + ".json");
+                var index = 2;
+                while (File.Exists(dest))
+                    dest = Path.Combine(destDir, $"{name} ({index++}).json");
+                try
+                {
+                    File.Move(file, dest);
+                }
+                catch
+                {
+                    try { File.Copy(file, dest, overwrite: false); } catch { /* 单个方案搬不过来就留在 guest 随目录一起清掉，不阻塞登录 */ }
+                }
+            }
         }
         catch
         {
-            // 删不掉（被占用）时保留原目录，下次退出或启动清理再试
+            // 并入失败不影响登录
+        }
+    }
+
+    /// <summary>
+    /// 清掉未登录时的 guest 目录：方案已先并入当前账号，剩下的（未登录时改过的默认户型、底图、AI 生成记录）
+    /// 整目录挪进 backup\guest-&lt;时间&gt;\ 留底而不是直接擦掉，登录后不会再被当成账号数据读到。
+    /// </summary>
+    public static void DeleteGuest()
+    {
+        var guest = Path.Combine(AccountsRoot, GuestKey);
+        if (!Directory.Exists(guest)) return;
+        try
+        {
+            var backup = Path.Combine(AppPaths.Dir, "backup", "guest-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            var parent = Path.GetDirectoryName(backup);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            var candidate = backup;
+            for (var i = 2; Directory.Exists(candidate); i++) candidate = backup + "-" + i;
+            Directory.Move(guest, candidate);
+        }
+        catch
+        {
+            // 挪不动就留在 guest 目录，下次登录再试，不直接删
+        }
+    }
+
+    /// <summary>把不该被新账号认领的旧文件挪进 backup\legacy-&lt;时间&gt;\ 留底；挪不动就原样留着，绝不直接删。</summary>
+    private static void KeepBackupCopy(string path)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            var dir = Path.Combine(AppPaths.Dir, "backup", "legacy-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            Directory.CreateDirectory(dir);
+            var dest = Path.Combine(dir, Path.GetFileName(path));
+            for (var i = 2; File.Exists(dest); i++)
+                dest = Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + $" ({i})" + Path.GetExtension(path));
+            File.Move(path, dest);
+        }
+        catch
+        {
+            // 挪不动就留着旧文件，下一次再试
         }
     }
 }

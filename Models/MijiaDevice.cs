@@ -199,6 +199,12 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     [JsonPropertyName("groupMembers")] public List<string> GroupMembers { get; set; } = new();
 
     /// <summary>
+    /// 米家这边的身份线索（did、去掉 x. 前缀的主体、extra 里的 sn 等，来自设备列表原始响应）：
+    /// 同一台设备如果也挂在第三方云账号下（如石头账号绑定进米家），靠它认出是同一台，不重复显示。
+    /// </summary>
+    [JsonPropertyName("identityHints")] public List<string> IdentityHints { get; set; } = new();
+
+    /// <summary>
     /// 由房间归属填充，接口本身不带；带 JsonPropertyName 是为了 devices.json 本地缓存能还原房间。
     /// </summary>
     [JsonPropertyName("roomName")] public string RoomName { get; set; } = "未分配房间";
@@ -547,6 +553,15 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
 
     /// <summary>本地指令下发后的抑制截止时间（TickCount64）；这段时间内轮询不覆盖本地状态。</summary>
     [property: JsonIgnore] [ObservableProperty] private long _pendingUntilMs;
+
+    /// <summary>整机电源的连续下发循环是否在跑：连点时后来的点击不丢弃，由循环按最新目标态补发。</summary>
+    [JsonIgnore] public bool PowerDispatchActive { get; set; }
+
+    /// <summary>整机电源指令正在下发 / 等设备回读确认：电源键与开关显示加载态，这期间的点击按防抖忽略。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _powerSending;
+
+    /// <summary>等待确认期间开关保持显示的状态（点击前显示的那一态）；防抖点击把被拨动的开关拨回这里。</summary>
+    [JsonIgnore] public bool PowerDisplayOn { get; set; }
 
     // ===== 环境读数：轮询回填，卡片副标题与环境概览共用 =====
 
@@ -2878,7 +2893,8 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
 
     [JsonIgnore]
     public string ApplianceStartPauseLabel =>
-        ApplianceRunning ? "暂停"
+        IsBusy ? "正在发送…"
+        : ApplianceRunning ? "暂停"
         : AppliancePaused ? "继续"
         : Category == "dryer" ? "开始烘干" : "开始洗涤";
 
@@ -2903,6 +2919,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
 
     partial void OnIsBusyChanged(bool value)
     {
+        OnPropertyChanged(nameof(ApplianceStartPauseLabel));
         OnPropertyChanged(nameof(ApplianceActionEnabled));
         OnPropertyChanged(nameof(WasherSettingsEditable));
     }
@@ -3043,6 +3060,22 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     }
 
     /// <summary>
+    /// 是否智能鱼缸（米家智能鱼缸 m100 一类）：fish-tank 服务里的 temperature 是水温，
+    /// 卡片与详情读数卡按「水温」外显，不能混进室温。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsFishTank
+    {
+        get
+        {
+            if (Category == "fish-tank") return true;
+            return Category.Length == 0 &&
+                   (Model.Contains("fishbowl", StringComparison.OrdinalIgnoreCase) ||
+                    Model.Contains("fish-tank", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    /// <summary>
     /// 是否窗帘（决定抽屉显示打开/暂停/关闭面板）。
     /// 有些窗帘型号列表里没带 spec_type，这时按 model 兜底（090615.curtain.*、lumi.curtain.*、
     /// mijia.curtain.* 等），否则整台设备会被当成不可控，怎么点都没有入口。
@@ -3132,6 +3165,12 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// 首屏给目标水温与洗浴模式，不必再翻高级设置。
     /// </summary>
     [JsonIgnore] public bool IsWaterHeater => Category == "water-heater";
+
+    /// <summary>
+    /// 是否电暖器 / 暖风机（标准 heater 大类）：首屏给目标温度加减与模式，
+    /// 不用再翻高级设置里那条只读滑杆。
+    /// </summary>
+    [JsonIgnore] public bool IsHeater => Category == "heater";
 
     /// <summary>
     /// 是否路由器：详情顶部固定补一枚「重启」快捷动作。
@@ -4368,6 +4407,67 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
             WaterHeaterMode = ToInt(mv);
     }
 
+    // ===== 电暖器 / 暖风机：目标温度与模式（siid/piid 与量程由设备规格解析） =====
+
+    /// <summary>该电暖器的常用控制；不是电暖器或规格里没有可用项时为 null。</summary>
+    [property: JsonIgnore] [ObservableProperty] private HeaterControlSchema? _heaterSchema;
+
+    /// <summary>目标温度（℃）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _heaterTargetTemp = 22;
+
+    /// <summary>当前模式值（枚举值，0 表示该型号没有模式属性）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _heaterMode;
+
+    partial void OnHeaterSchemaChanged(HeaterControlSchema? value)
+    {
+        OnPropertyChanged(nameof(HasHeaterPanel));
+        OnPropertyChanged(nameof(HeaterTargetTempInput));
+    }
+
+    partial void OnHeaterTargetTempChanged(double value) =>
+        OnPropertyChanged(nameof(HeaterTargetTempInput));
+
+    partial void OnHeaterModeChanged(int value)
+    {
+        if (_heaterSchema == null) return;
+        foreach (var o in _heaterSchema.Modes) o.IsSelected = o.Value == value;
+    }
+
+    /// <summary>详情页是否出电暖器面板。</summary>
+    [JsonIgnore] public bool HasHeaterPanel => IsHeater && HeaterSchema is { Valid: true };
+
+    /// <summary>目标温度步进器写入点，由详情抽屉接到下发逻辑。</summary>
+    [JsonIgnore] public Action<double>? HeaterTargetTempSink { get; set; }
+
+    /// <summary>步进器读到的当前目标温度；写回时转给 <see cref="HeaterTargetTempSink"/>。</summary>
+    [JsonIgnore]
+    public double HeaterTargetTempInput
+    {
+        get => HeaterTargetTemp;
+        set => HeaterTargetTempSink?.Invoke(value);
+    }
+
+    /// <summary>下发失败或设备回读后把界面拨回真实值。</summary>
+    public void RefreshHeaterTargetTempInput() => OnPropertyChanged(nameof(HeaterTargetTempInput));
+
+    /// <summary>用一轮读取结果回填目标温度与模式。</summary>
+    public void ApplyHeaterStates(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        if (HeaterSchema is not { } schema) return;
+        if (schema.HasTargetTemp &&
+            map.TryGetValue((TargetDid, schema.TempSiid, schema.TempPiid), out var tv) && tv != null)
+        {
+            var temp = ToDouble(tv);
+            // 少数规格按 0.1℃ 上报（265 表示 26.5℃）：超出量程一个数量级才折回去，量程内的值原样用
+            if (temp > schema.TempMax && temp / 10 >= schema.TempMin) temp /= 10;
+            temp = Math.Clamp(temp, schema.TempMin, schema.TempMax);
+            if (temp >= 1 && Math.Abs(HeaterTargetTemp - temp) > 0.01) HeaterTargetTemp = temp;
+        }
+        if (schema.HasModes &&
+            map.TryGetValue((TargetDid, schema.ModeSiid, schema.ModePiid), out var mv) && mv != null)
+            HeaterMode = ToInt(mv);
+    }
+
     // ===== 电饭煲 / 电热水壶：工作状态、读数与常用控制（siid/piid 与量程由设备规格解析） =====
 
     /// <summary>该设备的面板控制参数；规格里没有烹饪类服务或没有可用项时为 null。</summary>
@@ -5333,6 +5433,13 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
             GroupMembers.AddRange(other.GroupMembers);
         }
 
+        // 身份线索来自原始响应（DTO 不映射 sn 等字段），复用旧实例时同步，去重才认得出新拉到的设备
+        if (other.IdentityHints.Count > 0 && !IdentityHints.SequenceEqual(other.IdentityHints, StringComparer.OrdinalIgnoreCase))
+        {
+            IdentityHints.Clear();
+            IdentityHints.AddRange(other.IdentityHints);
+        }
+
         // 米家给这台设备（或 .sN 子键）选的更换图标：老实例复用时要跟着云端刷新，
 // 否则缓存里没图标的实例会一直盖住新值，米家图标同步不过来
         if (!string.Equals(SubclassId, other.SubclassId, StringComparison.Ordinal))
@@ -5477,6 +5584,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         ApplyAirer(spec);
         ApplyBathHeater(spec);
         ApplyWaterHeater(spec);
+        ApplyHeater(spec);
         ApplyCooking(spec);
         ApplyApplianceWork(spec);
         ApplyRouter(spec);
@@ -5685,6 +5793,78 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         WaterHeaterSchema = schema.Valid ? schema : null;
         if (schema.Valid)
             foreach (var o in schema.Modes) o.IsSelected = o.Value == WaterHeaterMode;
+    }
+
+    /// <summary>
+    /// 按规格重建电暖器 / 暖风机的目标温度与模式；不是 heater 大类或规格里没有可用项时清空。
+    /// 目标温度只认 heater 服务里可写的那条：environment 服务里的 temperature 是室温读数，不能拿来下发。
+    /// </summary>
+    private void ApplyHeater(DeviceSpec spec)
+    {
+        if (!IsHeater)
+        {
+            HeaterSchema = null;
+            return;
+        }
+
+        static bool IsSpaceHeaterService(string name) =>
+            name.Contains("heater", StringComparison.Ordinal) &&
+            !name.Contains("water-heater", StringComparison.Ordinal) &&
+            !name.Contains("bath-heater", StringComparison.Ordinal);
+
+        var schema = new HeaterControlSchema();
+        var temp = spec.Properties.FirstOrDefault(p =>
+                       p.Writable && p.IsNumeric && p.Name == "target-temperature" && IsSpaceHeaterService(p.ServiceName))
+                   ?? spec.Properties.FirstOrDefault(p =>
+                       p.Writable && p.IsNumeric && p.Name == "target-temperature" && p.ServiceName == "heater");
+        if (temp != null)
+        {
+            schema.HasTargetTemp = true;
+            schema.TempSiid = temp.Siid;
+            schema.TempPiid = temp.Piid;
+            if (temp.HasRange)
+            {
+                schema.TempMin = temp.Min;
+                schema.TempMax = temp.Max;
+                schema.TempStep = temp.Step <= 0 ? 1 : temp.Step;
+            }
+            // 默认 22℃ 落在量程外时先挪到区间中点，别让步进器一开始就顶在边界
+            if (HeaterTargetTemp < schema.TempMin || HeaterTargetTemp > schema.TempMax)
+            {
+                var mid = Math.Round((schema.TempMin + schema.TempMax) / 2 / schema.TempStep) * schema.TempStep;
+                HeaterTargetTemp = Math.Clamp(mid, schema.TempMin, schema.TempMax);
+            }
+        }
+
+        var mode = spec.Properties.FirstOrDefault(p =>
+            p.Writable && p.IsNumeric && p.Options.Count > 0 && p.Name == "mode" && IsSpaceHeaterService(p.ServiceName));
+        if (mode != null)
+        {
+            schema.ModeSiid = mode.Siid;
+            schema.ModePiid = mode.Piid;
+            foreach (var o in mode.Options)
+            {
+                var label = HeaterModeLabel(o.Label);
+                schema.Modes.Add(new AcOptionItem { Value = o.Value, Label = label });
+                schema.PickerOptions.Add(new OptionItem { Value = o.Value, Label = label });
+            }
+        }
+
+        HeaterSchema = schema.Valid ? schema : null;
+        if (schema.Valid)
+            foreach (var o in schema.Modes) o.IsSelected = o.Value == HeaterMode;
+    }
+
+    /// <summary>电暖器规格里的模式标签常是纯英文（Auto / LL Mode / HH Mode），补成中文。</summary>
+    private static string HeaterModeLabel(string label)
+    {
+        var key = (label ?? "").Trim().ToLowerInvariant();
+        return key switch
+        {
+            "ll mode" or "low power" or "low-power" => "低功率",
+            "hh mode" or "high power" or "high-power" => "高功率",
+            _ => label
+        };
     }
 
     /// <summary>
@@ -6114,6 +6294,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         OnPropertyChanged(nameof(HasAirerPanel));
         OnPropertyChanged(nameof(CanSetAirerPosition));
         OnPropertyChanged(nameof(HasWaterHeaterPanel));
+        OnPropertyChanged(nameof(HasHeaterPanel));
         NotifyLightMarkChanged();
     }
 

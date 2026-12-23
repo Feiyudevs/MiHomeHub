@@ -409,6 +409,7 @@ public sealed class CameraVideoDecoder : IDisposable
         var addressChecked = false;
         var waitedForWake = false;
         var rebuilt = false;
+        var raceRetried = false;
 
         for (var attempt = 1; attempt <= maxAttempts && !stop.IsCancellationRequested; attempt++)
         {
@@ -554,6 +555,23 @@ public sealed class CameraVideoDecoder : IDisposable
                 {
                     stop.WaitHandle.WaitOne(3_000);
                     continue;
+                }
+                // 打洞和中继都是裸 UDP 握手，一次丢包就会两条同时失败。预算还够时
+                // 清掉旧偏好，重建一份新的打洞+中继同时再试一轮，而不是干等一次就放弃。
+                if (_live && !raceRetried && last.Retryable && last.CanTryRelay
+                    && Environment.TickCount64 + 32_000 < budget)
+                {
+                    CameraGo2Rtc.ForgetFailedRoute(StreamName);
+                    if (CameraGo2Rtc.RebuildStream(StreamName)
+                        && CameraGo2Rtc.RequestedRoute(StreamName) is { } rebuiltRoute
+                        && !rebuiltRoute.IsLocal())
+                    {
+                        raceRetried = true;
+                        CameraOpenLog.Write($"远程线路未接通，重建打洞+中继再试一轮 {DeviceTag()}");
+                        stop.WaitHandle.WaitOne(800);
+                        attempt--;
+                        continue;
+                    }
                 }
                 break;
             }

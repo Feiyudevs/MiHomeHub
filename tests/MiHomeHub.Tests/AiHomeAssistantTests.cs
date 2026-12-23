@@ -581,4 +581,87 @@ public class AiHomeAssistantTests
         Assert.False(ambiguous.Ok);
         Assert.Contains("多台摄像头", ambiguous.Content);
     }
+
+    [Fact]
+    public async Task MoveCameraPtz_ParsesDirectionAndHandsBackPostMoveFrame()
+    {
+        var study = Camera("书房", "书房摄像头");
+        var home = Home(study, Light("书房", "书房吸顶灯"));
+        MijiaDevice? asked = null;
+        CameraPtzMoveRequest? sent = null;
+        var gotCapture = false;
+        var ctx = new AiToolContext
+        {
+            Snapshot = home,
+            Client = () => null,
+            MoveCameraPtz = (camera, request, capture, _) =>
+            {
+                asked = camera;
+                sent = request;
+                gotCapture = capture;
+                return Task.FromResult(new CameraPtzMoveResult(null, @"C://Temp//ptz.png", null));
+            },
+        };
+
+        // 「最左边」= 向左走到尽头，转完的图片随下一条消息附上
+        var hit = await AiHomeTools.ExecuteAsync(
+            Call("ptz_camera", """{"name":"书房的摄像头","direction":"left","amount":"max"}"""), ctx);
+        Assert.True(hit.Ok);
+        Assert.Same(study, asked);
+        Assert.Equal("left", sent!.Direction);
+        Assert.Equal("max", sent.Amount);
+        Assert.True(gotCapture);
+        Assert.Equal(@"C://Temp//ptz.png", hit.ImagePath);
+        Assert.Contains("图片随下一条消息附上", hit.Content);
+
+        // 不指定方向也不给角度：直接拒绝，不去动镜头
+        var noDirection = await AiHomeTools.ExecuteAsync(
+            Call("ptz_camera", """{"name":"书房摄像头"}"""),
+            new AiToolContext
+            {
+                Snapshot = home,
+                Client = () => null,
+                MoveCameraPtz = (_, _, _, _) => throw new InvalidOperationException("没方向不该转"),
+            });
+        Assert.False(noDirection.Ok);
+
+        // 离线：不转
+        var offline = await AiHomeTools.ExecuteAsync(
+            Call("ptz_camera", """{"name":"书房摄像头","direction":"right"}"""),
+            new AiToolContext
+            {
+                Snapshot = Home(Camera("书房", "书房摄像头", online: false)),
+                Client = () => null,
+                MoveCameraPtz = (_, _, _, _) => throw new InvalidOperationException("离线不该转"),
+            });
+        Assert.False(offline.Ok);
+        Assert.Contains("离线", offline.Content);
+
+        // 模型不支持识图：照样能转，但不抓图、提示看不到画面
+        var noVision = await AiHomeTools.ExecuteAsync(
+            Call("ptz_camera", """{"name":"书房摄像头","direction":"up","amount":"medium"}"""),
+            new AiToolContext
+            {
+                Snapshot = home,
+                Client = () => null,
+                SupportsVision = false,
+                MoveCameraPtz = (_, request, capture, _) =>
+                {
+                    Assert.Equal("up", request.Direction);
+                    Assert.Equal("medium", request.Amount);
+                    Assert.False(capture);
+                    return Task.FromResult(new CameraPtzMoveResult(null));
+                },
+            });
+        Assert.True(noVision.Ok);
+        Assert.Null(noVision.ImagePath);
+        Assert.Contains("不支持图片识别", noVision.Content);
+
+        // 没接宿主：说明当前环境不支持
+        var noHost = await AiHomeTools.ExecuteAsync(
+            Call("ptz_camera", """{"name":"书房摄像头","direction":"left"}"""),
+            new AiToolContext { Snapshot = home, Client = () => null });
+        Assert.False(noHost.Ok);
+        Assert.Contains("不支持", noHost.Content);
+    }
 }

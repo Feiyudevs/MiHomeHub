@@ -50,6 +50,7 @@ export interface PlanWall {
 }
 
 export interface PlanFurniture {
+  Id?: string;
   Kind: string;
   X: number;
   Y: number;
@@ -97,6 +98,8 @@ export interface PlanDevice {
   Z: number;
   RoomId?: string;
   IsOn: boolean;
+  /** 挂靠的家具 Id（与家具上的 DeviceId 成对出现；老方案只有这一边时兜底）。 */
+  HostFurnitureId?: string | null;
   BoundDids?: string[];
   CurtainLayers?: PlanCurtainLayer[] | null;
 }

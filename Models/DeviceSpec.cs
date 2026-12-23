@@ -483,6 +483,19 @@ public sealed class DeviceSpec
         ?? Properties.FirstOrDefault(p => p.Readable && !p.Writable && p.Name == "temperature");
 
     /// <summary>
+    /// 智能鱼缸的当前水温：fish-tank 服务里的 temperature（米家鱼缸 m100 的 siid=2 / piid=4）。
+    /// 鱼缸服务不是环境类服务，走不了 <see cref="FindAmbientMetric"/>；它也不是室温，
+    /// 由卡片外显、详情读数卡和轮询单独放行。
+    /// </summary>
+    public SpecPropertyDef? FindAquariumTemperature() =>
+        Properties.FirstOrDefault(p => p.Readable && p.Name == "temperature" &&
+            (p.ServiceName.Contains("fish-tank", StringComparison.OrdinalIgnoreCase) ||
+             p.ServiceName.Contains("fishbowl", StringComparison.OrdinalIgnoreCase) ||
+             p.ServiceName.Contains("aquarium", StringComparison.OrdinalIgnoreCase)))
+        ?? Properties.FirstOrDefault(p => p.Readable && !p.Writable && p.Name == "temperature" &&
+            p.ServiceName.Contains("tank", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
     /// 同一指标在不同厂商规格里的短名别名。米家标准名常带 `-density` 后缀
     /// （如 pm2.5-density、hcho-density），这里统一归到卡片与轮询使用的标准键。
     /// </summary>

@@ -73,6 +73,22 @@ body[data-theme='night'] {
     linear-gradient(180deg, #0d1728 0%, #0b1322 24%, #0f1930 50%, #17223f 76%, #212d4d 100%);
 }
 
+/* 天气场景（网页独立打开时换一层天色；嵌进软件时顶栏接缝由宿主接管，不改底色） */
+body:not(.embed)[data-weather='rain'] {
+  background: linear-gradient(168deg, #2e435c 0%, #3d5874 48%, #5d7893 100%);
+}
+body:not(.embed)[data-weather='snow'] {
+  background:
+    radial-gradient(1100px 760px at 50% 60%, rgba(225, 238, 252, 0.3), transparent 66%),
+    linear-gradient(168deg, #728bad 0%, #90a8c6 48%, #bccbdd 100%);
+}
+body:not(.embed)[data-theme='night'][data-weather='rain'] {
+  background: linear-gradient(180deg, #070c15 0%, #09111e 40%, #101a2b 100%);
+}
+body:not(.embed)[data-theme='night'][data-weather='snow'] {
+  background: linear-gradient(180deg, #0c1627 0%, #14223a 45%, #1f304d 100%);
+}
+
 #stage {
   position: fixed;
   inset: 0;
@@ -251,6 +267,11 @@ body[data-theme='night'] .vignette {
   pointer-events: auto;
 }
 
+/* 下拉展开时让浮层露出菜单边界，不被设置面板的滚动区裁切 */
+.settings-menu.picker-open {
+  overflow-y: visible;
+}
+
 .settings-head {
   display: flex;
   align-items: center;
@@ -334,6 +355,113 @@ body[data-theme='night'] .vignette {
 .settings-switch:has(input:disabled) {
   cursor: default;
   opacity: 0.55;
+}
+
+.settings-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 2px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 620;
+}
+
+.settings-picker {
+  position: relative;
+}
+
+.settings-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 136px;
+  height: 28px;
+  padding: 0 9px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.settings-picker-btn:hover,
+.settings-picker.open .settings-picker-btn {
+  background: var(--surface-2);
+  border-color: var(--line-2);
+}
+
+.settings-picker-chev {
+  width: 5px;
+  height: 5px;
+  border-right: 1.4px solid var(--text-3);
+  border-bottom: 1.4px solid var(--text-3);
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.18s ease;
+  flex: none;
+}
+
+.settings-picker.open .settings-picker-chev {
+  transform: rotate(-135deg) translateY(-1px);
+}
+
+.settings-picker-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 100%;
+  padding: 5px;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: var(--panel-strong);
+  box-shadow: var(--shadow-soft);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  backdrop-filter: blur(22px) saturate(1.2);
+}
+
+.settings-picker-pop[hidden] {
+  display: none;
+}
+
+.settings-picker-opt {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.settings-picker-opt:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.settings-picker-opt.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 680;
 }
 
 .settings-note {
@@ -1485,6 +1613,7 @@ body.embed .cutbar {
    只留全景距离、展区名和重置视角三项 */
 body.gallery .settings-switch,
 body.gallery .settings-note,
+body.gallery .settings-section--auto,
 body.gallery .settings-section--device,
 body.gallery .settings-section--ceiling,
 body.gallery #btnOpen,

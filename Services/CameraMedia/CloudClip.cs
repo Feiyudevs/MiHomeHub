@@ -173,16 +173,35 @@ public sealed class CloudClip
         {
             var seg = Segments[i];
             var boxes = ReadBoxes(seg, 0, seg.Length);
-            var segMoof = boxes.FirstOrDefault(b => b.Type == "moof");
-            var segMdat = boxes.FirstOrDefault(b => b.Type == "mdat");
-            if (segMoof.Type == null || segMdat.Type == null)
+            var moofCount = 0;
+            var hasMdat = false;
+            var segDuration = i < Durations.Count ? Durations[i] : 0;
+            // 门锁这类设备的云端分片里会塞多个 moof + mdat 片段，必须全部按顺序搬过去；
+            // 以前每段只取第一个，后面的片段整个丢掉，表现是播开头一下、进度条直接跳结尾。
+            foreach (var box in boxes)
+            {
+                if (box.Type == "mdat") hasMdat = true;
+                else if (box.Type == "moof") moofCount++;
+            }
+            if (moofCount == 0 || !hasMdat)
                 throw new InvalidOperationException($"第 {i + 1} 个分片缺少 moof / mdat");
 
-            var newMoofStart = output.Position;
-            var moofBytes = PatchMoof(seg, segMoof, newMoofStart, timeline, timescales);
-            output.Write(moofBytes);
-            WriteMdat(output, seg, segMdat);
-            timeline += i < Durations.Count ? Durations[i] : 0;
+            foreach (var box in boxes)
+            {
+                if (box.Type == "moof")
+                {
+                    var newMoofStart = output.Position;
+                    var moofBytes = PatchMoof(seg, box, newMoofStart, timeline, timescales);
+                    output.Write(moofBytes);
+                    var fragmentSeconds = MoofDurationSeconds(seg, box, timescales);
+                    if (fragmentSeconds <= 0) fragmentSeconds = segDuration / moofCount;
+                    timeline += fragmentSeconds;
+                }
+                else if (box.Type == "mdat")
+                {
+                    WriteMdat(output, seg, box);
+                }
+            }
         }
 
         return output.ToArray();
@@ -244,6 +263,61 @@ public sealed class CloudClip
         head[7] = (byte)'t';
         output.Write(head);
         output.Write(seg, mdat.PayloadStart, mdat.PayloadSize);
+    }
+
+    /// <summary>
+    /// 一个 moof 片段的总时长（秒）：取各 traf 里 trun 样本时长之和 / mdhd timescale，多个轨取最长的那条。
+    /// 读不到时长时返回 0，由调用方按分段清单时长平均兜底。
+    /// </summary>
+    private static double MoofDurationSeconds(byte[] seg, Box moof, IReadOnlyDictionary<int, uint> timescales)
+    {
+        var best = 0.0;
+        foreach (var traf in ReadBoxes(seg, moof.PayloadStart, moof.PayloadStart + moof.PayloadSize))
+        {
+            if (traf.Type != "traf") continue;
+            var trackId = -1;
+            var defaultDuration = 0u;
+            var units = 0.0;
+            foreach (var child in ReadBoxes(seg, traf.PayloadStart, traf.PayloadStart + traf.PayloadSize))
+            {
+                var p = child.PayloadStart;
+                if (child.Type == "tfhd" && child.PayloadSize >= 8)
+                {
+                    trackId = (int)BinaryPrimitives.ReadUInt32BigEndian(seg.AsSpan(p + 4, 4));
+                    var flags = (uint)((seg[p + 1] << 16) | (seg[p + 2] << 8) | seg[p + 3]);
+                    var q = p + 8;
+                    if ((flags & 0x01) != 0) q += 8;
+                    if ((flags & 0x02) != 0) q += 4;
+                    if ((flags & 0x08) != 0 && q + 4 <= p + child.PayloadSize)
+                        defaultDuration = BinaryPrimitives.ReadUInt32BigEndian(seg.AsSpan(q, 4));
+                }
+                else if (child.Type == "trun" && child.PayloadSize >= 8)
+                {
+                    var flags = (uint)((seg[p + 1] << 16) | (seg[p + 2] << 8) | seg[p + 3]);
+                    var count = (int)BinaryPrimitives.ReadUInt32BigEndian(seg.AsSpan(p + 4, 4));
+                    var q = p + 8;
+                    if ((flags & 0x01) != 0) q += 4;
+                    if ((flags & 0x04) != 0) q += 4;
+                    var hasDur = (flags & 0x100) != 0;
+                    var stride = (hasDur ? 4 : 0) + ((flags & 0x200) != 0 ? 4 : 0)
+                        + ((flags & 0x400) != 0 ? 4 : 0) + ((flags & 0x800) != 0 ? 4 : 0);
+                    if (hasDur && stride > 0)
+                    {
+                        var avail = p + child.PayloadSize - q;
+                        var n = Math.Min(count, avail / stride);
+                        for (var k = 0; k < n; k++)
+                            units += BinaryPrimitives.ReadUInt32BigEndian(seg.AsSpan(q + k * stride, 4));
+                    }
+                    else
+                    {
+                        units += (double)count * defaultDuration;
+                    }
+                }
+            }
+            if (trackId > 0 && timescales.TryGetValue(trackId, out var scale) && scale > 0 && units > 0)
+                best = Math.Max(best, units / scale);
+        }
+        return best;
     }
 
     /// <summary>

@@ -504,13 +504,14 @@ function addOpeningDetails(
 
   if (isPassage) return;
 
-  // 门洞：不要门套，只留一扇和墙同厚的门扇，四周留一条细缝。
+  // 门洞：不要门套，只留一扇门扇，四周留一条细缝。
   const leafGap = 0.002;
   const leafBottomGap = 0.004;
   const leafTopGap = 0.003;
   const leafW = o.b - o.a - leafGap * 2;
   const leafH = doorTop - sill - leafBottomGap - leafTopGap;
-  const leafThickness = thickness;
+  // 门扇比墙薄得多（4 cm 左右），嵌在墙厚中间，不再和墙一样厚重。
+  const leafThickness = Math.min(thickness, 0.04);
   if (leafW < 0.12 || leafH < 0.2) return;
 
   const category = (o.Category || '').toLowerCase();
@@ -582,7 +583,7 @@ function addOpeningDetails(
   leaf.receiveShadow = true;
   pivot.add(leaf);
 
-  // 门扇和门框同厚之后，两面都贴到门板表面，各放一只把手。
+  // 门扇两面各贴一只把手。
   for (const side of [1, -1]) {
     const handle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.014, 0.014, 0.12, 10),
@@ -1091,6 +1092,9 @@ function tightBounds(plan: PlanDocument): Bounds | null {
   };
 }
 
+/** 房子底板顶面高度：3D Home 的“地面”以这块板为准，雨雪落点与积雪都对齐这里。 */
+export const BASE_PLATE_TOP_Y = -0.02;
+
 export function buildBase(
   plan: PlanDocument,
   bounds: Bounds,
@@ -1099,7 +1103,7 @@ export function buildBase(
   const group = new THREE.Group();
   group.name = 'base';
 
-  const plateTop = -0.02;
+  const plateTop = BASE_PLATE_TOP_Y;
   const plateDepth = 0.16;
 
   if (plan.Rooms.length) {

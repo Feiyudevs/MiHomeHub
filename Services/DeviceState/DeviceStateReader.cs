@@ -84,6 +84,9 @@ public static class DeviceStateReader
             // 温湿度慢拍，每拍单独读一次，卡片副标题与详情读数卡才跟手
             if (d.IsKettle && d.Spec?.FindKettleTemperature() is { } kettleTemp)
                 Add((did, kettleTemp.Siid, kettleTemp.Piid));
+            // 智能鱼缸的当前水温同样不在环境类服务里，每拍单独读一次
+            if (d.IsFishTank && d.Spec?.FindAquariumTemperature() is { } fishTankTemp)
+                Add((did, fishTankTemp.Siid, fishTankTemp.Piid));
 
             // 人体 / 人在传感器：有人状态与照度每拍读一次（主页卡片默认外显照度，详情状态卡也要跟手）；
             // 无人时长是设备到达设定值才上报，跟着同一批读回即可
@@ -158,6 +161,12 @@ public static class DeviceStateReader
                 // 晾衣架高度：手机端把衣架升 / 降过，本机的读数要跟上
                 if (d.AirerSchema is { HasPosition: true } airer)
                     Add((did, airer.PositionSiid, airer.PositionPiid));
+                // 电暖器 / 暖风机：目标温度与模式跟着每拍回读
+                if (d.HeaterSchema is { Valid: true } spaceHeater)
+                {
+                    if (spaceHeater.HasTargetTemp) Add((did, spaceHeater.TempSiid, spaceHeater.TempPiid));
+                    if (spaceHeater.HasModes) Add((did, spaceHeater.ModeSiid, spaceHeater.ModePiid));
+                }
                 // 电饭煲 / 电热水壶：工作状态、温度、剩余时间与控制参数跟着每拍回读
                 if (d.CookingSchema is { Valid: true } cooking)
                     foreach (var (siid, piid) in cooking.PollKeys()) Add((did, siid, piid));

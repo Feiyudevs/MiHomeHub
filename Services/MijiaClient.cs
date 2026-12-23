@@ -308,6 +308,7 @@ public class MijiaClient : IDisposable
                     var dev = el.Deserialize<MijiaDevice>();
                     if (dev == null || string.IsNullOrEmpty(dev.Did)) continue;
                     dev.MiiToken = ReadMiiToken(el);
+                    dev.IdentityHints = MijiaThirdPartyDedupe.ExtractIdentityHints(el);
                     if (!seen.Add(dev.Did)) continue;
                     list.Add(dev);
                     raws.Add(el.Clone());
@@ -639,6 +640,7 @@ public class MijiaClient : IDisposable
                 if (rawDid.Length > 0) lastDid = rawDid;
                 if (d == null || string.IsNullOrEmpty(d.Did)) continue;
                 d.MiiToken = ReadMiiToken(item);
+                d.IdentityHints = MijiaThirdPartyDedupe.ExtractIdentityHints(item);
 
                 // 这份清单是「账号在所有家庭里能访问的设备」，归属信息要留着给合并处判断：
                 // owner 的 uid 用来认「别人共享给我的」，原始 home_id 有的话也带一份。

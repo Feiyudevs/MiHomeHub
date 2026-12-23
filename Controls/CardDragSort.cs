@@ -38,7 +38,7 @@ public enum CardDragTrigger
 /// </summary>
 public interface ICardReorderSink
 {
-    void CardReorder(object? zone, int from, int to, IList source);
+    void CardReorder(object? zone, int from, int to, IList? source);
 }
 
 /// <summary>
@@ -325,7 +325,7 @@ internal sealed class CardDragEngine
         _zones.Clear();
         _zones.AddRange(CollectZones());
         var zone = ZoneAt(_zones, p);
-        if (zone?.Items is null)
+        if (zone is null || (zone.Items is null && zone.Board is null))
         {
             // 按在页面空白、组头或不可拖的分段上是常事，只有确实压在某个分区里才值得记一条
             if (PressedInsideZone(e))
@@ -763,7 +763,7 @@ internal sealed class CardDragEngine
     {
         _sink ??= ResolveSink();
 
-        if (_fromZone is not { } zone || zone.Items is null ||
+        if (_fromZone is not { } zone || (zone.Items is null && zone.Board is null) ||
             !TryHit(zone, _last, true, out var index, out var rect))
         {
             _to = -1;
@@ -889,7 +889,8 @@ internal sealed class CardDragEngine
             ReleasePointer();
             HideBar();
 
-            if (commit && zone is not null && source is not null && from >= 0 && to >= 0 && to != from)
+            if (commit && zone is not null && (source is not null || zone.Board is not null) &&
+                from >= 0 && to >= 0 && to != from)
                 _sink?.CardReorder(zone.Key, from, to, source);
         }
         catch (Exception ex)
@@ -1029,6 +1030,14 @@ internal sealed class CardDragEngine
         {
             if (control.GetValue(CardDragSort.ZoneProperty) is not { } key) continue;
 
+            // 数据看板的卡片直接铺在面板里（不是 ItemsControl）：按面板自己的排序取可见卡片
+            if (control is TrendCardPanel board)
+            {
+                if (!board.IsEffectivelyVisible || board.OrderedVisibleChildren().Count < 2) continue;
+                yield return new Zone { Root = control, Key = key, Board = board };
+                continue;
+            }
+
             var items = control.GetVisualDescendants().OfType<ItemsControl>()
                 .FirstOrDefault(x => x.IsEffectivelyVisible && x.ItemCount > 0);
             if (items is null) continue;
@@ -1058,9 +1067,12 @@ internal sealed class CardDragEngine
         return best;
     }
 
-    private static Panel? Grid(Zone zone) =>
-        zone.Items?.GetVisualDescendants().OfType<Panel>()
+    private static Panel? Grid(Zone zone)
+    {
+        if (zone.Board is not null) return zone.Board;
+        return zone.Items?.GetVisualDescendants().OfType<Panel>()
             .FirstOrDefault(p => p is AdaptiveGridPanel or VirtualizingAdaptiveGridPanel);
+    }
 
     private static bool MultiColumn(Zone zone)
     {
@@ -1080,6 +1092,7 @@ internal sealed class CardDragEngine
 
     private static int Count(Zone zone)
     {
+        if (zone.Board is not null) return zone.Board.OrderedVisibleChildren().Count;
         if (zone.Items is null) return 0;
         if (zone.Items.ItemsSource is ICollection collection) return collection.Count;
         return zone.Items.ItemCount;
@@ -1091,6 +1104,13 @@ internal sealed class CardDragEngine
     /// </summary>
     private int IndexOf(Zone zone, Control container)
     {
+        if (zone.Board is not null)
+        {
+            var boardChildren = zone.Board.OrderedVisibleChildren();
+            for (var i = 0; i < boardChildren.Count; i++)
+                if (ReferenceEquals(boardChildren[i], container)) return i;
+            return -1;
+        }
         if (zone.Items is not { } items) return -1;
 
         if (container.DataContext is { } data)
@@ -1137,7 +1157,11 @@ internal sealed class CardDragEngine
         if (ReferenceEquals(_orderedZone, zone) && _ordered is not null) return _ordered;
 
         var list = new List<Control>();
-        if (Grid(zone) is { } grid)
+        if (zone.Board is not null)
+        {
+            list.AddRange(zone.Board.OrderedVisibleChildren());
+        }
+        else if (Grid(zone) is { } grid)
         {
             foreach (var child in grid.Children.OfType<Control>())
                 if (child.IsEffectivelyVisible) list.Add(child);
@@ -1159,6 +1183,11 @@ internal sealed class CardDragEngine
     private Control? ContainerAt(Zone zone, int index)
     {
         if (index < 0 || Grid(zone) is not { } grid) return null;
+        if (zone.Board is not null)
+        {
+            var ordered = zone.Board.OrderedVisibleChildren();
+            return index < ordered.Count ? ordered[index] : null;
+        }
         foreach (var child in grid.Children.OfType<Control>())
         {
             if (!child.IsEffectivelyVisible) continue;
@@ -1170,7 +1199,11 @@ internal sealed class CardDragEngine
     /// <summary>同一份数据现在挂在哪个容器上：列表被整组重建后按 DataContext 找回来。</summary>
     private static Control? ContainerFor(Zone zone, object? data)
     {
-        if (data is null || Grid(zone) is not { } grid) return null;
+        if (data is null) return null;
+        // 数据看板的卡片容器共用同一个 DataContext（主 VM），只能按容器引用认，认不出就让本次拖拽放弃
+        if (zone.Board is not null)
+            return data is Control direct && zone.Board.Children.Contains(direct) ? direct : null;
+        if (Grid(zone) is not { } grid) return null;
         foreach (var child in grid.Children.OfType<Control>())
             if (ReferenceEquals(child.DataContext, data))
                 return child;
@@ -1249,5 +1282,7 @@ internal sealed class CardDragEngine
         public required Control Root { get; init; }
         public object? Key { get; init; }
         public ItemsControl? Items { get; init; }
+        /// <summary>卡片直接铺在自适应面板里的分区（首页数据看板）：下标由面板按 Order 排出的可见卡片序列给出。</summary>
+        public TrendCardPanel? Board { get; init; }
     }
 }

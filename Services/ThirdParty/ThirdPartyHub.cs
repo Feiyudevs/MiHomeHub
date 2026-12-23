@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -60,6 +61,9 @@ public sealed class ThirdPartyHub
     /// <summary>投影设备在线位变化（did 带品牌前缀，true = 恢复在线）：界面据此把卡片挪进 / 挪出离线区。</summary>
     public event Action<string, bool>? ProjectionOnlineChanged;
 
+    /// <summary>石头登录态变化（过期 / 重新登录恢复）：抽屉与设置页据此显示或撤掉「重新授权」提示。</summary>
+    public event Action? RoborockAuthChanged;
+
     // 本地约定的键位（与投影注入的 AcSchema 一致），翻译集中在这里
     private const int PowerSiid = ThirdPartyProjection.PowerSiid;
     private const int PowerPiid = ThirdPartyProjection.PowerPiid;
@@ -76,8 +80,20 @@ public sealed class ThirdPartyHub
     /// <summary>did → 投影出来的设备实例：重扫时复用同一实例，卡片绑定不会断。</summary>
     private readonly Dictionary<string, MijiaDevice> _projections = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// did → 本会话最近一次回读得到的在线位：移除后重新接入 / 重建投影时按真实状态起跳，
+    /// 不再让新投影默认「在线」闪一下、下一拍又掉回离线。
+    /// </summary>
+    private readonly Dictionary<string, bool> _lastOnline = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>第三方回读失败日志节流：同一台设备 60 秒内只记一条，免得离线时刷屏。</summary>
+    private readonly ConcurrentDictionary<string, long> _lastReadFailLog = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>上次扫到 / 同步到的设备缓存：启动先把卡片铺出来，扫描回来后再用实时结果刷新。</summary>
     private List<ThirdPartyDeviceCache.Entry> _cachedDevices = new();
+
+    /// <summary>米家云端清单里认出来的设备身份（用来隐藏第三方云里同一台设备的重复投影）。</summary>
+    private volatile MijiaThirdPartyDedupe.Identity _mijiaIdentity = MijiaThirdPartyDedupe.Identity.Empty;
 
     private ThirdPartyHub()
     {
@@ -86,6 +102,8 @@ public sealed class ThirdPartyHub
         _providers.Add(new GreeProvider());
         _providers.Add(new MideaProvider());
         _providers.Add(new RoborockProvider());
+        foreach (var roborock in _providers.OfType<RoborockProvider>())
+            roborock.AuthStateChanged += () => RoborockAuthChanged?.Invoke();
         // 涂鸦（智能生活 / Tuya Smart）：云端拿清单与功能点，读写走 OpenAPI
         _providers.Add(new TuyaProvider());
         // 海尔：手机号 + 密码（或刷新令牌）走官方云，WebSocket 长连接下发，全品类先接空调
@@ -109,8 +127,35 @@ public sealed class ThirdPartyHub
         }
     }
 
-    /// <summary>全部已知第三方设备：品牌客户端手里的实时清单优先，缓存里还没被扫回来的接在后面。</summary>
-    private List<(IThirdPartyProvider Provider, ThirdPartyDevice Device)> AllKnownDevices()
+    /// <summary>
+    /// 同步米家云端的设备清单：第三方账号同样绑定进米家的设备（如石头通过米家「其他平台」接入）
+    /// 会在米家清单和第三方云清单里各出现一次，靠米家这边的身份线索认出同一台，第三方入口不再重复投影。
+    /// </summary>
+    public void SetMijiaDevices(IEnumerable<MijiaDevice> devices)
+    {
+        _mijiaIdentity = MijiaThirdPartyDedupe.Build(devices, Handles);
+        var shadowed = ShadowedDids();
+        if (shadowed.Count == 0) return;
+        // 之前已经投影过的重复设备一并摘掉，ProjectionsFor / BuildProjection 不会再把它带回来
+        lock (_lock)
+        {
+            foreach (var did in shadowed) _projections.Remove(did);
+        }
+    }
+
+    /// <summary>这台第三方 did 是不是已被米家里的同一台设备覆盖（重复的不再上屏）。</summary>
+    public bool IsShadowedDuplicate(string? did) =>
+        !string.IsNullOrEmpty(did) && Handles(did) && ShadowedDids().Contains(did);
+
+    private HashSet<string> ShadowedDids()
+    {
+        var identity = _mijiaIdentity;
+        if (identity.IsEmpty) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return MijiaThirdPartyDedupe.FindShadowed(RawKnownDevices().Select(x => x.Device), identity);
+    }
+
+    /// <summary>全部已知第三方设备（含已被米家同一台设备覆盖的重复项）。</summary>
+    private List<(IThirdPartyProvider Provider, ThirdPartyDevice Device)> RawKnownDevices()
     {
         var list = new List<(IThirdPartyProvider, ThirdPartyDevice)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -131,12 +176,82 @@ public sealed class ThirdPartyHub
         return list;
     }
 
+    /// <summary>全部已知第三方设备：品牌客户端手里的实时清单优先，缓存里还没被扫回来的接在后面；已被米家同一台设备覆盖的跳过。</summary>
+    private List<(IThirdPartyProvider Provider, ThirdPartyDevice Device)> AllKnownDevices()
+    {
+        var raw = RawKnownDevices();
+        var identity = _mijiaIdentity;
+        if (identity.IsEmpty) return raw;
+        var shadowed = MijiaThirdPartyDedupe.FindShadowed(raw.Select(x => x.Device), identity);
+        return shadowed.Count == 0 ? raw : raw.Where(x => !shadowed.Contains(x.Device.Did)).ToList();
+    }
+
     /// <summary>是否配置过任何第三方品牌（目前格力零配置，恒为真）。</summary>
     public bool Enabled => _providers.Count > 0;
 
     /// <summary>did 是不是第三方设备（写路径分流只认这个）。</summary>
     public bool Handles(string? did) =>
         !string.IsNullOrEmpty(did) && _providers.Any(p => did.StartsWith(p.DidPrefix, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>加载 plugins 目录下的社区插件并替换旧的插件提供者；内置品牌不受影响。</summary>
+    private void LoadPlugins()
+    {
+        IReadOnlyList<LoadedPlugin> plugins;
+        try
+        {
+            plugins = PluginRuntime.Reload();
+        }
+        catch (Exception ex)
+        {
+            // 插件加载异常不能拖跨内置品牌
+            RuntimeDiagnostics.Note($"plugin reload failed: {ex.Message}");
+            plugins = Array.Empty<LoadedPlugin>();
+        }
+
+        lock (_lock)
+        {
+            _providers.RemoveAll(p => p is PluginProviderAdapter);
+            foreach (var plugin in plugins)
+            {
+                if (string.IsNullOrEmpty(plugin.Provider.DidPrefix)) continue;
+                // 插件前缀与内置品牌冲突时让内置优先，跳过该插件
+                if (_providers.Any(p => string.Equals(p.DidPrefix, plugin.Provider.DidPrefix, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                _providers.Add(plugin.Provider);
+            }
+
+            ConfirmationBrands.Clear();
+            foreach (var builtin in BuiltinConfirmationBrands) ConfirmationBrands.Add(builtin);
+            foreach (var plugin in plugins)
+                if (plugin.Confirmation) ConfirmationBrands.Add(plugin.Id);
+        }
+    }
+
+    /// <summary>卸载全部插件提供者并释放插件程序集（安装 / 更新 / 卸载前调用，释放 dll 文件占用）。</summary>
+    public void UnloadPlugins()
+    {
+        lock (_lock) _providers.RemoveAll(p => p is PluginProviderAdapter);
+        PluginRuntime.UnloadAll();
+        // 可回收 AssemblyLoadContext 只有在 GC 回收后才真正释放文件句柄，否则 Windows 上旧版本目录删不掉
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    /// <summary>
+    /// 安装 / 更新 / 卸载插件后重载插件提供者：重新加载程序集、摘掉已不在的插件投影并刷新设备缓存。
+    /// 调用方随后重新投影并扫描即可。
+    /// </summary>
+    public void ReloadPlugins()
+    {
+        LoadPlugins();
+        lock (_lock)
+        {
+            foreach (var did in _projections.Keys.ToList())
+                if (!Handles(did)) _projections.Remove(did);
+        }
+        RefreshCache();
+    }
 
     /// <summary>扫描全部品牌；单个品牌失败不影响其他品牌，扫完把结果写回本机缓存。</summary>
     public async Task<int> DiscoverAllAsync(CancellationToken ct)
@@ -291,14 +406,15 @@ public sealed class ThirdPartyHub
 
         foreach (var provider in _providers)
         {
-            // 只缓存已确认接入的设备：没确认 / 忽略的别人家设备不落盘，下次启动也不会再冒出来
+            // 只缓存已确认接入的设备：没确认 / 忽略的别人家设备不落盘，下次启动也不会再冒出来；
+            // 已被米家里同一台设备覆盖的重复项也不落盘
             foreach (var device in provider.Devices)
-                if (ledger.IsApproved(device)) Add(device, now);
+                if (ledger.IsApproved(device) && !IsShadowedByMijia(device)) Add(device, now);
             if (provider is TuyaProvider && succeeded.Contains(provider)) continue;
             foreach (var cached in _cachedDevices)
             {
                 if (cached.Device.Did.StartsWith(provider.DidPrefix, StringComparison.OrdinalIgnoreCase)
-                    && ledger.IsApproved(cached.Device))
+                    && ledger.IsApproved(cached.Device) && !IsShadowedByMijia(cached.Device))
                     Add(cached.Device, cached.LastSeenUnix);
             }
         }
@@ -312,7 +428,7 @@ public sealed class ThirdPartyHub
     // 每次操作现读一份（品牌与设备数量都很小），免得跨会话改了设置这边还拿着旧的。
     private sealed class Ledger
     {
-        private readonly Dictionary<string, (HashSet<string> Allow, HashSet<string> Ignore)> _decisions =
+        private readonly Dictionary<string, (HashSet<string> Allow, HashSet<string> Ignore, HashSet<string> Removed)> _decisions =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _cloudOwned = MideaProvider.CloudOwnedIds();
 
@@ -322,13 +438,15 @@ public sealed class ThirdPartyHub
             {
                 var allow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var ignore = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (key, value) in ThirdPartyCredentialStore.Load(brand))
                 {
                     if (value != "1") continue;
                     if (key.StartsWith("allow:", StringComparison.Ordinal)) allow.Add(key[6..]);
                     else if (key.StartsWith("ignore:", StringComparison.Ordinal)) ignore.Add(key[7..]);
+                    else if (key.StartsWith("removed:", StringComparison.Ordinal)) removed.Add(key[8..]);
                 }
-                _decisions[brand] = (allow, ignore);
+                _decisions[brand] = (allow, ignore, removed);
             }
         }
 
@@ -342,13 +460,17 @@ public sealed class ThirdPartyHub
         public bool IsApproved(ThirdPartyDevice device)
         {
             if (!ConfirmationBrands.Contains(device.Brand)) return true;
-            if (IsCloudOwned(device)) return true;
-            return _decisions.TryGetValue(device.Brand, out var d) && d.Allow.Contains(device.Id);
+            if (_decisions.TryGetValue(device.Brand, out var d))
+            {
+                // 用户点过「忽略」或「移除」就按用户的来：账号档案里的自动认领不能把移除过的设备又拉回来
+                if (d.Ignore.Contains(device.Id) || d.Removed.Contains(device.Id)) return false;
+                if (d.Allow.Contains(device.Id)) return true;
+            }
+            return IsCloudOwned(device);
         }
 
         public bool IsIgnored(ThirdPartyDevice device) =>
             ConfirmationBrands.Contains(device.Brand)
-            && !IsCloudOwned(device)
             && _decisions.TryGetValue(device.Brand, out var d) && d.Ignore.Contains(device.Id);
 
         public bool IsPending(ThirdPartyDevice device) =>
@@ -380,6 +502,8 @@ public sealed class ThirdPartyHub
                 if (!_projections.TryGetValue(device.Did, out var projected))
                 {
                     projected = ThirdPartyProjection.Create(device, homeId);
+                    // 本会话回过读的设备按最后一次真实在线位起跳：新投影默认在线，离线设备会先闪一下「在线」再掉线
+                    if (_lastOnline.TryGetValue(device.Did, out var knownOnline)) projected.IsOnline = knownOnline;
                     _projections[device.Did] = projected;
                 }
                 // 涂鸦空调的模式 / 温度 / 风速键位来自功能点表，投影时按布局注入一次
@@ -590,12 +714,17 @@ public sealed class ThirdPartyHub
         DropProjection(brand, id);
     }
 
-    /// <summary>把已接入的设备移出列表：清掉 allow 选择，回到「发现新设备」里可以重新添加或忽略。</summary>
+    /// <summary>
+    /// 把已接入的设备移出列表：清掉 allow 选择并记一笔 removed（优先于账号档案的自动认领，
+    /// 否则美居账号下的设备点「移除」后还会被自动重新接入），回到「发现新设备」里可以重新添加或忽略。
+    /// </summary>
     public void RemoveApprovedDevice(string brand, string id)
     {
         if (!ConfirmationBrands.Contains(brand)) return;
         var map = ThirdPartyCredentialStore.Load(brand);
         map.Remove($"allow:{id}");
+        map.Remove($"ignore:{id}");
+        map[$"removed:{id}"] = "1";
         ThirdPartyCredentialStore.Save(brand, map);
         DropProjection(brand, id);
     }
@@ -605,6 +734,7 @@ public sealed class ThirdPartyHub
         var map = ThirdPartyCredentialStore.Load(brand);
         map.Remove($"allow:{id}");
         map.Remove($"ignore:{id}");
+        map.Remove($"removed:{id}");
         map[$"{decision}:{id}"] = "1";
         ThirdPartyCredentialStore.Save(brand, map);
     }
@@ -623,8 +753,10 @@ public sealed class ThirdPartyHub
     /// </summary>
     public List<MijiaDevice> ProjectionsFor(string homeId)
     {
+        var shadowed = ShadowedDids();
         lock (_lock)
         {
+            foreach (var did in shadowed) _projections.Remove(did);
             var list = new List<MijiaDevice>(_projections.Count);
             foreach (var dev in _projections.Values)
             {
@@ -634,6 +766,9 @@ public sealed class ThirdPartyHub
             return list;
         }
     }
+
+    private bool IsShadowedByMijia(ThirdPartyDevice device) =>
+        ShadowedDids().Contains(device.Did);
 
     /// <summary>
     /// 读一组第三方设备的键，写进与米家同一张 map。只读被点名的键，不多问设备。
@@ -940,6 +1075,14 @@ public sealed class ThirdPartyHub
     /// <summary>石头登录过的账号（邮箱或手机号，只回显，不含 token）。</summary>
     public string RoborockAccount => RoborockProvider.Account;
 
+    /// <summary>石头云端登录态是否已过期（token 失效）：界面据此提示重新授权。</summary>
+    public bool RoborockAuthExpired =>
+        _providers.OfType<RoborockProvider>().FirstOrDefault()?.AuthExpired ?? false;
+
+    /// <summary>检查一次石头云端登录态（有 10 分钟节流；force 忽略节流）。</summary>
+    public Task CheckRoborockAuthAsync(CancellationToken ct, bool force = false) =>
+        _providers.OfType<RoborockProvider>().FirstOrDefault()?.CheckAuthAsync(ct, force) ?? Task.CompletedTask;
+
     /// <summary>涂鸦云项目保存过的 Access ID（只回显，不含 Secret）。</summary>
     public string TuyaAccount => TuyaProvider.Account;
 
@@ -1070,6 +1213,7 @@ public sealed class ThirdPartyHub
         var changed = false;
         lock (_lock)
         {
+            _lastOnline[did] = online;
             if (_projections.TryGetValue(did, out var dev) && dev.IsOnline != online)
             {
                 dev.SetOnlineFromPoll(online);
