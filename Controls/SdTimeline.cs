@@ -92,9 +92,19 @@ public sealed class SdTimeline : ContentControl
             Person: Color.Parse("#C05B61"), Car: Color.Parse("#B0803F"),
             Cry: Color.Parse("#8A6BBB"), Zone: Color.Parse("#A37D45"),
             Change: Color.Parse("#6E9257"));
+
+        // 毛玻璃：不铺实底，只留一圈淡描边，背后的磨砂直接透出来
+        public static readonly Palette Glass = Dark with
+        {
+            Bg = Colors.Transparent,
+            Line = Color.Parse("#1FFFFFFF"),
+        };
     }
 
-    private Palette P => ActualThemeVariant == ThemeVariant.Light ? Palette.Light : Palette.Dark;
+    private Palette P =>
+        ThemeStore.Glass ? Palette.Glass
+        : ActualThemeVariant == ThemeVariant.Light ? Palette.Light
+        : Palette.Dark;
 
     public IReadOnlyList<CameraSdFile>? Files
     {

@@ -44,9 +44,10 @@ public static class AiConfigStore
     /// <summary>功能开关（key 见 <see cref="AiFeatures"/>）：只记用户关掉的项，不在表里就是开着。</summary>
     private static readonly Dictionary<string, bool> _features = new(StringComparer.Ordinal);
 
-    /// <summary>这项功能有没有开；不认识的 key 按开着处理。</summary>
+    /// <summary>这项功能有没有开；不认识的 key 与不设开关的内置能力都按开着处理。</summary>
     public static bool IsFeatureEnabled(string key)
     {
+        if (!AiFeatures.IsSwitchable(key)) return true;
         lock (Gate)
             return !_features.TryGetValue(key, out var on) || on;
     }
@@ -279,9 +280,9 @@ public static class AiConfigStore
             AdoptDisk(doc);
             ActiveId = activate && activeId is not null ? activeId : doc.ActiveId;
             if (removedId is not null && string.Equals(ActiveId, removedId, StringComparison.Ordinal))
-                ActiveId = list.FirstOrDefault()?.Id ?? "";
+                ActiveId = DefaultActiveId(list);
             if (FindIn(list, ActiveId) is null)
-                ActiveId = list.FirstOrDefault()?.Id ?? "";
+                ActiveId = DefaultActiveId(list);
 
             _providers.Clear();
             _providers.AddRange(list);
@@ -294,6 +295,12 @@ public static class AiConfigStore
 
     private static AiProviderConfig? FindIn(List<AiProviderConfig> list, string? id)
         => string.IsNullOrEmpty(id) ? null : list.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+
+    /// <summary>没有可用的当前服务商时回落到默认的 DeepSeek，找不到再退回第一家。</summary>
+    private static string DefaultActiveId(List<AiProviderConfig> list)
+        => list.Any(p => string.Equals(p.Id, AiPresets.DefaultProviderId, StringComparison.Ordinal))
+            ? AiPresets.DefaultProviderId
+            : list.FirstOrDefault()?.Id ?? "";
 
     /// <summary>补齐缺省值：模型列表至少包含当前模型，密钥与地址去掉首尾空白。</summary>
     private static AiProviderConfig Normalize(AiProviderConfig source)
@@ -357,7 +364,7 @@ public static class AiConfigStore
 
         var active = AiDatabase.GetMeta(conn, tx, MetaActiveId) ?? "";
         if (string.IsNullOrEmpty(active) || !list.Any(p => string.Equals(p.Id, active, StringComparison.Ordinal)))
-            active = list.FirstOrDefault()?.Id ?? "";
+            active = DefaultActiveId(list);
 
         // 缺省允许控制，保持 P0 之前的行为不变；功能开关缺省全开，只记关掉的项
         var allowControl = AiDatabase.GetMeta(conn, tx, MetaAllowControl) != "0";

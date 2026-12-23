@@ -4,7 +4,8 @@
          方向盘永远盖在视频画面上，底色用固定深色半透明 + 白字，不跟卡片深浅主题走；
          只有标题行那枚开关（CamPtzChip）跟着主题。 -->
 
-    <!-- 标题行那枚开关：没开时压暗，开了亮成主色；不要按钮底色 -->
+    <!-- 标题行那几枚小按钮（双镜头 / 云台 / 云回看 / SD 卡）：静息用正常图标色，亮着转主色；
+         不要压暗成灰，看着像点不动。不要按钮底色 -->
     <Style Selector="Button.CamPtzChip">
         <Setter Property="Width" Value="22" />
         <Setter Property="Height" Value="22" />
@@ -14,26 +15,29 @@
         <Setter Property="CornerRadius" Value="7" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
         <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="Opacity" Value="0.4" />
-        <Setter Property="Transitions">
-            <Transitions>
-                <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
-            </Transitions>
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                        Background="{TemplateBinding Background}">
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </ControlTemplate>
         </Setter>
     </Style>
-    <Style Selector="Button.CamPtzChip:pointerover">
+    <Style Selector="Button.CamPtzChip:pointerover /template/ Border#Bd">
         <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
-        <Setter Property="Opacity" Value="0.85" />
+    </Style>
+    <Style Selector="Button.CamPtzChip:pressed /template/ Border#Bd">
+        <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
     </Style>
     <Style Selector="Button.CamPtzChip.On">
-        <Setter Property="Opacity" Value="1" />
-    </Style>
-    <Style Selector="Button.CamPtzChip.On:pointerover">
-        <Setter Property="Opacity" Value="1" />
+        <Setter Property="Foreground" Value="{DynamicResource AccentFillBrush}" />
     </Style>
     <Style Selector="Button.CamPtzChip Path">
-        <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
     </Style>
     <Style Selector="Button.CamPtzChip.On Path">
         <Setter Property="Stroke" Value="{DynamicResource AccentFillBrush}" />

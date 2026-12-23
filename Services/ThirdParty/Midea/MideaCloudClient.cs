@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -155,18 +156,32 @@ internal sealed class MideaCloudClient : IDisposable
     private const string DefaultKeyHex =
         "ed37bd31558a4b039aaf4e7a7a59aa7a75fd9101682045f69baf45d28380ae5c";
 
+    /// <summary>公共密钥对（上游 method 99）：部分家电云端不下发专属密钥，退回它才对得上。</summary>
+    public static (byte[] Token, byte[] Key) DefaultPair()
+        => (MideaCrypto.FromHex(DefaultTokenHex), MideaCrypto.FromHex(DefaultKeyHex));
+
     /// <summary>
-    /// 取一台设备的 {token, key}。两种 udpid 字节序都试（不同固件认的不一样），
-    /// 只有服务端回的是本次 udpid 才认，避免拿到别的设备的密钥。
+    /// 取一台设备的全部候选 {token, key}：云端下发的所有匹配项（两种 udpid 字节序 + 各家庭 / v1 应答）
+    /// 排前面，公共密钥对永远兜底排最后。设备握手只认其中一对时由局域网连接逐个试（对照 midea-local：
+    /// 云端按 method 1 / 2 可能同时返回两对，只拿第一对会让部分洗衣机 / 干衣机一直握手失败、被判离线）。
     /// <para>
     /// 美居从 2026-08 起停用了 /v1/iot/secure/getToken（应答 40404 访问地址不存在），
     /// 现在只能走 /v2/iot/secure/getToken：必须带 homegroupId，applianceCodes 也要是数组。
     /// </para>
     /// </summary>
-    public async Task<(byte[] Token, byte[] Key)?> GetTokenAsync(long applianceId, CancellationToken ct)
+    public async Task<List<(byte[] Token, byte[] Key)>> GetTokenCandidatesAsync(long applianceId, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(AccessToken))
             throw new MideaCloudException("还没有登录美居账号");
+
+        var candidates = new List<(byte[] Token, byte[] Key)>();
+        void AddRange(IEnumerable<(byte[] Token, byte[] Key)> pairs)
+        {
+            foreach (var pair in pairs)
+                if (!candidates.Any(c => c.Token.AsSpan().SequenceEqual(pair.Token)
+                                         && c.Key.AsSpan().SequenceEqual(pair.Key)))
+                    candidates.Add(pair);
+        }
 
         string? lastError = null;
         List<string> homes;
@@ -180,15 +195,15 @@ internal sealed class MideaCloudClient : IDisposable
             lastError = ex.Message;
         }
 
-        // v2：密钥按家庭下发，逐个家庭试，哪家给了就是它
+        // v2：密钥按家庭下发，逐个家庭把返回的候选都收下来
         var v2Answered = false;
         foreach (var homeId in homes)
         {
             try
             {
-                var pair = await TryGetTokenAsync(applianceId, "/v2/iot/secure/getToken", homeId, ct);
+                var pairs = await TryGetTokenCandidatesAsync(applianceId, "/v2/iot/secure/getToken", homeId, ct);
                 v2Answered = true;
-                if (pair != null) return pair;
+                AddRange(pairs);
             }
             catch (MideaCloudException ex)
             {
@@ -199,20 +214,29 @@ internal sealed class MideaCloudClient : IDisposable
         // 兜底：还在用 v1 的部署（applianceCodes 是裸字符串）
         try
         {
-            var pair = await TryGetTokenAsync(applianceId, "/v1/iot/secure/getToken", null, ct);
-            if (pair != null) return pair;
+            var pairs = await TryGetTokenCandidatesAsync(applianceId, "/v1/iot/secure/getToken", null, ct);
+            AddRange(pairs);
         }
         catch (MideaCloudException ex)
         {
             lastError ??= ex.Message;
         }
 
-        if (v2Answered)
-            throw new MideaCloudException("美居没有返回这台设备的局域网密钥（确认设备在该账号的家庭下）");
-        if (lastError != null) throw new MideaCloudException(lastError);
+        // 公共密钥对（method 99）永远作为最后一个候选：
+        // 洗衣机 / 干衣机 / 蒸烤箱这类家电云端经常不给专属密钥，也有给了专属密钥但设备只认公共对的情况；
+        // 握手阶段不匹配只会失败，不会写坏任何东西。
+        var hasCloud = candidates.Count > 0;
+        AddRange(new[] { DefaultPair() });
+        if (!hasCloud)
+            DesktopLog.Write($"midea token: device={applianceId} no device-specific key, fallback to default pair ({lastError ?? (v2Answered ? "empty tokenlist" : "no home")})");
+        return candidates;
+    }
 
-        // 云端没有这台设备的专属密钥：退回公共密钥对（上游 method 99）
-        return (MideaCrypto.FromHex(DefaultTokenHex), MideaCrypto.FromHex(DefaultKeyHex));
+    /// <summary>取首选的一对密钥（兼容旧调用方）：没有专属密钥时就是公共密钥对。</summary>
+    public async Task<(byte[] Token, byte[] Key)?> GetTokenAsync(long applianceId, CancellationToken ct)
+    {
+        var candidates = await GetTokenCandidatesAsync(applianceId, ct);
+        return candidates.Count > 0 ? candidates[0] : null;
     }
 
     /// <summary>家庭列表：v2 取密钥必须带 homegroupId。</summary>
@@ -233,9 +257,10 @@ internal sealed class MideaCloudClient : IDisposable
     /// 按两种 udpid 字节序各要一次。<paramref name="homegroupId"/> 为 null 表示走 v1，
     /// 此时 applianceCodes 传裸字符串（v2 传字符串会被判 1002 参数错误）。
     /// </summary>
-    private async Task<(byte[] Token, byte[] Key)?> TryGetTokenAsync(
+    private async Task<List<(byte[] Token, byte[] Key)>> TryGetTokenCandidatesAsync(
         long applianceId, string endpoint, string? homegroupId, CancellationToken ct)
     {
+        var result = new List<(byte[] Token, byte[] Key)>();
         var code = applianceId.ToString(CultureInfo.InvariantCulture);
         for (var method = 1; method <= 2; method++)
         {
@@ -260,11 +285,11 @@ internal sealed class MideaCloudClient : IDisposable
                     continue;
                 var token = MideaCrypto.FromHex(item?["token"]?.GetValue<string>() ?? "");
                 var key = MideaCrypto.FromHex(item?["key"]?.GetValue<string>() ?? "");
-                if (token.Length > 0 && key.Length > 0) return (token, key);
+                if (token.Length > 0 && key.Length > 0) result.Add((token, key));
             }
         }
 
-        return null;
+        return result;
     }
 
     /// <summary>

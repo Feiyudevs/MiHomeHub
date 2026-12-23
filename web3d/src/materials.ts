@@ -427,17 +427,19 @@ export class Materials {
    * 同一档配色全屋共用一份，随材质库一起释放。
    */
   toned(base: THREE.MeshStandardMaterial, tone: string): THREE.MeshStandardMaterial {
-    const key = `tone:${tone}:${base.uuid}`;
+    // 户型数据里 Tone 是 Brown / Black / White 这类首字母大写写法，统一转小写再比对和缓存
+    const value = tone.toLowerCase();
+    const key = `tone:${value}:${base.uuid}`;
     const hit = this.cache.get(key);
     if (hit) return hit as THREE.MeshStandardMaterial;
     const clone = base.clone();
     // 原材质上可能带着上一轮场景的昼夜缓存色，必须清掉，否则主题重排会把它拉回灰色
-    clone.userData = { ...base.userData, tone };
+    clone.userData = { ...base.userData, tone: value };
     delete clone.userData.dayColor;
     delete clone.userData.nightColor;
     delete clone.userData.warmClone;
     delete clone.userData.nightBaseEmissive;
-    applyToneColor(clone.color, tone);
+    applyToneColor(clone.color, value);
     this.cache.set(key, clone);
     this.shared.add(clone);
     return clone;

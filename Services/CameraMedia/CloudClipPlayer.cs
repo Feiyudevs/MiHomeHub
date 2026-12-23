@@ -31,9 +31,13 @@ public sealed class CloudClipPlayer : IDisposable
     private CameraAudioPlayer? _audioPlayer;
     private Thread? _audioThread;
     private bool _muted;
+    private readonly CameraAudioProcessor _dsp = new();
 
     /// <summary>这一段有没有把声音接出来；接上时界面才把声音键点亮。</summary>
     public bool AudioAvailable { get; private set; }
+
+    /// <summary>声音没接上时的原因（片段没音轨 / 系统解不了 / 没有输出设备），接上后清空。</summary>
+    public string AudioError { get; private set; } = "";
 
     /// <summary>声音状态变了（接上 / 停掉）：订阅方要自己切回界面线程。</summary>
     public event Action? AudioChanged;
@@ -256,11 +260,22 @@ public sealed class CloudClipPlayer : IDisposable
         CameraAudioPlayer? player = null;
         try
         {
-            source = CameraClipAudioSource.Open(clip, startSegment, startSeconds, out _);
-            if (source == null) return;
+            source = CameraClipAudioSource.Open(clip, startSegment, startSeconds, out var openError);
+            if (source == null)
+            {
+                AudioError = openError.Length > 0 ? openError : "片段里没有音轨或解码失败";
+                AudioChanged?.Invoke();
+                return;
+            }
 
             player = new CameraAudioPlayer();
-            if (!player.Available) return;
+            if (!player.Available)
+            {
+                AudioError = "没有可用的声音输出设备";
+                AudioChanged?.Invoke();
+                return;
+            }
+            AudioError = "";
             player.Muted = _muted;
 
             lock (_audioLock)
@@ -284,6 +299,8 @@ public sealed class CloudClipPlayer : IDisposable
                 {
                     var n = source.Read(pcm, 0, pcm.Length);
                     if (n <= 0) return;
+                    // 云端片段的音轨也是这台摄像机麦克风录的：走和实时音轨同一套清洗与增益，听起来一样响、一样清楚
+                    _dsp.Process(pcm, n);
                     player.Add(n == pcm.Length ? pcm : pcm[..n]);
                     fed += n / 2;
                     pushed = true;

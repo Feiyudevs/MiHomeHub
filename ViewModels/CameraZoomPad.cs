@@ -42,6 +42,11 @@ public partial class CameraZoomPad : ObservableObject
 
     public Action<string>? Log { get; set; }
 
+    /// <summary>当前这一路流的名字（宿主注入）：固定镜头 / 拆两格时带后缀，见 <see cref="CameraPtzPad.ResolveSource"/>。</summary>
+    public Func<string>? ResolveSource { get; set; }
+
+    private string Source => ResolveSource?.Invoke() is { Length: > 0 } name ? name : _did;
+
     private string _did = "";
     private DispatcherTimer? _timer;
     private bool _zoomingIn;
@@ -107,7 +112,7 @@ public partial class CameraZoomPad : ObservableObject
         if (Math.Abs(next - Level) < 0.001) return;
         Level = next;
 
-        var error = await CameraGo2Rtc.ZoomAsync(_did, (int)Math.Round(next * 10)).ConfigureAwait(true);
+        var error = await CameraGo2Rtc.ZoomAsync(Source, (int)Math.Round(next * 10)).ConfigureAwait(true);
         if (string.IsNullOrEmpty(error) || error == _lastError) return;
         _lastError = error;
         Log?.Invoke($"变焦失败：{error}");

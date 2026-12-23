@@ -164,6 +164,35 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     [JsonPropertyName("localip")] public string LocalIp { get; set; } = "";
 
     /// <summary>
+    /// 旧 miIO 局域网协议的设备 token（设备列表原始响应的 token 字段，32 位十六进制）。
+    /// 少数老设备（米家智能插座增强版）的功率只能走旧协议向设备直读，读取时才用；
+    /// 不落盘，也不写进日志。
+    /// </summary>
+    [JsonIgnore] public string MiiToken { get; set; } = "";
+
+    /// <summary>在线位轮询时顺带补上旧协议要用的 token 与局域网地址（地址只认合法的内网单播 IP）。</summary>
+    public void ApplyLegacyMiioInfo(string? localIp, string? token)
+    {
+        if (!Services.LegacyMiioPower.Supports(Model)) return;
+        if (!string.IsNullOrEmpty(token) && Services.LegacyMiioPower.IsUsableToken(token)) MiiToken = token;
+        var ip = (localIp ?? "").Trim();
+        if (ip.Length > 0 && ip != LocalIp && IsLegacyLanAddress(ip)) LocalIp = ip;
+    }
+
+    private static bool IsLegacyLanAddress(string value)
+    {
+        if (!IPAddress.TryParse(value, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork
+            || ip.ToString() != value) return false;
+        var octets = ip.GetAddressBytes();
+        // 只收私网地址：10/8、172.16/12、192.168/16，外加常见的 100.64/10 运营商内网（部分组网会用）
+        if (octets[0] == 10) return true;
+        if (octets[0] == 192 && octets[1] == 168) return true;
+        if (octets[0] == 172 && octets[1] is >= 16 and <= 31) return true;
+        if (octets[0] == 100 && octets[1] is >= 64 and <= 127) return true;
+        return false;
+    }
+
+    /// <summary>
     /// 设备组（did 形如 group.xxx）的成员 did，来自云端 extra.member_list.member_ship 的键。
     /// 普通设备为空；落进 devices.json 缓存，重启后不用重新解析原始响应。
     /// </summary>
@@ -498,10 +527,14 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// <summary>「第三方」标识占的就是房间位：读数太多让出房间时一起收起。</summary>
     [JsonIgnore] public bool ShowThirdPartyBadge => ShowCardRoom && IsThirdParty;
 
+    /// <summary>托盘双列小卡上的房间名：卡片窄，有读数时整行让给读数（完整内容在悬停提示里）。</summary>
+    [JsonIgnore] public bool ShowQuickCardRoom => ShowCardRoom && MetricsText.Length == 0;
+
     partial void OnShowCardRoomChanged(bool value)
     {
         OnPropertyChanged(nameof(ShowCardRoomText));
         OnPropertyChanged(nameof(ShowThirdPartyBadge));
+        OnPropertyChanged(nameof(ShowQuickCardRoom));
     }
 
     /// <summary>外显读数缓存：属性短名 → 最近一次格式化后的文本。
@@ -648,18 +681,27 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     [JsonIgnore]
     public string MotionEventKey => MotionEvent is { } e ? $"{e.Siid}.{e.Eiid}" : "";
 
+    /// <summary>电子围栏传感器：规格里带设备群服务；规格还没到时先按型号认，文案不必等规格。</summary>
+    [JsonIgnore]
+    public bool IsFenceSensor => FenceSchema is { Valid: true }
+        || Model.Contains("sensor_occupy", StringComparison.OrdinalIgnoreCase)
+        || Model.Contains("fence", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>传感器类型文案，用在状态卡的副标题上。</summary>
     [JsonIgnore]
     public string SensorKindText => IsContactSensor ? "门窗传感器"
+        : IsFenceSensor ? "电子围栏传感器"
         : IsPresenceLike ? "人在传感器" : IsMotionSensor ? "人体传感器" : "传感器";
 
     /// <summary>这类传感器在做什么，一句话说明。</summary>
     [JsonIgnore]
     public string SensorKindHint => IsContactSensor
         ? "感知门窗开合与环境明暗"
-        : IsPresenceLike
-            ? "判定房间内是否真的有人"
-            : "检测到人移动时触发";
+        : IsFenceSensor
+            ? "随身设备在线即判定有人在家"
+            : IsPresenceLike
+                ? "判定房间内是否真的有人"
+                : "检测到人移动时触发";
 
     /// <summary>状态卡标题：门窗传感器说的是门窗本身，不跟人体传感器共用一个说法。</summary>
     [JsonIgnore]
@@ -745,6 +787,229 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         OnPropertyChanged(nameof(HasSensorCard));
         OnPropertyChanged(nameof(SensorHasReadings));
         OnPropertyChanged(nameof(SensorNoReadings));
+    }
+
+    // ===== 电子围栏传感器：设备群（成员设备在线 / 离线） =====
+
+    [JsonIgnore] private AiniceFenceSchema? _fenceSchema;
+    [JsonIgnore] private bool _fenceLoaded;
+    [JsonIgnore] private bool _fenceGroupKnown;
+    [JsonIgnore] private bool _fenceGroupOnline;
+    [JsonIgnore] private int _fenceGroupOnlineMinutes;
+    [JsonIgnore] private int _fenceGroupOfflineMinutes;
+    [JsonIgnore] private readonly List<AiniceFenceMemberState> _fenceMembers = new();
+
+    /// <summary>设备群规格：规格里有 device-group 服务时非空，详情页据此铺「设备群」卡。</summary>
+    [JsonIgnore]
+    public AiniceFenceSchema? FenceSchema
+    {
+        get => _fenceSchema;
+        private set
+        {
+            if (ReferenceEquals(_fenceSchema, value)) return;
+            _fenceSchema = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasFencePanel));
+            OnPropertyChanged(nameof(IsFenceSensor));
+            OnPropertyChanged(nameof(SensorKindText));
+            OnPropertyChanged(nameof(SensorKindHint));
+        }
+    }
+
+    /// <summary>详情页是否铺「设备群」卡。</summary>
+    [JsonIgnore] public bool HasFencePanel => FenceSchema is { Valid: true };
+
+    /// <summary>全部成员（按序号，含未绑定、不显示的槽位）。</summary>
+    [JsonIgnore] public IReadOnlyList<AiniceFenceMemberState> FenceMembers => _fenceMembers;
+
+    /// <summary>在线成员（按序号），列表里排在上面。</summary>
+    public ObservableCollection<AiniceFenceMemberState> FenceOnlineMembers { get; } = new();
+
+    /// <summary>离线成员（按序号），排在在线成员下面。</summary>
+    public ObservableCollection<AiniceFenceMemberState> FenceOfflineMembers { get; } = new();
+
+    [JsonIgnore] public bool HasFenceOnlineMembers => FenceOnlineMembers.Count > 0;
+    [JsonIgnore] public bool HasFenceOfflineMembers => FenceOfflineMembers.Count > 0;
+
+    /// <summary>整群概况，如「2 台在线 · 共 9 台」；还没读到时不写。</summary>
+    [JsonIgnore]
+    public string FenceSummaryText
+    {
+        get
+        {
+            var total = FenceOnlineMembers.Count + FenceOfflineMembers.Count;
+            if (total == 0) return _fenceLoaded ? "还没有设备加入设备群" : "";
+            return $"{FenceOnlineMembers.Count} 台在线 · 共 {total} 台";
+        }
+    }
+
+    /// <summary>设备群整体状态：在线 / 离线（读取前为空）。</summary>
+    [JsonIgnore] public bool FenceGroupKnown => _fenceGroupKnown;
+
+    [JsonIgnore] public bool FenceGroupOnline => _fenceGroupOnline;
+
+    [JsonIgnore] public string FenceGroupStateText => !_fenceGroupKnown ? "" : _fenceGroupOnline ? "在线" : "离线";
+
+    /// <summary>设备群当前状态的持续时长（在线时取在线时长，离线时取离线时长）。</summary>
+    [JsonIgnore] public string FenceGroupDurationText => !_fenceGroupKnown
+        ? ""
+        : AiniceFenceSchema.FormatDuration(_fenceGroupOnline ? _fenceGroupOnlineMinutes : _fenceGroupOfflineMinutes);
+
+    /// <summary>按规格重建设备群成员表；规格里没有设备群服务时清空。</summary>
+    private void ApplyFence(DeviceSpec spec)
+    {
+        var next = AiniceFenceSchema.Build(spec);
+        _fenceMembers.Clear();
+        FenceOnlineMembers.Clear();
+        FenceOfflineMembers.Clear();
+        _fenceLoaded = false;
+        _fenceGroupKnown = false;
+        _fenceGroupOnline = false;
+        _fenceGroupOnlineMinutes = 0;
+        _fenceGroupOfflineMinutes = 0;
+        if (next != null)
+            foreach (var m in next.Members)
+                _fenceMembers.Add(new AiniceFenceMemberState(m));
+        FenceSchema = next;
+        RaiseFenceChanged();
+    }
+
+    /// <summary>回填设备群与各成员设备的在线状态、时长、上线方式、是否进群与绑定信息。</summary>
+    public void ApplyFenceStates(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        if (FenceSchema is not { Valid: true } schema) return;
+        var did = TargetDid;
+        var any = false;
+
+        if (schema.GroupOnlinePiid > 0 &&
+            map.TryGetValue((did, schema.GroupSiid, schema.GroupOnlinePiid), out var gv) && gv != null)
+        {
+            _fenceGroupOnline = ToInt(gv) != 0;
+            _fenceGroupKnown = true;
+            any = true;
+        }
+        if (schema.GroupOnlineDurationPiid > 0 &&
+            map.TryGetValue((did, schema.GroupSiid, schema.GroupOnlineDurationPiid), out var god) && god != null)
+        {
+            _fenceGroupOnlineMinutes = Math.Max(0, (int)Math.Round(ToDouble(god)));
+            any = true;
+        }
+        if (schema.GroupOfflineDurationPiid > 0 &&
+            map.TryGetValue((did, schema.GroupSiid, schema.GroupOfflineDurationPiid), out var gfd) && gfd != null)
+        {
+            _fenceGroupOfflineMinutes = Math.Max(0, (int)Math.Round(ToDouble(gfd)));
+            any = true;
+        }
+        if (schema.GroupBindingInfoPiid > 0 && _fenceMembers.Count > 0 &&
+            map.TryGetValue((did, schema.GroupSiid, schema.GroupBindingInfoPiid), out var gb) &&
+            gb is string groupBinding)
+        {
+            var names = AiniceFenceSchema.TryExtractNames(groupBinding);
+            for (var i = 0; i < names.Count && i < _fenceMembers.Count; i++)
+                if (names[i] is { Length: > 0 } name && _fenceMembers[i].Name != name)
+                    _fenceMembers[i].Name = name;
+        }
+
+        foreach (var m in _fenceMembers)
+        {
+            var d = m.Def;
+            var touched = false;
+            if (d.OnlineStatusPiid > 0 &&
+                map.TryGetValue((did, d.Siid, d.OnlineStatusPiid), out var ov) && ov != null)
+            {
+                var online = ToInt(ov) != 0;
+                if (m.IsOnline != online) m.IsOnline = online;
+                touched = true;
+                any = true;
+            }
+            if (d.OnlineDurationPiid > 0 &&
+                map.TryGetValue((did, d.Siid, d.OnlineDurationPiid), out var od) && od != null)
+            {
+                var minutes = Math.Max(0, (int)Math.Round(ToDouble(od)));
+                if (m.OnlineMinutes != minutes) m.OnlineMinutes = minutes;
+                touched = true;
+                any = true;
+            }
+            if (d.OfflineDurationPiid > 0 &&
+                map.TryGetValue((did, d.Siid, d.OfflineDurationPiid), out var fd) && fd != null)
+            {
+                var minutes = Math.Max(0, (int)Math.Round(ToDouble(fd)));
+                if (m.OfflineMinutes != minutes) m.OfflineMinutes = minutes;
+                touched = true;
+                any = true;
+            }
+            if (d.OnlineModePiid > 0 &&
+                map.TryGetValue((did, d.Siid, d.OnlineModePiid), out var om) && om != null)
+            {
+                var mode = ToInt(om);
+                if (m.OnlineMode != mode) m.OnlineMode = mode;
+                touched = true;
+                any = true;
+            }
+            if (d.JoinedGroupPiid > 0 &&
+                map.TryGetValue((did, d.Siid, d.JoinedGroupPiid), out var jg) && jg != null)
+            {
+                var joined = ToInt(jg) != 0;
+                if (m.IsJoined != joined) m.IsJoined = joined;
+                touched = true;
+                any = true;
+            }
+            if (d.BindingInfoPiid > 0 &&
+                map.TryGetValue((did, d.Siid, d.BindingInfoPiid), out var bv) && bv is string binding)
+            {
+                m.RawBindingInfo = binding;
+                var bound = AiniceFenceSchema.LooksBound(binding);
+                if (m.HasBinding != bound) m.HasBinding = bound;
+                var name = AiniceFenceSchema.TryExtractName(binding);
+                if (name != null && m.Name != name) m.Name = name;
+                touched = true;
+                any = true;
+            }
+            if (touched && !m.HasState) m.HasState = true;
+        }
+
+        if (!any) return;
+        // 设备群整体状态没读到时，按成员在线情况兜个底
+        if (!_fenceGroupKnown)
+        {
+            var withState = _fenceMembers.Where(x => x.HasState).ToList();
+            if (withState.Count > 0)
+            {
+                _fenceGroupKnown = true;
+                _fenceGroupOnline = withState.Any(x => x.IsOnline);
+            }
+        }
+        _fenceLoaded = true;
+        SyncFenceLists();
+        RaiseFenceChanged();
+    }
+
+    /// <summary>把可见成员按「在线在前、离线在后、各自按序号」排进两个列表集合。</summary>
+    private void SyncFenceLists()
+    {
+        var online = _fenceMembers.Where(m => m.IsVisible && m.IsOnline).OrderBy(m => m.Number).ToList();
+        var offline = _fenceMembers.Where(m => m.IsVisible && !m.IsOnline).OrderBy(m => m.Number).ToList();
+        if (!online.SequenceEqual(FenceOnlineMembers))
+        {
+            FenceOnlineMembers.Clear();
+            foreach (var m in online) FenceOnlineMembers.Add(m);
+        }
+        if (!offline.SequenceEqual(FenceOfflineMembers))
+        {
+            FenceOfflineMembers.Clear();
+            foreach (var m in offline) FenceOfflineMembers.Add(m);
+        }
+    }
+
+    private void RaiseFenceChanged()
+    {
+        OnPropertyChanged(nameof(HasFenceOnlineMembers));
+        OnPropertyChanged(nameof(HasFenceOfflineMembers));
+        OnPropertyChanged(nameof(FenceSummaryText));
+        OnPropertyChanged(nameof(FenceGroupKnown));
+        OnPropertyChanged(nameof(FenceGroupOnline));
+        OnPropertyChanged(nameof(FenceGroupStateText));
+        OnPropertyChanged(nameof(FenceGroupDurationText));
     }
 
     /// <summary>
@@ -1039,8 +1304,9 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         OnPropertyChanged(nameof(BatteryState));
         OnPropertyChanged(nameof(BatteryPercent));
         OnPropertyChanged(nameof(BatteryCameraTip));
-        // 扫地机电量文案跟着耗材变化一起刷新
+        // 扫地机 / 洗地机电量文案跟着耗材变化一起刷新
         OnPropertyChanged(nameof(VacuumBatteryText));
+        OnPropertyChanged(nameof(MoppingMachineBatteryText));
     }
 
     // ===== 小爱音箱：音量与播放 =====
@@ -1957,6 +2223,28 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     {
         NotifyLightStateChanged();
         OnPropertyChanged(nameof(ValveStateText));
+        OnPropertyChanged(nameof(ApplianceActionVisible));
+        OnPropertyChanged(nameof(ApplianceActionEnabled));
+        OnPropertyChanged(nameof(ApplianceStateHint));
+        OnPropertyChanged(nameof(ApplianceDisplayStatus));
+        OnPropertyChanged(nameof(AppliancePaused));
+        OnPropertyChanged(nameof(ApplianceStatusOn));
+        OnPropertyChanged(nameof(ApplianceStartPauseLabel));
+        OnPropertyChanged(nameof(WasherSettingsEditable));
+        if (CanStartWithParams)
+        {
+            if (!value)
+            {
+                // 关机瞬间就把进度环收起，不等下一拍回包再说「已关机」旁边还挂着 50 分钟
+                _applianceRunTotal = null;
+                _applianceSeenRunning = false;
+                SetApplianceRemainMinutes(null, estimated: false);
+            }
+            else
+            {
+                ApplyProgramEstimateIfStandby();
+            }
+        }
         // 浴霸的整机开关就是照明：顶部「照明」按钮跟着同步，避免两处各说各话
         if (BathSchema is { } bath)
         {
@@ -1987,11 +2275,25 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// <summary>是否空调（决定抽屉显示模式/温度/风速面板）。</summary>
     [JsonIgnore] public bool IsAc => Category == "air-conditioner";
 
-    /// <summary>是否第三方家电（洗衣机 / 干衣机 / 蒸烤箱）：抽屉显示运行状态卡，不套空调面板。</summary>
-    [JsonIgnore] public bool IsAppliance => Category is "washer" or "dryer" or "oven";
+    /// <summary>是否第三方家电（洗衣机 / 干衣机 / 蒸烤箱 / 第三方洗碗机）：抽屉显示运行状态卡，不套空调面板。</summary>
+    [JsonIgnore] public bool IsAppliance => Category is "washer" or "dryer" or "oven"
+                                            || (Category == "dishwasher" && IsThirdParty);
 
-    /// <summary>设备卡/抽屉是否显示家电运行状态卡。</summary>
-    [JsonIgnore] public bool HasAppliancePanel => IsAppliance;
+    /// <summary>是否第三方冰箱（美的 0xCA）：借用米家 refrigerator 大类，抽屉只出状态卡与只读提示。</summary>
+    [JsonIgnore] public bool IsRefrigerator => Category == "refrigerator";
+
+    /// <summary>是否净饮设备（美的 0xED 净水器 / 管线机）：借用米家 water-purifier 大类，控件由本地规格给出。</summary>
+    [JsonIgnore] public bool IsWaterPurifier => Category == "water-purifier";
+
+    /// <summary>设备卡/抽屉是否显示家电运行状态卡；洗地机、非美的冰箱与净饮设备共用这张状态卡（美的冰箱有专用面板）。</summary>
+    [JsonIgnore] public bool HasAppliancePanel =>
+        IsAppliance || IsMoppingMachine || (IsRefrigerator && !IsMideaFridge) || IsWaterPurifier;
+
+    /// <summary>运行状态卡的彩色品类徽标：洗衣机 / 净水器水滴、干衣机星光、蒸烤箱温度计。</summary>
+    [JsonIgnore] public bool IsWasherCategory => Category == "washer";
+    [JsonIgnore] public bool IsDryerCategory => Category == "dryer";
+    [JsonIgnore] public bool ShowGenericApplianceIcon => !IsWasherCategory && !IsDryerCategory && Category != "oven"
+                                                       && !IsWaterPurifier;
 
     /// <summary>只有洗衣机和干衣机有启动 / 暂停；蒸烤箱只有开关。</summary>
     [JsonIgnore] public bool CanStartPause => Category is "washer" or "dryer";
@@ -2000,6 +2302,13 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     [JsonIgnore] public bool IsVacuum => Category == "vacuum";
 
     [JsonIgnore] public bool HasVacuumPanel => IsVacuum;
+
+    /// <summary>是否洗地机（第三方投影借用米家 mopping-machine 大类）：只展示状态与电量，不套扫地机面板。</summary>
+    [JsonIgnore] public bool IsMoppingMachine => Category == "mopping-machine";
+
+    /// <summary>洗地机电量文案：和扫地机共用耗材表里的电量项，轮询回读后更新。</summary>
+    [JsonIgnore]
+    public string MoppingMachineBatteryText => BatteryPercent >= 0 ? $"电量 {BatteryPercent}%" : "电量 —";
 
     /// <summary>扫地机电量文案：电量项由投影挂进耗材表，轮询回读后更新。</summary>
     [JsonIgnore]
@@ -2198,6 +2507,109 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// <summary>剩余时间文案（如「剩余约 42 分钟」）；为空表示不显示。</summary>
     [property: JsonIgnore] [ObservableProperty] private string _applianceRemainText = "";
 
+    /// <summary>圆形进度环中心的大数字（分钟数），为空时整块隐藏。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _applianceRemainNumberText = "";
+
+    /// <summary>圆形进度环中心的进度（0~1，已完成的占比）；待机 / 关机时为 0。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _applianceProgress;
+
+    /// <summary>进度环中心的小标题：运行 / 暂停叫「剩余」，待机按所选程序估算叫「预计」。</summary>
+    [JsonIgnore] public string ApplianceRemainPrefix => ApplianceRemainText.StartsWith("预计", StringComparison.Ordinal) ? "预计" : "剩余";
+
+    private int? _applianceRunTotal;
+    private bool _applianceSeenRunning;
+
+    /// <summary>不同程序的大致用时（分钟），待机时用来立刻刷新「预计用时」；设备回读慢半拍也不至于挂着上一个程序的数字。</summary>
+    public static int? WasherProgramMinutes(int program) => program switch
+    {
+        2 => 15,     // 快洗
+        31 => 50,    // 混合洗
+        11 => 80,    // 大件
+        15 => 60,    // 羽绒服
+        20 => 75,    // 婴儿服
+        24 => 45,    // 衬衫
+        30 => 60,    // 新水棉
+        23 => 30,    // 30 分快洗
+        10 => 15,    // 漂洗+脱水
+        9 => 10,     // 单脱水
+        100 => 60,   // 筒自洁
+        _ => null,
+    };
+
+    public static int? DryerProgramMinutes(int program) => program switch
+    {
+        0 => 120,    // 棉织物
+        2 => 90,     // 混合烘
+        3 => 100,    // 牛仔
+        6 => 80,     // 羽绒服
+        8 => 45,     // 羊毛
+        12 => 60,    // 运动服
+        13 => 45,    // 内衣
+        14 => 90,    // 婴儿服
+        15 => 30,    // 衬衫
+        22 => 60,    // 毛巾
+        24 => 20,    // 蒸汽护理
+        26 => 60,    // 定时烘干
+        27 => 120,   // 夜间烘
+        33 => 15,    // 暖衣
+        42 => 30,    // 小件烘
+        43 => 120,   // 大件烘
+        45 => 30,    // 晒被子
+        47 => 60,    // 筒自洁
+        48 => 45,    // 丝绸
+        10 => 15,    // 冷风清新
+        39 => 15,    // 空气洗
+        _ => null,
+    };
+
+    [JsonIgnore]
+    public int? ApplianceProgramEstimateMinutes =>
+        IsDuplexWasher ? null
+        : Category == "washer" ? WasherProgramMinutes(WasherProgramInput)
+        : Category == "dryer" ? DryerProgramMinutes(WasherProgramInput)
+        : null;
+
+    private void SetApplianceRemainMinutes(int? minutes, bool estimated)
+    {
+        ApplianceRemainMinutes = minutes;
+        var remain = minutes is > 0 ? $"{(estimated ? "预计" : "剩余")}约 {minutes} 分钟" : "";
+        if (ApplianceRemainText != remain)
+        {
+            ApplianceRemainText = remain;
+            OnPropertyChanged(nameof(HasApplianceRemain));
+            OnPropertyChanged(nameof(ApplianceRemainPrefix));
+        }
+
+        var number = minutes is > 0 ? minutes.Value.ToString(CultureInfo.InvariantCulture) : "";
+        if (ApplianceRemainNumberText != number) ApplianceRemainNumberText = number;
+
+        var progress = !estimated && minutes is > 0 && _applianceRunTotal is > 0
+            ? Math.Clamp(1.0 - minutes.Value / (double)_applianceRunTotal.Value, 0, 1)
+            : 0;
+        if (Math.Abs(ApplianceProgress - progress) > 0.0001) ApplianceProgress = progress;
+    }
+
+    private void ApplyProgramEstimateIfStandby()
+    {
+        if (!CanStartWithParams || !IsOn || ApplianceRunning) return;
+        var estimate = ApplianceProgramEstimateMinutes;
+        if (estimate is > 0) SetApplianceRemainMinutes(estimate, estimated: true);
+    }
+
+    /// <summary>用户在选择器里换了程序：立即按新程序的预计用时刷新进度环，不等设备回读。</summary>
+    public void ApplyApplianceProgramSelection(int program)
+    {
+        if (program >= 0 && program <= 254) WasherProgramInput = program;
+    }
+
+    private void RefreshSelectedProgramEstimate()
+    {
+        if (AppliancePaused || ApplianceStatusText.Contains("完成") || ApplianceStatusText.Contains("故障")) return;
+        _applianceRunTotal = null;
+        _applianceSeenRunning = false;
+        ApplyProgramEstimateIfStandby();
+    }
+
     /// <summary>最近一拍读到的剩余分钟数（没有剩余时间为 null），工作完成提醒判定用。</summary>
     [JsonIgnore] public int? ApplianceRemainMinutes { get; private set; }
 
@@ -2239,40 +2651,261 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// <summary>当前选中的模式原始码，默认纯蒸（下拉的 SelectedValue 双向绑这里）。</summary>
     [JsonIgnore] [ObservableProperty] private int _ovenModeRaw = 0x2900;
 
-    /// <summary>是否支持「按自定义洗涤参数启动」（洗衣机 / 干衣机，试验功能）。</summary>
+    /// <summary>是否支持面板调参数与按参数启动（洗衣机 / 干衣机）。</summary>
     [JsonIgnore] public bool CanStartWithParams => Category is "washer" or "dryer";
 
-    /// <summary>干衣机的参数块布局与洗衣机不同（强度 / 干燥度），参数默认值按这个分支取值。</summary>
+    /// <summary>干衣机的参数布局与洗衣机不同（程序 + 干燥度），开关 / 启动体都按这个分支走。</summary>
     [JsonIgnore] public bool UsesDryerParamLayout => Category == "dryer";
 
-    /// <summary>第二个参数的名字：洗衣机是水温档，干衣机是干衣强度。</summary>
-    [JsonIgnore] public string WasherParam1Label => Category == "dryer" ? "干衣强度" : "水温档";
+    /// <summary>水温档 / 干燥度：洗衣机是水温，干衣机是干燥度；复式洗衣机的干衣筒是烘干档。</summary>
+    [JsonIgnore] public string WasherParam1Label =>
+        IsDuplexWasher && DuplexBucketInput == DuplexDryerBucket ? "烘干档"
+        : Category == "dryer" ? "干燥度" : "水温";
 
-    /// <summary>第三个参数的名字：洗衣机是脱水档，干衣机是干燥度。</summary>
-    [JsonIgnore] public string WasherParam2Label => Category == "dryer" ? "干燥度" : "脱水档";
+    /// <summary>脱水档只有洗衣机有。</summary>
+    [JsonIgnore] public string WasherParam2Label => "脱水";
 
-    /// <summary>程序号（取自设备上报，可按需改）。</summary>
-    [JsonIgnore] [ObservableProperty] private double _washerProgramInput;
+    [JsonIgnore] public bool IsWasherWaterLevelVisible =>
+        Category == "washer" && (!IsDuplexWasher || DuplexBucketInput != DuplexDryerBucket);
 
-    /// <summary>水温档 / 干衣强度。</summary>
-    [JsonIgnore] [ObservableProperty] private double _washerParam1Input;
+    [JsonIgnore] public bool IsWasherParam2Visible =>
+        Category == "washer" && (!IsDuplexWasher || DuplexBucketInput != DuplexDryerBucket);
 
-    /// <summary>脱水档 / 干燥度。</summary>
-    [JsonIgnore] [ObservableProperty] private double _washerParam2Input;
+    /// <summary>洗衣机程序（DB v33 实机可用码，按常用程度排序）。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> WasherProgramOptions { get; } = new List<OptionItem>
+    {
+        new() { Value = 2, Label = "快洗" },
+        new() { Value = 31, Label = "混合洗" },
+        new() { Value = 11, Label = "大件" },
+        new() { Value = 15, Label = "羽绒服" },
+        new() { Value = 20, Label = "婴儿服" },
+        new() { Value = 24, Label = "衬衫" },
+        new() { Value = 30, Label = "新水棉" },
+        new() { Value = 23, Label = "30 分快洗" },
+        new() { Value = 10, Label = "漂洗 + 脱水" },
+        new() { Value = 9, Label = "单脱水" },
+        new() { Value = 100, Label = "筒自洁" },
+    };
+
+    /// <summary>干衣机程序（TH100QH19WZ 实机校验过的扩展型码；17 会把机器关机已剔除）。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> DryerProgramOptions { get; } = new List<OptionItem>
+    {
+        new() { Value = 0, Label = "棉织物" },
+        new() { Value = 2, Label = "混合烘" },
+        new() { Value = 3, Label = "牛仔" },
+        new() { Value = 6, Label = "羽绒服" },
+        new() { Value = 8, Label = "羊毛" },
+        new() { Value = 12, Label = "运动服" },
+        new() { Value = 13, Label = "内衣" },
+        new() { Value = 14, Label = "婴儿服" },
+        new() { Value = 15, Label = "衬衫" },
+        new() { Value = 22, Label = "毛巾" },
+        new() { Value = 24, Label = "蒸汽护理" },
+        new() { Value = 26, Label = "定时烘干" },
+        new() { Value = 27, Label = "夜间烘" },
+        new() { Value = 33, Label = "暖衣" },
+        new() { Value = 42, Label = "小件烘" },
+        new() { Value = 43, Label = "大件烘" },
+        new() { Value = 45, Label = "晒被子" },
+        new() { Value = 47, Label = "筒自洁" },
+        new() { Value = 48, Label = "丝绸" },
+        new() { Value = 10, Label = "冷风清新" },
+        new() { Value = 39, Label = "空气洗" },
+    };
+
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> WasherProgramPickerOptions =>
+        IsDuplexWasher ? DuplexProgramPickerOptions()
+        : Category == "dryer" ? DryerProgramOptions : WasherProgramOptions;
+
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> WaterTempOptions { get; } = new List<OptionItem>
+    {
+        new() { Value = 1, Label = "冷水" },
+        new() { Value = 2, Label = "20℃" },
+        new() { Value = 3, Label = "30℃" },
+        new() { Value = 4, Label = "40℃" },
+        new() { Value = 5, Label = "60℃" },
+        new() { Value = 6, Label = "95℃" },
+    };
+
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> DrynessOptions { get; } = new List<OptionItem>
+    {
+        new() { Value = 2, Label = "即穿" },
+        new() { Value = 3, Label = "储藏" },
+    };
+
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> WasherParam1PickerOptions =>
+        IsDuplexWasher && DuplexBucketInput == DuplexDryerBucket ? DryerIntensityOptions
+        : Category == "dryer" ? DrynessOptions : WaterTempOptions;
+
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> SpinOptions { get; } = new List<OptionItem>
+    {
+        new() { Value = 0, Label = "不脱水" },
+        new() { Value = 1, Label = "400 转" },
+        new() { Value = 2, Label = "600 转" },
+        new() { Value = 3, Label = "800 转" },
+        new() { Value = 4, Label = "1000 转" },
+        new() { Value = 5, Label = "1200 转" },
+        new() { Value = 6, Label = "1400 转" },
+    };
+
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> WaterLevelOptions { get; } = new List<OptionItem>
+    {
+        new() { Value = 1, Label = "1 档" },
+        new() { Value = 2, Label = "2 档" },
+        new() { Value = 3, Label = "3 档" },
+        new() { Value = 4, Label = "4 档" },
+        new() { Value = 5, Label = "自动" },
+    };
+
+    /// <summary>当前选中的程序号；轮询回填设备实际值，用户改过后先按本地选择保留到下次启动。</summary>
+    [JsonIgnore] [ObservableProperty] private int _washerProgramInput;
+
+    /// <summary>水温档 / 干燥度。</summary>
+    [JsonIgnore] [ObservableProperty] private int _washerParam1Input;
+
+    /// <summary>脱水档。</summary>
+    [JsonIgnore] [ObservableProperty] private int _washerParam2Input;
+
+    /// <summary>水位档。</summary>
+    [JsonIgnore] [ObservableProperty] private int _washerWaterLevelInput = 5;
 
     private bool _washerParamsLoaded;
 
-    /// <summary>参数面板初值：只在第一次读到设备参数时填，之后用户改的值不被轮询覆盖。</summary>
-    public void ApplyWasherParams(int program, int param1, int param2)
+    /// <summary>用户刚在面板上改过参数、还没随「启动」一起下发：期间不让轮询把选择打回设备旧值。</summary>
+    private bool _washerParamsDirty;
+
+    /// <summary>回填设备真实值期间为 true，避免把同步当成用户修改。</summary>
+    private bool _syncingWasherParams;
+
+    partial void OnWasherProgramInputChanged(int value)
     {
-        if (_washerParamsLoaded) return;
-        if (program >= 0) WasherProgramInput = program;
-        if (param1 >= 0) WasherParam1Input = param1;
-        if (param2 >= 0) WasherParam2Input = param2;
-        _washerParamsLoaded = program >= 0;
+        if (_syncingWasherParams) return;
+        _washerParamsDirty = true;
+        if (IsDuplexWasher) OnPropertyChanged(nameof(WasherProgramPickerOptions));
+        RefreshSelectedProgramEstimate();
     }
 
-    [JsonIgnore] public string ApplianceStartPauseLabel => ApplianceRunning ? "暂停" : "启动";
+    partial void OnWasherParam1InputChanged(int value)
+    {
+        if (!_syncingWasherParams) _washerParamsDirty = true;
+    }
+
+    partial void OnWasherParam2InputChanged(int value)
+    {
+        if (!_syncingWasherParams) _washerParamsDirty = true;
+    }
+
+    partial void OnWasherWaterLevelInputChanged(int value)
+    {
+        if (!_syncingWasherParams) _washerParamsDirty = true;
+    }
+
+    /// <summary>面板上的程序 / 档位已经随「启动」下发成功：之后允许轮询重新对齐设备真实值。</summary>
+    public void MarkWasherParamsSent() => _washerParamsDirty = false;
+
+    /// <summary>
+    /// 参数面板回填设备真实值：待机时每次回读都对齐（关机再开机会把程序 / 档位重置回默认，界面不能还留着上一次的），
+    /// 运行、暂停、指令下发中或用户刚改过还没启动时保留用户选的值，避免设备忽略修改 / 回包慢半拍时把界面打回旧值。
+    /// </summary>
+    public void ApplyWasherParams(int program, int param1, int param2, int waterLevel)
+    {
+        if (_washerParamsDirty) return;
+        if (_washerParamsLoaded && (ApplianceRunning || AppliancePaused || IsBusy)) return;
+        _syncingWasherParams = true;
+        try
+        {
+            if (program >= 0 && program <= 254) WasherProgramInput = program;
+            if (param1 >= 0 && param1 <= 254) WasherParam1Input = param1;
+            if (param2 >= 0 && param2 <= 254) WasherParam2Input = param2;
+            if (waterLevel >= 0 && waterLevel <= 254) WasherWaterLevelInput = waterLevel;
+        }
+        finally
+        {
+            _syncingWasherParams = false;
+        }
+        _washerParamsLoaded = program >= 0;
+        // 关机再开机后设备可能恢复到默认程序：预计用时也跟着选中的新程序重新对齐
+        if (!ApplianceRunning && !AppliancePaused && !IsBusy)
+            ApplyProgramEstimateIfStandby();
+    }
+
+    /// <summary>
+    /// 运行状态卡显示文案：电源开关与状态回包是两条链路，刚开机 / 刚关机的一两拍里会短暂错位，
+    /// 以整机开关为准做一层归一，避免同一张卡同时出现「已关机」和「待机中」。
+    /// </summary>
+    [JsonIgnore]
+    public string ApplianceDisplayStatus
+    {
+        get
+        {
+            if (!CanStartPause && Category != "oven") return ApplianceStatusText;
+            if (!IsOn) return "已关机";
+            if (ApplianceStatusText.Length == 0 || ApplianceStatusText == "已关机")
+                return ApplianceRunning ? "运行中" : "待机";
+            return ApplianceStatusText;
+        }
+    }
+
+    /// <summary>已暂停（状态码 3）：启动按钮也该叫「继续」。</summary>
+    [JsonIgnore] public bool AppliancePaused => !ApplianceRunning && ApplianceDisplayStatus.Contains("暂停");
+
+    /// <summary>状态圆点：关机时不沿用上一拍的运行位，避免「已关机」旁边还亮着绿灯。</summary>
+    [JsonIgnore]
+    public bool ApplianceStatusOn => CanStartPause || Category == "oven"
+        ? IsOn && (ApplianceRunning || AppliancePaused)
+        : ApplianceRunning;
+
+    /// <summary>家电的运行操作区只在开机后出现：关机时别摆一个像电源键的启动按钮。</summary>
+    [JsonIgnore] public bool ApplianceActionVisible => CanStartPause && IsOn;
+
+    [JsonIgnore] public bool ApplianceActionEnabled => ApplianceActionVisible && !IsBusy;
+
+    /// <summary>运行状态卡左侧的短提示；关机时不再重复提示「待机」，直接收起。</summary>
+    [JsonIgnore]
+    public string ApplianceStateHint =>
+        !IsOn ? ""
+        : ApplianceRunning ? "运行中"
+        : AppliancePaused ? "已暂停"
+        : "待机中";
+
+    [JsonIgnore]
+    public string ApplianceStartPauseLabel =>
+        ApplianceRunning ? "暂停"
+        : AppliancePaused ? "继续"
+        : Category == "dryer" ? "开始烘干" : "开始洗涤";
+
+    /// <summary>面板参数只在待机时可改（仅启动前设置的参数走「选好、点启动一起发」；运行 / 暂停中界面会屏蔽，避免改了没处发）。</summary>
+    [JsonIgnore] public bool WasherSettingsEditable => IsOnline && !IsBusy && !ApplianceRunning && !AppliancePaused;
+
+    [JsonIgnore] public string WasherSettingsTitle => Category == "dryer" ? "烘干设置" : "洗涤设置";
+
+    /// <summary>参数面板底部提示：复式洗衣机选桶 / 选程序即下发，单筒仍随「启动」一起发。</summary>
+    [JsonIgnore] public string WasherSettingsHint =>
+        IsDuplexWasher ? "选桶后选程序，选好即生效" : "选好后点开始一起下发";
+
+    partial void OnApplianceStatusTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(ApplianceDisplayStatus));
+        OnPropertyChanged(nameof(AppliancePaused));
+        OnPropertyChanged(nameof(ApplianceStatusOn));
+        OnPropertyChanged(nameof(ApplianceStartPauseLabel));
+        OnPropertyChanged(nameof(ApplianceStateHint));
+        OnPropertyChanged(nameof(WasherSettingsEditable));
+    }
+
+    partial void OnIsBusyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ApplianceActionEnabled));
+        OnPropertyChanged(nameof(WasherSettingsEditable));
+    }
 
     /// <summary>轮询把家电状态贴回来：状态文案、剩余时间与运行位一起刷新（原始字段走「协议能力（调试）」）。</summary>
     public void ApplyApplianceState(bool running, string status, int? remainingMinutes)
@@ -2280,21 +2913,56 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         if (ApplianceRunning != running)
         {
             ApplianceRunning = running;
+            OnPropertyChanged(nameof(ApplianceDisplayStatus));
+            OnPropertyChanged(nameof(ApplianceStatusOn));
             OnPropertyChanged(nameof(ApplianceStartPauseLabel));
+            OnPropertyChanged(nameof(WasherSettingsEditable));
         }
         if (!string.IsNullOrWhiteSpace(status) && ApplianceStatusText != status)
             ApplianceStatusText = status;
 
-        var remain = remainingMinutes is > 0 ? $"剩余约 {remainingMinutes} 分钟" : "";
-        if (ApplianceRemainText != remain)
+        var paused = status.Contains("暂停");
+        var estimate = ApplianceProgramEstimateMinutes;
+
+        if (running)
         {
-            ApplianceRemainText = remain;
-            OnPropertyChanged(nameof(HasApplianceRemain));
+            if (!_applianceSeenRunning)
+            {
+                // 新一轮开始：优先用程序估算当总时长，设备报的比估算长再抬上去
+                var total = remainingMinutes is > 0 && (estimate is not > 0 || remainingMinutes > estimate)
+                    ? remainingMinutes.Value
+                    : estimate ?? remainingMinutes ?? 0;
+                _applianceRunTotal = total > 0 ? total : null;
+            }
+            else if (remainingMinutes is > 0 && remainingMinutes > (_applianceRunTotal ?? 0))
+            {
+                _applianceRunTotal = remainingMinutes;
+            }
+        }
+        else if (!paused)
+        {
+            _applianceRunTotal = null;
+        }
+        _applianceSeenRunning = running || paused;
+
+        var powerKnown = CanStartWithParams || IsOven;
+        var completed = status.Contains("完成") || status.Contains("故障");
+        var standbyEstimate = !running && !paused && !completed && CanStartWithParams && IsOn;
+        var estimated = false;
+        int? displayRemain = remainingMinutes;
+        if (powerKnown && !IsOn)
+        {
+            displayRemain = null;
+        }
+        else if (standbyEstimate && estimate is > 0)
+        {
+            displayRemain = estimate;
+            estimated = true;
         }
 
-        ApplianceRemainMinutes = remainingMinutes;
+        SetApplianceRemainMinutes(displayRemain, estimated);
         ApplianceWorkStatusRaw = "";
-        AppliancePhase = ApplianceWorkState.Classify(status, "", running, remainingMinutes);
+        AppliancePhase = ApplianceWorkState.Classify(status, "", running, displayRemain);
     }
 
     /// <summary>
@@ -2323,13 +2991,10 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
             map.TryGetValue((TargetDid, schema.LeftTimeSiid, schema.LeftTimePiid), out var lv) && lv != null)
         {
             var minutes = schema.LeftTimeToMinutes(ToDouble(lv));
-            ApplianceRemainMinutes = minutes > 0 ? (int)Math.Max(1, Math.Round(minutes)) : 0;
-            var remainText = ApplianceRemainMinutes is > 0 ? $"剩余约 {ApplianceRemainMinutes} 分钟" : "";
-            if (ApplianceRemainText != remainText)
-            {
-                ApplianceRemainText = remainText;
-                OnPropertyChanged(nameof(HasApplianceRemain));
-            }
+            var seq = minutes > 0 ? (int)Math.Max(1, Math.Round(minutes)) : 0;
+            if (seq > 0 && (_applianceRunTotal is null || seq > _applianceRunTotal))
+                _applianceRunTotal = seq;
+            SetApplianceRemainMinutes(seq > 0 ? seq : null, estimated: false);
             gotRemain = true;
         }
 
@@ -2344,10 +3009,16 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
 
         AppliancePhase = phase;
         var running = phase == ApplianceWorkPhase.Working;
+        if (!running && !ApplianceStatusText.Contains("暂停") && _applianceRunTotal != null)
+        {
+            _applianceRunTotal = null;
+            if (schema.HasLeftTime) SetApplianceRemainMinutes(ApplianceRemainMinutes is > 0 ? ApplianceRemainMinutes : null, false);
+        }
         if (ApplianceRunning != running)
         {
             ApplianceRunning = running;
             OnPropertyChanged(nameof(ApplianceStartPauseLabel));
+            OnPropertyChanged(nameof(WasherSettingsEditable));
         }
     }
 
@@ -2848,6 +3519,237 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// </summary>
     [JsonIgnore] public string ThirdPartyCategory { get; set; } = "";
 
+    // ===== 美的燃气热水器（0xE3，局域网直连）：状态、目标水温与三项特色功能 =====
+
+    /// <summary>是不是美的燃气热水器（第三方投影借用米家 water-heater 大类）。</summary>
+    [JsonIgnore] public bool IsMideaWaterHeater =>
+        IsThirdParty && ThirdPartyBrand == "美的" && Category == "water-heater";
+
+    /// <summary>是否已经读到过至少一份热水器状态（没读到前面板整块不出现）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _mideaHeaterReady;
+
+    [property: JsonIgnore] [ObservableProperty] private bool _mideaHeaterPower = true;
+    [property: JsonIgnore] [ObservableProperty] private bool _mideaHeaterBurning;
+    [property: JsonIgnore] [ObservableProperty] private bool _mideaHeaterZeroCold;
+    [property: JsonIgnore] [ObservableProperty] private bool _mideaHeaterZeroColdPulse;
+    [property: JsonIgnore] [ObservableProperty] private bool _mideaHeaterSmartVolume;
+    [property: JsonIgnore] [ObservableProperty] private double _mideaHeaterCurrentTemp;
+    [property: JsonIgnore] [ObservableProperty] private double _mideaHeaterTargetTemp = 40;
+
+    partial void OnMideaHeaterReadyChanged(bool value) => OnPropertyChanged(nameof(HasMideaWaterHeaterPanel));
+    partial void OnMideaHeaterPowerChanged(bool value)
+    {
+        OnPropertyChanged(nameof(MideaHeaterStatusText));
+        OnPropertyChanged(nameof(MideaHeaterStatusOn));
+    }
+    partial void OnMideaHeaterBurningChanged(bool value) => OnPropertyChanged(nameof(MideaHeaterStatusText));
+    partial void OnMideaHeaterCurrentTempChanged(double value) => OnPropertyChanged(nameof(MideaHeaterCurrentText));
+    partial void OnMideaHeaterTargetTempChanged(double value) => OnPropertyChanged(nameof(MideaHeaterTargetTempInput));
+
+    /// <summary>详情页是否出燃气热水器面板。</summary>
+    [JsonIgnore] public bool HasMideaWaterHeaterPanel => IsMideaWaterHeater && MideaHeaterReady;
+
+    /// <summary>热水器状态：待机中 / 燃烧中 / 已关机。</summary>
+    [JsonIgnore]
+    public string MideaHeaterStatusText => !MideaHeaterPower ? "已关机" : MideaHeaterBurning ? "燃烧中" : "待机中";
+
+    /// <summary>状态圆点：开机（待机或燃烧）就点亮。</summary>
+    [JsonIgnore] public bool MideaHeaterStatusOn => MideaHeaterPower;
+
+    /// <summary>当前进水 / 出水温度读数。</summary>
+    [JsonIgnore] public string MideaHeaterCurrentText => $"{MideaHeaterCurrentTemp:0.#}℃";
+
+    /// <summary>目标水温步进器写入点，由详情抽屉接到下发逻辑。</summary>
+    [JsonIgnore] public Action<double>? MideaHeaterTargetTempSink { get; set; }
+
+    /// <summary>步进器读到的当前目标水温；写回时转给 <see cref="MideaHeaterTargetTempSink"/>。</summary>
+    [JsonIgnore]
+    public double MideaHeaterTargetTempInput
+    {
+        get => MideaHeaterTargetTemp;
+        set => MideaHeaterTargetTempSink?.Invoke(value);
+    }
+
+    /// <summary>下发失败或回读后把界面拨回真实值。</summary>
+    public void RefreshMideaHeaterTargetTempInput() => OnPropertyChanged(nameof(MideaHeaterTargetTempInput));
+
+    /// <summary>把一次状态快照（原始字段）贴到热水器面板上。</summary>
+    public void ApplyMideaHeaterState(IReadOnlyDictionary<string, object?>? raw)
+    {
+        if (!IsMideaWaterHeater || raw == null) return;
+        if (raw.TryGetValue("power", out var power) && power is bool p)
+        {
+            MideaHeaterPower = p;
+            if (IsOn != p) IsOn = p;
+        }
+        if (raw.TryGetValue("burning", out var burning) && burning is bool b) MideaHeaterBurning = b;
+        if (raw.TryGetValue("zeroColdWater", out var zcw) && zcw is bool z1) MideaHeaterZeroCold = z1;
+        if (raw.TryGetValue("zeroColdPulse", out var zcp) && zcp is bool z2) MideaHeaterZeroColdPulse = z2;
+        if (raw.TryGetValue("smartVolume", out var sv) && sv is bool z3) MideaHeaterSmartVolume = z3;
+        if (raw.TryGetValue("currentTemp", out var ct) && ct != null) MideaHeaterCurrentTemp = ToDouble(ct);
+        if (raw.TryGetValue("targetTemp", out var tt) && tt != null)
+        {
+            var temp = ToDouble(tt);
+            if (temp > 1) MideaHeaterTargetTemp = temp;
+        }
+        if (!MideaHeaterReady) MideaHeaterReady = true;
+        OnPropertyChanged(nameof(MideaHeaterTargetTempInput));
+    }
+
+    // ===== 美的冰箱（0xCA，局域网只读）：三区温度、门状态、运行模式、保鲜净化与运行数据 =====
+
+    /// <summary>是不是美的冰箱（第三方投影借用米家 refrigerator 大类）。</summary>
+    [JsonIgnore] public bool IsMideaFridge => IsRefrigerator && IsThirdParty && ThirdPartyBrand == "美的";
+
+    [property: JsonIgnore] [ObservableProperty] private bool _mideaFridgeReady;
+
+    [property: JsonIgnore] [ObservableProperty] private double? _fridgeActualTemp;
+    [property: JsonIgnore] [ObservableProperty] private double? _freezerActualTemp;
+    [property: JsonIgnore] [ObservableProperty] private double? _flexActualTemp;
+    [property: JsonIgnore] [ObservableProperty] private int _fridgeSetTemp = 4;
+    [property: JsonIgnore] [ObservableProperty] private int _freezerSetTemp = -18;
+    [property: JsonIgnore] [ObservableProperty] private int _flexSetTemp;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeDoorOpen;
+    [property: JsonIgnore] [ObservableProperty] private bool _freezerDoorOpen;
+    [property: JsonIgnore] [ObservableProperty] private bool _flexDoorOpen;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeHasError;
+    [property: JsonIgnore] [ObservableProperty] private int _fridgeEnergyWh;
+    [property: JsonIgnore] [ObservableProperty] private int _fridgeFastColdMinute;
+    [property: JsonIgnore] [ObservableProperty] private int _fridgeFastFreezeMinute;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeQuickCool;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeQuickFreeze;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeDeepFreeze;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeHoliday;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeMoisturize;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeSmart;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgePreserve;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeEnergySaving;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeMicrocrystalFresh;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeDryZone;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeElectronicSmell;
+    [property: JsonIgnore] [ObservableProperty] private bool _fridgeSmartHumidity;
+
+    partial void OnMideaFridgeReadyChanged(bool value) => OnPropertyChanged(nameof(HasMideaFridgePanel));
+    partial void OnFridgeActualTempChanged(double? value) => OnPropertyChanged(nameof(FridgeTempText));
+    partial void OnFreezerActualTempChanged(double? value) => OnPropertyChanged(nameof(FreezerTempText));
+    partial void OnFlexActualTempChanged(double? value)
+    {
+        OnPropertyChanged(nameof(FlexTempText));
+        OnPropertyChanged(nameof(HasFlexZone));
+    }
+    partial void OnFridgeSetTempChanged(int value) => OnPropertyChanged(nameof(FridgeSetText));
+    partial void OnFreezerSetTempChanged(int value) => OnPropertyChanged(nameof(FreezerSetText));
+    partial void OnFlexSetTempChanged(int value)
+    {
+        OnPropertyChanged(nameof(FlexSetText));
+        OnPropertyChanged(nameof(HasFlexZone));
+    }
+    partial void OnFridgeDoorOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(DoorWarningText));
+        OnPropertyChanged(nameof(HasDoorWarning));
+    }
+    partial void OnFreezerDoorOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(DoorWarningText));
+        OnPropertyChanged(nameof(HasDoorWarning));
+    }
+    partial void OnFlexDoorOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(DoorWarningText));
+        OnPropertyChanged(nameof(HasDoorWarning));
+    }
+    partial void OnFridgeHasErrorChanged(bool value)
+    {
+        OnPropertyChanged(nameof(FridgeStatusText));
+        OnPropertyChanged(nameof(FridgeStatusOn));
+    }
+    partial void OnFridgeEnergyWhChanged(int value) => OnPropertyChanged(nameof(FridgeEnergyText));
+    partial void OnFridgeFastColdMinuteChanged(int value)
+    {
+        OnPropertyChanged(nameof(FridgeFastColdText));
+        OnPropertyChanged(nameof(HasFridgeFastCold));
+    }
+    partial void OnFridgeFastFreezeMinuteChanged(int value)
+    {
+        OnPropertyChanged(nameof(FridgeFastFreezeText));
+        OnPropertyChanged(nameof(HasFridgeFastFreeze));
+    }
+
+    /// <summary>详情页是否出冰箱面板。</summary>
+    [JsonIgnore] public bool HasMideaFridgePanel => IsMideaFridge && MideaFridgeReady;
+
+    [JsonIgnore] public bool FridgeStatusOn => !FridgeHasError;
+    [JsonIgnore] public string FridgeStatusText => FridgeHasError ? "故障" : "运行中";
+
+    [JsonIgnore] public string FridgeTempText => FridgeActualTemp is { } t ? $"{t:0.0}℃" : "—";
+    [JsonIgnore] public string FreezerTempText => FreezerActualTemp is { } t ? $"{t:0.0}℃" : "—";
+    [JsonIgnore] public string FlexTempText => FlexActualTemp is { } t ? $"{t:0.0}℃" : "—";
+    [JsonIgnore] public string FridgeSetText => $"设定 {FridgeSetTemp}℃";
+    [JsonIgnore] public string FreezerSetText => $"设定 {FreezerSetTemp}℃";
+    [JsonIgnore] public string FlexSetText => $"设定 {FlexSetTemp}℃";
+    [JsonIgnore] public bool HasFlexZone => FlexSetTemp != 0 || FlexActualTemp.HasValue;
+
+    [JsonIgnore] public bool HasDoorWarning => FridgeDoorOpen || FreezerDoorOpen || FlexDoorOpen;
+
+    [JsonIgnore]
+    public string DoorWarningText
+    {
+        get
+        {
+            var parts = new List<string>(3);
+            if (FridgeDoorOpen) parts.Add("冷藏门");
+            if (FreezerDoorOpen) parts.Add("冷冻门");
+            if (FlexDoorOpen) parts.Add("变温门");
+            return parts.Count == 0 ? "" : string.Join("、", parts) + "未关";
+        }
+    }
+
+    /// <summary>最近 24 小时耗电（度）。</summary>
+    [JsonIgnore] public string FridgeEnergyText => $"{FridgeEnergyWh / 1000.0:0.00} 度";
+
+    [JsonIgnore] public bool HasFridgeFastCold => FridgeFastColdMinute > 0;
+    [JsonIgnore] public bool HasFridgeFastFreeze => FridgeFastFreezeMinute > 0;
+    [JsonIgnore] public string FridgeFastColdText => $"速冷剩余 {FridgeFastColdMinute} 分钟";
+    [JsonIgnore] public string FridgeFastFreezeText => $"速冻剩余 {FridgeFastFreezeMinute} 分钟";
+
+    /// <summary>把一次状态快照（原始字段）贴到冰箱面板上。</summary>
+    public void ApplyMideaFridgeState(IReadOnlyDictionary<string, object?>? raw)
+    {
+        if (!IsMideaFridge || raw == null) return;
+        FridgeActualTemp = RawDouble(raw, "fridge");
+        FreezerActualTemp = RawDouble(raw, "freezer");
+        FlexActualTemp = RawDouble(raw, "flex");
+        if (raw.TryGetValue("fridgeSet", out var fs) && fs != null) FridgeSetTemp = ToInt(fs);
+        if (raw.TryGetValue("freezerSet", out var fz) && fz != null) FreezerSetTemp = ToInt(fz);
+        if (raw.TryGetValue("flexSet", out var fx) && fx != null) FlexSetTemp = ToInt(fx);
+        FridgeDoorOpen = RawBool(raw, "fridgeDoor");
+        FreezerDoorOpen = RawBool(raw, "freezerDoor");
+        FlexDoorOpen = RawBool(raw, "flexDoor");
+        FridgeHasError = RawBool(raw, "error");
+        if (raw.TryGetValue("energyWh", out var ew) && ew != null) FridgeEnergyWh = ToInt(ew);
+        if (raw.TryGetValue("fastColdMinute", out var fc) && fc != null) FridgeFastColdMinute = ToInt(fc);
+        if (raw.TryGetValue("fastFreezeMinute", out var ff) && ff != null) FridgeFastFreezeMinute = ToInt(ff);
+        FridgeQuickCool = RawBool(raw, "codeMode");
+        FridgeQuickFreeze = RawBool(raw, "freezingMode");
+        FridgeDeepFreeze = RawBool(raw, "acmeFreezingMode");
+        FridgeHoliday = RawBool(raw, "holidayMode");
+        FridgeMoisturize = RawBool(raw, "moisturizeMode");
+        FridgeSmart = RawBool(raw, "smartMode");
+        FridgePreserve = RawBool(raw, "preservationMode");
+        FridgeEnergySaving = RawBool(raw, "energySavingMode");
+        FridgeMicrocrystalFresh = RawBool(raw, "microcrystalFresh");
+        FridgeDryZone = RawBool(raw, "dryZone");
+        FridgeElectronicSmell = RawBool(raw, "electronicSmell");
+        FridgeSmartHumidity = RawBool(raw, "smartHumidity");
+        if (!MideaFridgeReady) MideaFridgeReady = true;
+    }
+
+    private static double? RawDouble(IReadOnlyDictionary<string, object?> raw, string key) =>
+        raw.TryGetValue(key, out var value) && value != null ? ToDouble(value) : null;
+
+    private static bool RawBool(IReadOnlyDictionary<string, object?> raw, string key) =>
+        raw.TryGetValue(key, out var value) && value is bool b && b;
 
     /// <summary>多键开关被米家拆出来的单键虚拟设备（did 形如 &lt;parent&gt;.sN）。</summary>
     [JsonIgnore] public bool IsSplitChild => ChannelSiid > 0;
@@ -3240,6 +4142,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     {
         OnPropertyChanged(nameof(CardSubtitle));
         OnPropertyChanged(nameof(CardSubtitleTooltip));
+        OnPropertyChanged(nameof(ShowQuickCardRoom));
     }
 
     /// <summary>该空调的控制参数（按设备规格解析），决定抽屉里模式/温度/风速的显示与下发。</summary>
@@ -4407,6 +5310,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         Uid = other.Uid;
 
         ApplyConnectionState(other.IsOnline, other.LocalIp, fromPoll: false);
+        if (!string.IsNullOrEmpty(other.MiiToken)) MiiToken = other.MiiToken;
 
         // 链路类型（pid）：缓存里没有的老数据是 0，刷新后补上，排障才分得清蓝牙 / Wi-Fi
         if (Pid != other.Pid)
@@ -4504,6 +5408,12 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     }
 
     /// <summary>用解析出的规格重建控制模型：多路开关每路一条通道，其余补整机电源开关。</summary>
+    /// <summary>
+    /// 挂上 AI 生成的优化面板规格：只换 Spec，不重算电源 / 耗材 / 专用面板等核心语义，
+    /// 扫地机电量、空调面板这类本地注入的能力不会被一份 AI 面板冲掉。
+    /// </summary>
+    public void ApplyAiSpec(DeviceSpec spec) => Spec = spec;
+
     public void ApplySpec(DeviceSpec spec)
     {
         Spec = spec;
@@ -4571,6 +5481,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         ApplyApplianceWork(spec);
         ApplyRouter(spec);
         ApplyConsumables(spec);
+        ApplyFence(spec);
         // 无线遥控 / 旋钮：按键事件与键名也在规格里，抽屉的虚拟按键照它铺
         BuildRemoteKeys(spec);
         // 通道按规格重建过：把本机保存的灯具标注重新挂回每一路

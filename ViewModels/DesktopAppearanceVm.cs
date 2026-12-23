@@ -34,12 +34,13 @@ public partial class DesktopAppearanceVm : ObservableObject
 
     /// <summary>
     /// 分区底色预设：前 7 色照抄 Zonex（SettingsWindow.FenceColorPresetList），
-    /// 末尾加一支白色（纸白磨砂，选中后分区整体切浅色主题，文字转深色）。
+    /// 末尾加一支白色（纸白磨砂，选中后分区整体切浅色主题，文字转深色）和一支石墨灰，
+    /// 共 8 色，加上最右自定义圆点后与「主窗口」那张卡的色块行等宽，左右两栏的分割线能上下对齐。
     /// 只存 RGB，透明度另由滑杆控制；首位是默认主紫。
     /// </summary>
     public static readonly string[] PresetHexes =
     [
-        "#7043ED", "#101018", "#FFFFFF", "#81F467", "#ED4343", "#43ED61", "#4399ED", "#ED43BD",
+        "#7043ED", "#101018", "#FFFFFF", "#81F467", "#ED4343", "#43ED61", "#4399ED", "#ED43BD", "#66728A",
     ];
 
     /// <summary>
@@ -58,6 +59,8 @@ public partial class DesktopAppearanceVm : ObservableObject
     [ObservableProperty] private double _opacityPercent = DefaultOpacityPercent;
     [ObservableProperty] private bool _followTheme = true;
     [ObservableProperty] private string _colorHex = "";
+    /// <summary>卡片投影总开关：归在分区外观里，和桌面组件一起切换。</summary>
+    [ObservableProperty] private bool _cardShadow = AppSettingsStore.CardShadow;
 
     /// <summary>前景色是否跟随主题（true = 未选前景色，文字按深/浅色主题自动取色）。</summary>
     [ObservableProperty] private bool _followTextTheme = true;
@@ -150,6 +153,23 @@ public partial class DesktopAppearanceVm : ObservableObject
         foreach (var hex in TextPresetHexes) TextPresets.Add(new ColorSwatch { Hex = hex, ForText = true });
         RefreshPresets();
         RefreshTextPresets();
+        CardShadowScope.Changed += OnCardShadowScopeChanged;
+    }
+
+    /// <summary>别处（设置页 / 桌面组件外观窗）改了卡片阴影，本 VM 的开关跟着回填。</summary>
+    private void OnCardShadowScopeChanged(bool on)
+    {
+        if (_cardShadow == on) return;
+        _cardShadow = on;
+        OnPropertyChanged(nameof(CardShadow));
+    }
+
+    partial void OnCardShadowChanged(bool value)
+    {
+        if (_loading) return;
+        AppSettingsStore.SetCardShadow(value);
+        CardShadowScope.Apply(value);
+        DesktopHost.RefreshCardShadow();
     }
 
     public void Reload()
@@ -164,6 +184,8 @@ public partial class DesktopAppearanceVm : ObservableObject
             ColorHex = look.BgColor;
             FollowTextTheme = string.IsNullOrWhiteSpace(look.TextColor);
             TextColorHex = look.TextColor;
+            _cardShadow = AppSettingsStore.CardShadow;
+            OnPropertyChanged(nameof(CardShadow));
             OnPropertyChanged(nameof(OpacityText));
             OnPropertyChanged(nameof(IsCustom));
             OnPropertyChanged(nameof(IsCustomText));
@@ -275,6 +297,7 @@ public partial class DesktopAppearanceVm : ObservableObject
         FollowTextTheme = true;
         TextColorHex = "";
         _loading = false;
+        CardShadow = true;
         OnPropertyChanged(nameof(IsCustom));
         OnPropertyChanged(nameof(IsCustomText));
         OnPropertyChanged(nameof(OpacityText));
@@ -476,6 +499,14 @@ public partial class ColorSwatch : ObservableObject
 
     /// <summary>这枚色块属于「前景色」那一行：同一个模板两处复用，点击时靠它分派到哪支命令。</summary>
     public bool ForText { get; init; }
+
+    /// <summary>这枚色块属于主窗口「背景颜色」那一行：与边框色共用模板，点击时靠它分派到哪支命令。</summary>
+    public bool ForWindowBg { get; init; }
+
+    /// <summary>主窗口外观每行的第一枚：当前主题自带的默认色（点它回到跟随主题）。</summary>
+    public bool ForWindowDefault { get; init; }
+
+    public string Tip => ForWindowDefault ? "跟随主题（默认）" : Hex;
 
     public Avalonia.Media.IBrush Brush => new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse(Hex));
 

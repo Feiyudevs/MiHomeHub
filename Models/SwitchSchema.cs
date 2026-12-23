@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Services;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.Models;
 
@@ -81,8 +82,11 @@ public sealed partial class SwitchChannelState : ObservableObject
         OnPropertyChanged(nameof(RoomHint));
     }
 
-    /// <summary>房间为空时显示「未分配房间」，跟卡片副标题的口径一致。</summary>
-    public string RoomHint => string.IsNullOrWhiteSpace(RoomName) ? "未分配房间" : RoomName;
+    /// <summary>房间为空（或第三方默认伪房间）时显示「未分配房间」，跟卡片副标题的口径一致。</summary>
+    public string RoomHint => string.IsNullOrWhiteSpace(RoomName)
+        || string.Equals(RoomName, ThirdPartyProjection.ThirdPartyRoomName, StringComparison.Ordinal)
+        ? "未分配房间"
+        : RoomName;
 
     partial void OnLabelChanged(string value)
     {

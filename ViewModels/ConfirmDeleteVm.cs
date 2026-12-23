@@ -23,13 +23,23 @@ public sealed record ConfirmDeleteRequest(ConfirmDeleteVm Confirm, Func<Task> Ex
 public sealed partial class ConfirmDeleteVm : ObservableObject
 {
     public ConfirmDeleteVm(string title, string targetName, string targetKind,
-        IReadOnlyList<string> consequences)
+        IReadOnlyList<string> consequences,
+        string acknowledgeText = "我已知晓，删除后无法恢复",
+        string confirmText = "确认删除")
     {
         Title = title;
         TargetName = targetName;
         TargetKind = targetKind;
         Consequences = consequences.Select(c => new ConfirmDeletePoint(c)).ToList();
+        AcknowledgeText = acknowledgeText;
+        ConfirmText = confirmText;
     }
+
+    /// <summary>勾选框文案：可恢复的删除传自己的说明，不复用「删除后无法恢复」。</summary>
+    public string AcknowledgeText { get; }
+
+    /// <summary>确认按钮文案：可恢复的移除用「确认移除」。</summary>
+    public string ConfirmText { get; }
 
     /// <summary>弹窗标题，如「删除场景」。</summary>
     public string Title { get; }

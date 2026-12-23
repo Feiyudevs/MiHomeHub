@@ -74,6 +74,9 @@ public sealed class SpecPropertyDef
     public double Step { get; init; } = 1;
     public bool HasRange { get; init; }
 
+    /// <summary>档位 / 数字模式这类小整数范围：用胶囊步进器加减或手输，不铺滑杆。</summary>
+    public bool PreferStepper { get; init; }
+
     public List<SpecOptionDef> Options { get; init; } = new();
 
     /// <summary>
@@ -220,6 +223,9 @@ public sealed class SpecEventDef
 /// <summary>一台设备（按 spec_type 共享）的完整规格。</summary>
 public sealed class DeviceSpec
 {
+    /// <summary>这份规格是不是 AI 按第三方设备真实协议字段生成的优化面板（只挂到详情，不改设备核心语义）。</summary>
+    public bool AiGenerated { get; set; }
+
     public List<SpecPropertyDef> Properties { get; } = new();
     public List<SpecActionDef> Actions { get; } = new();
 

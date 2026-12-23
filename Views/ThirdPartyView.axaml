@@ -8,20 +8,27 @@
     <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20" Spacing="14"
                 HorizontalAlignment="Stretch">
 
-        <!-- 顶部页签：第三方设备 / 电网（电网是独立一页） -->
-        <Border Classes="TabBar" HorizontalAlignment="Left">
-            <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding ThirdPartyPageTab}" Spacing="4">
-                <Button Classes="Tab" Classes.on="{Binding ThirdPartyPageTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
-                        Tag="0" Click="OnThirdPartyPageTabClick" Content="第三方设备" />
-                <Button Classes="Tab" Classes.on="{Binding ThirdPartyPageTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
-                        Tag="1" Click="OnThirdPartyPageTabClick" Content="电网" />
-            </ctl:SlidingTabPanel>
-        </Border>
+        <!-- 顶部页签：第三方设备 / 水电燃气（水电燃气是独立一页）；接入设置两个页共用，固定放这一行最右侧 -->
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <Border Classes="TabBar" HorizontalAlignment="Left">
+                <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding ThirdPartyPageTab}" Spacing="4">
+                    <Button Classes="Tab" Classes.on="{Binding ThirdPartyPageTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
+                            Tag="0" Click="OnThirdPartyPageTabClick" Content="第三方设备" />
+                    <Button Classes="Tab" Classes.on="{Binding ThirdPartyPageTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
+                            Tag="1" Click="OnThirdPartyPageTabClick" Content="水电燃气" />
+                </ctl:SlidingTabPanel>
+            </Border>
+            <Button Grid.Column="1" Classes="BtnGhost" Height="34" Padding="12,0" VerticalAlignment="Center"
+                    Command="{Binding OpenThirdPartySettingsCommand}"
+                    ToolTip.Tip="账号登录、手工 IP 与接入开关都在这里">
+                <TextBlock Text="接入设置" FontSize="12" FontWeight="Normal" />
+            </Button>
+        </Grid>
 
         <!-- 第三方设备 -->
         <StackPanel Spacing="14" IsVisible="{Binding ThirdPartyPageTab, Converter={StaticResource IntEq}, ConverterParameter=0}">
 
-        <!-- 页头：标题 + 接入概览；右侧扫描与设置入口复用第三方接入已有的命令与状态 -->
+        <!-- 页头：标题 + 接入概览；右侧扫描入口复用第三方接入已有的命令与状态 -->
         <Grid ColumnDefinitions="*,Auto">
             <StackPanel Orientation="Horizontal" Spacing="12">
                 <Border Width="42" Height="42" CornerRadius="14" VerticalAlignment="Center"
@@ -49,28 +56,24 @@
                         ToolTip.Tip="在局域网里重新广播一次，找回掉线或换过 IP 的设备">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Path Width="11" Height="11" Stretch="Uniform"
+                              IsVisible="{Binding !ThirdPartyScanning}"
                               StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
                               Stroke="{DynamicResource Text2Brush}"
                               Data="{StaticResource GeoBolt}" />
-                        <TextBlock Text="扫描局域网" FontSize="12" FontWeight="Normal" />
+                        <ctl:LoadingSpinner Size="12" IsVisible="{Binding ThirdPartyScanning}"
+                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2" />
+                        <TextBlock Text="{Binding ThirdPartyScanButtonText}" FontSize="12" FontWeight="Normal" />
                     </StackPanel>
-                </Button>
-                <Button Classes="BtnGhost" Height="34" Padding="12,0"
-                        Command="{Binding OpenThirdPartySettingsCommand}"
-                        ToolTip.Tip="账号登录、手工 IP 与接入开关都在这里">
-                    <TextBlock Text="接入设置" FontSize="12" FontWeight="Normal" />
                 </Button>
             </StackPanel>
         </Grid>
 
-        <!-- 状态行：扫描结果 / 失败原因，与设置页同一句文案；缓存卡片已铺出来时后台刷新只在行首转个小圈 -->
+        <!-- 状态行：扫描结果 / 失败原因，与设置页同一句文案；缓存卡片已铺出来时后台刷新只在行首转个小圈并换一句正在扫描 -->
         <StackPanel Orientation="Horizontal" Spacing="8" Margin="2,0,0,0">
-            <Path Classes="Spinner" Classes.run="{Binding ShowThirdPartyRefreshing}"
-                  IsVisible="{Binding ShowThirdPartyRefreshing}"
-                  Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
-                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
-                  StrokeLineCap="Round" Data="{StaticResource GeoSpinner}" />
-            <TextBlock Text="{Binding ThirdPartyStatusText}" FontSize="11.5"
+            <ctl:LoadingSpinner Size="12" IsVisible="{Binding ShowThirdPartyRefreshing}"
+                  VerticalAlignment="Center"
+                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2" />
+            <TextBlock Text="{Binding ThirdPartyStatusLine}" FontSize="11.5"
                        Foreground="{DynamicResource Text3Brush}" TextTrimming="CharacterEllipsis" />
         </StackPanel>
 
@@ -79,11 +82,9 @@
         <StackPanel IsVisible="{Binding ShowThirdPartyPageLoading}"
                     HorizontalAlignment="Center" VerticalAlignment="Center"
                     Margin="0,120,0,120" Spacing="14">
-            <Path Classes="Spinner" Width="26" Height="26" Stretch="Uniform"
-                  HorizontalAlignment="Center"
-                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.4"
-                  StrokeLineCap="Round" Data="{StaticResource GeoSpinner}"
-                  Classes.run="{Binding ShowThirdPartyPageLoading}" />
+            <ctl:LoadingSpinner Size="26" HorizontalAlignment="Center"
+                  IsRunning="{Binding ShowThirdPartyPageLoading}"
+                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.4" />
             <TextBlock Classes="SecTitle" Margin="0" HorizontalAlignment="Center"
                        Text="正在扫描局域网中的第三方设备…" />
         </StackPanel>
@@ -116,7 +117,7 @@
         <views:EmptyState IsVisible="{Binding ShowThirdPartyPageEmpty}"
                           Icon="{StaticResource GeoWifi}"
                           Title="还没有第三方设备"
-                          Description="点右上角「接入设置」打开局域网接入并扫描，格力 / 美的 / 石头会自动出现在这里" />
+                          Description="点右上角「接入设置」扫描局域网；新扫到的格力 / 美的设备确认后才会出现在这里" />
         </StackPanel>
 
         <!-- 电网独立页：南网 / 国网账单、户号与登录管理 -->

@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
 
@@ -40,6 +41,13 @@ public partial class SettingsDialogView : UserControl
             // 切到 AI 分栏时跟随管家当前在用的服务商与模型
             if (idx == 5) vm.Ai.SyncFromActive();
         }
+    }
+
+    /// <summary>已移除设备里点「恢复」：把这台设备放回原来的房间。</summary>
+    private void OnRestoreDeletedDevice(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: MijiaDevice device } && DataContext is MainViewModel vm)
+            vm.RestoreDeletedDeviceCommand.Execute(device);
     }
 
     /// <summary>AI 分栏里的二级切换：Tag 即二级页序号（0 对话 / 1 绘画 / 2 语音），切进去先重读对应配置。</summary>
@@ -90,7 +98,7 @@ public partial class SettingsDialogView : UserControl
             vm.SelectUtilityAccount(id);
     }
 
-    /// <summary>账单明细内的板块切换：基本信息 / 逐日用电 / 月度账单 / 缴费记录。</summary>
+    /// <summary>账单明细内的板块切换：基本信息 / 逐日用电 / 年度账单。</summary>
     private void OnUtilityDetailClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
@@ -173,6 +181,57 @@ public partial class SettingsDialogView : UserControl
             : appearance.TextColorHex;
         var picked = await ColorPickerWindow.PickAsync(owner, initial);
         if (!string.IsNullOrWhiteSpace(picked)) appearance.PickTextColorCommand.Execute(picked);
+    }
+
+    /// <summary>主窗口外观预设色块：边框色 / 背景色两行共用同一模板；
+    /// 第一枚是主题默认色（点了回到跟随主题），其余靠 ForWindowBg 分派到各自命令。</summary>
+    private void OnWindowChromeSwatchClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string hex } button || DataContext is not MainViewModel vm) return;
+        if (button.DataContext is not ColorSwatch swatch) return;
+        if (swatch.ForWindowDefault)
+        {
+            if (swatch.ForWindowBg) vm.WindowChrome.FollowBgDefaultCommand.Execute(null);
+            else vm.WindowChrome.FollowBorderDefaultCommand.Execute(null);
+        }
+        else if (swatch.ForWindowBg)
+        {
+            vm.WindowChrome.PickBgColorCommand.Execute(hex);
+        }
+        else
+        {
+            vm.WindowChrome.PickBorderColorCommand.Execute(hex);
+        }
+    }
+
+    /// <summary>主窗口边框色自定义：走主色调同一套调色盘。</summary>
+    private async void OnWindowBorderCustomClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (owner is null) return;
+
+        var chrome = vm.WindowChrome;
+        var initial = string.IsNullOrWhiteSpace(chrome.BorderColorHex)
+            ? ThemeStore.DefaultBorderHex
+            : chrome.BorderColorHex;
+        var picked = await ColorPickerWindow.PickAsync(owner, initial);
+        if (!string.IsNullOrWhiteSpace(picked)) chrome.PickBorderColorCommand.Execute(picked);
+    }
+
+    /// <summary>毛玻璃背景色自定义：同一个调色盘。</summary>
+    private async void OnWindowBgCustomClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (owner is null) return;
+
+        var chrome = vm.WindowChrome;
+        var initial = string.IsNullOrWhiteSpace(chrome.BgColorHex)
+            ? ThemeStore.DefaultGlassBgHex
+            : chrome.BgColorHex;
+        var picked = await ColorPickerWindow.PickAsync(owner, initial);
+        if (!string.IsNullOrWhiteSpace(picked)) chrome.PickBgColorCommand.Execute(picked);
     }
 
     /// <summary>摄像头截图 / 录像的自定义保存目录：选中后立即生效，不用重启。</summary>

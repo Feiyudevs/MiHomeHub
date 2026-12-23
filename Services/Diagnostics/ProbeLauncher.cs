@@ -48,16 +48,16 @@ internal static class ProbeLauncher
                 return true;
             }
 
-            // --probe midea [--host=IP] [--seconds=3] [--power=on|off]：默认只读，产物 artifacts\probe\midea.json
+            // --probe midea [--host=IP] [--seconds=3] [--power=on|off] [--program=N] [--param1=N] [--param2=N]
+            //              [--waterlevel=N] [--start=on|off] [--ovenmode=0x2900 --temp=180 --minutes=10] [--raw=HEX]
+            // 默认只读，产物 artifacts\probe\midea.json
             if (brand.Equals("midea", StringComparison.OrdinalIgnoreCase))
             {
                 var hostArg = Array.Find(args, a => a.StartsWith("--host=", StringComparison.OrdinalIgnoreCase));
                 var host = hostArg?["--host=".Length..];
                 var secArg = Array.Find(args, a => a.StartsWith("--seconds=", StringComparison.OrdinalIgnoreCase));
                 var seconds = int.TryParse(secArg?["--seconds=".Length..], out var s) ? Math.Clamp(s, 1, 30) : 3;
-                var powerArg = Array.Find(args, a => a.StartsWith("--power=", StringComparison.OrdinalIgnoreCase));
-                var power = powerArg?["--power=".Length..];
-                MideaProbe.RunAsync(host, seconds, power).GetAwaiter().GetResult();
+                MideaProbe.RunAsync(host, seconds, args).GetAwaiter().GetResult();
                 return true;
             }
 

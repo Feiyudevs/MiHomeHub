@@ -37,15 +37,26 @@ public sealed class CameraAudioSource : IDisposable
     /// <summary>解出来交给下游的统一格式：16k / 16bit / 单声道小端。</summary>
     public const int SampleRate = 16000;
 
+    private readonly object _connGate = new();
+    private readonly ManualResetEventSlim _stopSignal = new(false);
     private TcpClient? _tcp;
     private CancellationTokenRegistration _abort;
     private NetworkStream? _stream;
     private Thread? _reader;
     private volatile bool _running;
+    private volatile bool _stopped;
     private string _session = "";
     private int _payloadType = -1;
     private OpusDecoder? _opus;
-    private readonly CameraAudioProcessor _dsp = new();
+    private CameraAudioProcessor _dsp = new();
+    private string _rtspUrl = "";
+    private string _streamName = "";
+    private CancellationToken _token;
+    private long _lastPayloadTick;
+
+    /// <summary>连着却多久收不到一个音轨包就判定断开（毫秒）：画面源重开流后旧连接常不再出音频。</summary>
+    private const int ReadTimeoutMs = 5000;
+    private const int StallMs = 6000;
 
     /// <summary>诊断用：设 MIHOMEHUB_CAM_AUDIO_RAW=1 可跳过清洗，录到设备原始声音做对比。</summary>
     private static readonly bool RawAudio = Environment.GetEnvironmentVariable("MIHOMEHUB_CAM_AUDIO_RAW") == "1";
@@ -80,21 +91,94 @@ public sealed class CameraAudioSource : IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            var uri = rtspUrl.TrimEnd('/') + "/" + Uri.EscapeDataString(streamName);
-            var hostPort = new Uri(rtspUrl);
-            _tcp = new TcpClient();
-            // 握手卡在读写上时只关本次的套接字，避免跨线程清空正在初始化的成员。
+            _rtspUrl = rtspUrl;
+            _streamName = streamName;
+            _token = token;
+            // 握手卡在读写上或停在重连等待里时只关本次的套接字、唤醒等待，避免跨线程清空正在初始化的成员。
             // 开播后也保留注册，延时恢复高清时必须一并断开旧音轨。
-            _abort = token.Register(_tcp.Dispose);
-            _tcp.Connect(hostPort.Host, hostPort.Port);
-            _tcp.NoDelay = true;
-            _stream = _tcp.GetStream();
+            _abort = token.Register(AbortWait);
+            if (!TryConnect(out error))
+            {
+                Dispose();
+                return false;
+            }
+
+            CameraAudioSource? previous = null;
+            var cancelled = false;
+            // 旧连接的 PLAY 响应可能晚于重连。检查取消和接管音轨必须和新连接串行。
+            lock (Active)
+            {
+                if (token.IsCancellationRequested || _stopped) cancelled = true;
+                else
+                {
+                    Active.TryGetValue(streamName, out previous);
+                    _running = true;
+                    _reader = new Thread(ReadLoop)
+                    {
+                        IsBackground = true,
+                        Name = "CameraAudio",
+                    };
+                    _registered = streamName;
+                    _reader.Start();
+                    Active[streamName] = this;
+                }
+            }
+            if (cancelled)
+            {
+                error = "已取消";
+                Dispose();
+                return false;
+            }
+            // 旧线程退出也要注销，不能持锁等待它。
+            if (previous != null && !ReferenceEquals(previous, this)) previous.Preempt();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Dispose();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 连上画面源并协商音频轨。首次连接与断线自动重连都走这里：
+    /// 每次重新 DESCRIBE / SETUP / PLAY，按最新 SDP 挑编码与负载类型（画面源重开流后负载类型可能变）。
+    /// </summary>
+    private bool TryConnect(out string error)
+    {
+        error = "";
+        try
+        {
+            if (_stopped || _token.IsCancellationRequested)
+            {
+                error = "已取消";
+                return false;
+            }
+            var uri = _rtspUrl.TrimEnd('/') + "/" + Uri.EscapeDataString(_streamName);
+            var hostPort = new Uri(_rtspUrl);
+            var tcp = new TcpClient();
+            lock (_connGate)
+            {
+                if (_stopped || _token.IsCancellationRequested)
+                {
+                    tcp.Dispose();
+                    error = "已取消";
+                    return false;
+                }
+                _tcp = tcp;
+            }
+            tcp.Connect(hostPort.Host, hostPort.Port);
+            tcp.NoDelay = true;
+            var stream = tcp.GetStream();
+            lock (_connGate) _stream = stream;
 
             if (Debug) Console.WriteLine($"[aud] DESCRIBE {uri}");
             var describe = Send($"DESCRIBE {uri} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n");
             if (Debug) Console.WriteLine($"[aud] desc: {describe[..Math.Min(40, describe.Length)]}");
             if (!describe.StartsWith("RTSP/1.0 200", StringComparison.Ordinal))
             {
+                CloseConnection();
                 error = "画面源不接受 RTSP 请求";
                 return false;
             }
@@ -103,6 +187,7 @@ public sealed class CameraAudioSource : IDisposable
             var audioIndex = sdp.IndexOf("m=audio", StringComparison.Ordinal);
             if (audioIndex < 0)
             {
+                CloseConnection();
                 error = "这台摄像机没有音频轨";
                 return false;
             }
@@ -110,14 +195,10 @@ public sealed class CameraAudioSource : IDisposable
             if (Debug) Console.WriteLine($"[aud] sdp<<{sdp.Replace("\r", " ").Replace("\n", " | ")}>>");
             if (!ParseAudioSdp(sdp, audioIndex, out var codec, out var clockRate, out var payloadType))
             {
+                CloseConnection();
                 error = "这台摄像机的音频编码不支持";
                 return false;
             }
-
-            Codec = codec;
-            ClockRate = clockRate;
-            _payloadType = payloadType;
-            if (codec == CameraAudioCodec.Opus) _opus = new OpusDecoder(SampleRate, 1);
 
             var control = "trackID=1";
             var ctrlAt = sdp.IndexOf("a=control:", audioIndex, StringComparison.Ordinal);
@@ -128,7 +209,7 @@ public sealed class CameraAudioSource : IDisposable
                 if (value.Length > 0 && value != "*") control = value;
             }
 
-            if (Debug) Console.WriteLine($"[aud] control={control} pt={_payloadType} codec={Codec}/{ClockRate}");
+            if (Debug) Console.WriteLine($"[aud] control={control} pt={payloadType} codec={codec}/{clockRate}");
             Thread.Sleep(120);
             var audioUri = uri + "/" + control;
             if (Debug) Console.WriteLine($"[aud] SETUP {audioUri}");
@@ -136,51 +217,45 @@ public sealed class CameraAudioSource : IDisposable
             if (Debug) Console.WriteLine($"[aud] setup: {setup[..Math.Min(40, setup.Length)]} {ReadHeaderValue(setup, "Transport")}");
             if (!setup.StartsWith("RTSP/1.0 200", StringComparison.Ordinal))
             {
+                CloseConnection();
                 error = "画面源拒绝了音频轨（SETUP 失败）";
                 return false;
             }
 
-            _session = ReadHeaderValue(setup, "Session");
-            if (_session.Length == 0)
+            var session = ReadHeaderValue(setup, "Session");
+            if (session.Length == 0)
             {
+                CloseConnection();
                 error = "画面源没有给出会话标识";
                 return false;
             }
-            var sessionId = _session.Split(';')[0].Trim();
+            var sessionId = session.Split(';')[0].Trim();
 
             if (Debug) Console.WriteLine($"[aud] PLAY session={sessionId}");
             var play = Send($"PLAY {uri} RTSP/1.0\r\nCSeq: 3\r\nSession: {sessionId}\r\nRange: npt=0.000-\r\n\r\n");
             if (Debug) Console.WriteLine($"[aud] play: {play[..Math.Min(40, play.Length)]}");
             if (!play.StartsWith("RTSP/1.0 200", StringComparison.Ordinal))
             {
+                CloseConnection();
                 error = "画面源拒绝了播放请求（PLAY 失败）";
                 return false;
             }
 
-            // 旧连接的 PLAY 响应可能晚于重连。检查取消和接管音轨必须和新连接串行。
-            CameraAudioSource? previous;
-            lock (Active)
-            {
-                token.ThrowIfCancellationRequested();
-                Active.TryGetValue(streamName, out previous);
-                _running = true;
-                _reader = new Thread(() => ReadLoop(sessionId))
-                {
-                    IsBackground = true,
-                    Name = "CameraAudio",
-                };
-                _registered = streamName;
-                _reader.Start();
-                Active[streamName] = this;
-            }
-            // 旧线程退出也要注销，不能持锁等待它。
-            if (previous != null && !ReferenceEquals(previous, this)) previous.Preempt();
+            Codec = codec;
+            ClockRate = clockRate;
+            _payloadType = payloadType;
+            _opus = codec == CameraAudioCodec.Opus ? new OpusDecoder(SampleRate, 1) : null;
+            _dsp = new CameraAudioProcessor();
+            _session = sessionId;
+            _lastPayloadTick = Environment.TickCount64;
+            // 画面源不再发音频包时靠读超时发现，免得线程一直干等
+            stream.ReadTimeout = ReadTimeoutMs;
             return true;
         }
         catch (Exception ex)
         {
             error = ex.Message;
-            Dispose();
+            CloseConnection();
             return false;
         }
     }
@@ -246,55 +321,118 @@ public sealed class CameraAudioSource : IDisposable
         return false;
     }
 
-    /// <summary>收 RTP 交织包：'$' + 通道 + 2 字节长度 + 数据；只认协商到的负载类型。</summary>
-    private void ReadLoop(string sessionId)
+    /// <summary>
+    /// 收包线程：先把当前连接读到断（或读到判定卡死），再自己重新协商一条音轨接着读。
+    /// 画面源重开流、上游换路后旧连接常常悄悄没了声音，不重连的话只能让用户手动关了再开。
+    /// </summary>
+    private void ReadLoop()
     {
         var buf = new byte[4096];
-        var acc = 0;
         try
         {
-            while (_running)
+            while (!_stopped && !_token.IsCancellationRequested)
             {
-                int n;
-                try
-                {
-                    n = _stream!.Read(buf, acc, buf.Length - acc);
-                }
-                catch
-                {
-                    break;
-                }
-                if (n <= 0) break;
-                acc += n;
+                ReadCurrent(buf);
+                if (_stopped || _token.IsCancellationRequested) break;
 
-                while (acc >= 4 && buf[0] == 0x24 /* '$' */)
-                {
-                    var length = (buf[2] << 8) | buf[3];
-                    if (acc < 4 + length) break;
-
-                    if (length >= 12)
-                    {
-                        var payload = DecodeRtp(buf, 4, length, _payloadType);
-                        if (payload != null)
-                        {
-                            // 这里出来的都是原始麦克风声音：先剪掉低频轰鸣、稳住电平，再交给播放与录音
-                            if (!RawAudio) _dsp.Process(payload);
-                            Pcm?.Invoke(payload);
-                        }
-                    }
-
-                    Buffer.BlockCopy(buf, 4 + length, buf, 0, acc - 4 - length);
-                    acc -= 4 + length;
-                }
-
-                // 缓冲里剩的不是交织包（多半是 RTSP 的保活响应），直接清掉重新对齐
-                if (acc > buf.Length - 1) acc = 0;
+                _running = false;
+                CloseConnection();
+                CameraOpenLog.Write($"声音通道断开，准备重连（{_streamName}）");
+                if (!Reconnect()) break;
+                _running = true;
+                CameraOpenLog.Write($"声音通道已重连（{_streamName}）");
             }
         }
         finally
         {
             _running = false;
             Unregister();
+        }
+    }
+
+    /// <summary>当前连接读到断开为止：EOF / 读超时 / 久无音轨包都算断开。</summary>
+    private void ReadCurrent(byte[] buf)
+    {
+        var acc = 0;
+        while (!_stopped && !_token.IsCancellationRequested)
+        {
+            int n;
+            try
+            {
+                n = _stream!.Read(buf, acc, buf.Length - acc);
+            }
+            catch
+            {
+                // 读超时（不再有音频包）或套接字被关：都按断开处理，交给外层重连
+                return;
+            }
+            if (n <= 0) return;
+            acc += n;
+
+            while (acc >= 4 && buf[0] == 0x24 /* '$' */)
+            {
+                var length = (buf[2] << 8) | buf[3];
+                if (acc < 4 + length) break;
+
+                if (length >= 12)
+                {
+                    var payload = DecodeRtp(buf, 4, length, _payloadType);
+                    if (payload != null)
+                    {
+                        _lastPayloadTick = Environment.TickCount64;
+                        // 这里出来的都是原始麦克风声音：先剪掉低频轰鸣、稳住电平，再交给播放与录音
+                        if (!RawAudio) _dsp.Process(payload);
+                        Pcm?.Invoke(payload);
+                    }
+                }
+
+                Buffer.BlockCopy(buf, 4 + length, buf, 0, acc - 4 - length);
+                acc -= 4 + length;
+            }
+
+            // 缓冲里剩的不是交织包（多半是 RTSP 的保活响应）：找下一个包头的起点重新对齐
+            if (acc > 0 && buf[0] != 0x24)
+            {
+                var next = Array.IndexOf(buf, (byte)0x24, 0, acc);
+                if (next < 0) acc = 0;
+                else
+                {
+                    Buffer.BlockCopy(buf, next, buf, 0, acc - next);
+                    acc -= next;
+                }
+            }
+
+            // 一直有数据进来却解不出音轨（上游换了负载类型 / 音轨停了）：也算断开，重新协商 SDP
+            if (Environment.TickCount64 - _lastPayloadTick > StallMs) return;
+        }
+    }
+
+    /// <summary>断线后按退避自动重连，直到接上、被停掉、被别处顶掉或所属点播结束。</summary>
+    private bool Reconnect()
+    {
+        int[] waits = { 300, 700, 1500, 3000 };
+        for (var attempt = 0; !_stopped && !_token.IsCancellationRequested; attempt++)
+        {
+            if (!StillActive()) return false;
+            if (_stopSignal.Wait(waits[Math.Min(attempt, waits.Length - 1)])) return false;
+            if (_stopped || _token.IsCancellationRequested) return false;
+            if (TryConnect(out var error))
+            {
+                if (Debug) Console.WriteLine($"[aud] 已重连 {_streamName}");
+                return true;
+            }
+            if (Debug) Console.WriteLine($"[aud] 重连失败：{error}");
+        }
+        return false;
+    }
+
+    /// <summary>这条音轨还是这台设备当前登记的那一条：重连前确认没被别处接管。</summary>
+    private bool StillActive()
+    {
+        lock (Active)
+        {
+            var key = _registered;
+            return key != null && Active.TryGetValue(key, out var current) && ReferenceEquals(current, this);
         }
     }
 
@@ -438,11 +576,34 @@ public sealed class CameraAudioSource : IDisposable
 
     private void Preempt()
     {
+        // 已经被取消 / 主动停掉的那条只是还没来得及注销，不用再让主人收 UI（否则会把刚接上的新音轨又关掉）
+        var wasActive = !_stopped;
         Stop();
+        if (!wasActive) return;
         try { Preempted?.Invoke(); }
         catch
         {
             // 主人那边收 UI 失败不影响这边
+        }
+    }
+
+    /// <summary>取消（换档 / 停播）时立刻断开当前连接并结束自动重连。</summary>
+    private void AbortWait()
+    {
+        _stopped = true;
+        _running = false;
+        try { _stopSignal.Set(); } catch { /* 已释放 */ }
+        CloseConnection();
+    }
+
+    private void CloseConnection()
+    {
+        lock (_connGate)
+        {
+            try { _stream?.Close(); } catch { /* 套接字可能已关 */ }
+            try { _tcp?.Close(); } catch { /* 套接字可能已关 */ }
+            _stream = null;
+            _tcp = null;
         }
     }
 
@@ -523,13 +684,19 @@ public sealed class CameraAudioSource : IDisposable
 
     public void Stop()
     {
-        _abort.Dispose();
+        _stopped = true;
         _running = false;
-        try { _stream?.Close(); } catch { }
-        try { _tcp?.Close(); } catch { }
-        _stream = null;
-        _tcp = null;
-        try { if (_reader is { IsAlive: true }) _reader.Join(300); } catch { }
+        try { _abort.Dispose(); } catch { /* 已释放 */ }
+        try { _stopSignal.Set(); } catch { /* 已释放 */ }
+        CloseConnection();
+        try
+        {
+            if (_reader is { IsAlive: true } reader && !ReferenceEquals(Thread.CurrentThread, reader)) reader.Join(400);
+        }
+        catch
+        {
+            // 线程已退出
+        }
         _reader = null;
         Unregister();
         _session = "";

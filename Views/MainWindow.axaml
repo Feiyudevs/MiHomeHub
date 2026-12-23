@@ -23,6 +23,7 @@
     
     
     xmlns:svc="clr-namespace:MiHomeHub.Services"
+    xmlns:bconv="clr-namespace:Avalonia.Data.Converters;assembly=Avalonia.Base"
         x:Class="MiHomeHub.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Title="MiHomeHub"
@@ -76,7 +77,7 @@
       <DataTemplate x:Key="MainWindowUiTemplate" x:DataType="vm:MainViewModel">
     <Grid RowDefinitions="60,*">
         <!-- ================= 标题栏 60（§8.1） ================= -->
-        <Grid Grid.Row="0" x:Name="TitleBar" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto"
+        <Grid Grid.Row="0" x:Name="TitleBar" Classes="TitleBar" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto"
               Background="Transparent" Margin="16,0,12,0"
               PointerPressed="OnTitleBarPressed">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
@@ -122,21 +123,33 @@
                                     <Image Source="{Binding AccountAvatar}" Stretch="UniformToFill" />
                                 </Border>
                             </Panel>
-                            <TextBlock Text="{Binding HomeName}" FontSize="12"
+                            <TextBlock Classes="CapLabel" Text="{Binding HomeName}" FontSize="12"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                        MaxWidth="120" />
-                            <!-- 绿点只在已登录时出现；未登录状态由右侧「登录」表达 -->
+                            <!-- 绿点只在已登录时出现；未登录状态由右侧「登录」表达；标题栏收成图标时一起收起 -->
                             <Ellipse Width="5" Height="5" VerticalAlignment="Center"
-                                     Fill="{DynamicResource GreenBrush}"
-                                     IsVisible="{Binding IsLoggedIn}" />
+                                     Fill="{DynamicResource GreenBrush}">
+                                <Ellipse.IsVisible>
+                                    <MultiBinding Converter="{x:Static bconv:BoolConverters.And}">
+                                        <Binding Path="IsLoggedIn" />
+                                        <Binding Path="!TitleBarCompact" />
+                                    </MultiBinding>
+                                </Ellipse.IsVisible>
+                            </Ellipse>
                             <!-- 仅多家庭时显示下拉箭头；几何包围盒 12:6，视口按同比例给 8:4 并 Fill，
-                                 否则 Uniform 缩放后箭头整体偏上，和旁边文字对不齐 -->
+                                 否则 Uniform 缩放后箭头整体偏上，和旁边文字对不齐；标题栏收成图标时一起收起 -->
                             <Path Width="8" Height="4" Stretch="Fill" Margin="1,0,0,0"
                                   VerticalAlignment="Center"
                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                   StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
-                                  Data="M6 9 L12 15 L18 9"
-                                  IsVisible="{Binding CanSwitchHome}" />
+                                  Data="M6 9 L12 15 L18 9">
+                                <Path.IsVisible>
+                                    <MultiBinding Converter="{x:Static bconv:BoolConverters.And}">
+                                        <Binding Path="CanSwitchHome" />
+                                        <Binding Path="!TitleBarCompact" />
+                                    </MultiBinding>
+                                </Path.IsVisible>
+                            </Path>
                         </StackPanel>
                     </Button>
                     <Border Width="1" Height="12" Margin="2,0" VerticalAlignment="Center"
@@ -158,6 +171,7 @@
                 <Button x:Name="XiaoAiBtn" Classes="XiaoAiCapsule"
                         Classes.open="{Binding IsVoiceOpen}"
                         IsVisible="{Binding HasSpeaker}"
+                        ctl:ChipEnter.Enabled="True"
                         Command="{Binding ToggleVoiceCommand}" ToolTip.Tip="小爱语音指令">
                     <!-- 左端柔光层固定底图、只过渡透明度；图标取本胶囊各自的强调色，文字与描边同色相 -->
                     <Grid>
@@ -166,7 +180,7 @@
                                     HorizontalAlignment="Center" VerticalAlignment="Center">
                             <ctl:VoiceBars Width="16" Height="14" VerticalAlignment="Center"
                                            BarBrush="{DynamicResource XiaoAiCapsuleAccentBrush}" />
-                            <TextBlock Text="小爱同学" VerticalAlignment="Center" />
+                            <TextBlock Classes="CapLabel" Text="小爱同学" VerticalAlignment="Center" />
                         </StackPanel>
                     </Grid>
                 </Button>
@@ -175,6 +189,7 @@
                         Classes.open="{Binding IsMusicOpen}"
                         Classes.playing="{Binding MediaIsPlaying}"
                         IsVisible="{Binding HasSpeaker}"
+                        ctl:ChipEnter.Enabled="True"
                         Command="{Binding ToggleMusicCommand}" ToolTip.Tip="音箱播放控制">
                     <Grid>
                         <Border Classes="CapTint Music" />
@@ -187,8 +202,14 @@
                                       Data="{StaticResource GeoMusic}" />
                             </Panel>
                         </Viewbox>
-                        <TextBlock Text="音乐" VerticalAlignment="Center" Margin="2,0"
-                                   IsVisible="{Binding !MediaIsPlaying}" />
+                        <TextBlock Text="音乐" VerticalAlignment="Center" Margin="2,0">
+                            <TextBlock.IsVisible>
+                                <MultiBinding Converter="{x:Static bconv:BoolConverters.And}">
+                                    <Binding Path="!MediaIsPlaying" />
+                                    <Binding Path="!TitleBarCompact" />
+                                </MultiBinding>
+                            </TextBlock.IsVisible>
+                        </TextBlock>
                         <StackPanel Orientation="Horizontal" Spacing="1"
                                     IsVisible="{Binding MediaIsPlaying}">
                             <Button Classes="CapBtn" ToolTip.Tip="上一曲"
@@ -237,12 +258,10 @@
                           StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
                           Data="{StaticResource GeoRefresh}"
                           IsVisible="{Binding !IsLoading}" />
-                    <Path Classes="Spinner" Width="14" Height="14" Stretch="Uniform"
+                    <ctl:LoadingSpinner Size="14"
                           HorizontalAlignment="Center" VerticalAlignment="Center"
                           Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.6"
-                          StrokeLineCap="Round"
-                          Data="{StaticResource GeoSpinner}"
-                          Classes.run="{Binding IsLoading}"
+                          IsRunning="{Binding IsLoading}"
                           IsVisible="{Binding IsLoading}" />
                 </Panel>
             </Button>
@@ -288,7 +307,7 @@
                     <Ellipse Width="6" Height="6" VerticalAlignment="Center"
                              Fill="{DynamicResource Accent2Brush}" />
                     <TextBlock Classes="UpdateBannerText" Text="{Binding UpdateBannerText}"
-                               MaxWidth="200" TextTrimming="CharacterEllipsis" />
+                               TextTrimming="CharacterEllipsis" />
                     <Button Classes="UpdateBannerLink" Content="查看详情"
                             Command="{Binding OpenUpdateDetailsCommand}" />
                     <Button Classes="UpdateBannerClose" Command="{Binding DismissUpdateBannerCommand}"
@@ -307,6 +326,7 @@
 <!-- AI 入口：彩色胶囊（暖金色柔光），排在 3D Home 左侧；点开独立面板，Ctrl+K 同效 -->
                 <Button Classes="AiCapsule" Margin="0,0,8,0"
                         IsVisible="{Binding DeveloperEntriesVisible}"
+                        ctl:ChipEnter.Enabled="True"
                         Command="{Binding OpenAiChatCommand}" ToolTip.Tip="AI 小爱管家 · Ctrl+K">
                     <Grid>
                         <Border Classes="CapTint Ai" />
@@ -316,7 +336,7 @@
                                   Fill="{DynamicResource AiCapsuleAccentBrush}"
                                   VerticalAlignment="Center"
                                   Data="M12 1.6 C12.9 7.7 16.3 11.1 22.4 12 C16.3 12.9 12.9 16.3 12 22.4 C11.1 16.3 7.7 12.9 1.6 12 C7.7 11.1 11.1 7.7 12 1.6 Z" />
-                            <TextBlock Text="AI 小爱管家" VerticalAlignment="Center" />
+                            <TextBlock Classes="CapLabel" Text="AI 小爱管家" VerticalAlignment="Center" />
                             <ContentControl Classes="DevBadge" VerticalAlignment="Center" />
                         </StackPanel>
                     </Grid>
@@ -325,6 +345,7 @@
                      比纯图标钮更好认；主色只落在房子图标上，悬停再提亮文字 -->
                 <Button Classes="Home3DCapsule" Margin="0,0,6,0" Click="OnOpenFloorPlan"
                         IsVisible="{Binding DeveloperEntriesVisible}"
+                        ctl:ChipEnter.Enabled="True"
                         ToolTip.Tip="3D 户型总览">
                     <Grid>
                         <Border Classes="CapTint Home3D" />
@@ -337,7 +358,7 @@
                                           Data="{StaticResource GeoHome}" />
                                 </Panel>
                             </Viewbox>
-                            <TextBlock Text="3D Home" VerticalAlignment="Center" />
+                            <TextBlock Classes="CapLabel" Text="3D Home" VerticalAlignment="Center" />
                             <ContentControl Classes="DevBadge" VerticalAlignment="Center" />
                         </StackPanel>
                     </Grid>
@@ -491,7 +512,7 @@
                          跟随「卡片阴影」总开关：阴影关掉时连这层光晕一起收掉，界面彻底走扁平，
                          不会出现「卡片没投影、背景还在发光」的半吊子观感。 -->
                     <Panel x:Name="AmbientGlow" IsHitTestVisible="False"
-                           IsVisible="{Binding CardShadow}">
+                           IsVisible="{Binding DesktopAppearance.CardShadow}">
                         <Border Width="560" Height="520" HorizontalAlignment="Left" VerticalAlignment="Top"
                                 Margin="-190,-210,0,0">
                             <Border.Background>

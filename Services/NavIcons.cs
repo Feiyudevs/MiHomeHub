@@ -18,7 +18,7 @@ public static class NavIcons
     public static readonly HashSet<string> Glass = new()
     {
         "home", "scene", "hotkey", "thirdparty", "house", "sofa", "bed", "pot", "dining", "shower", "sink", "washer",
-        "book", "window", "hanger", "screen", "plant", "door", "box", "cup",
+        "book", "window", "balcony", "room", "hanger", "screen", "plant", "door", "box", "cup",
         "tub", "stairs", "dumbbell", "car"
     };
 
@@ -40,6 +40,10 @@ public static class NavIcons
         ["sink"] = "M3.5 10.5 H20.5 V12.6 A4.4 4.4 0 0 1 16.1 17 H7.9 A4.4 4.4 0 0 1 3.5 12.6 Z M9 17 V20.5 M15 17 V20.5 M12 10.5 V6 A2 2 0 0 1 16 6 V7.5",
         ["door"] = "M6 20.5 V5 A1.5 1.5 0 0 1 7.5 3.5 H16.5 A1.5 1.5 0 0 1 18 5 V20.5 M4 20.5 H20 M14.6 12 V12.1",
         ["window"] = "M4.5 4 H19.5 A1.5 1.5 0 0 1 21 5.5 V18.5 A1.5 1.5 0 0 1 19.5 20 H4.5 A1.5 1.5 0 0 1 3 18.5 V5.5 A1.5 1.5 0 0 1 4.5 4 Z M3 12 H21 M12 4 V20",
+        // 阳台：栏杆 + 顶上的花箱，和四格窗一眼分开
+        ["balcony"] = "M3,9.2 H21 M3,20 H21 M4.5,9.2 V20 M19.5,9.2 V20 M9.2,9.2 V20 M14.8,9.2 V20 M5.2,9.2 V6.2 A1.1,1.1 0 0 1 6.3,5.1 H8.1 A1.1,1.1 0 0 1 9.2,6.2 V9.2 M7.2,5.1 C6.7,3.4 5.4,2.8 3.9,3.1 C3.9,4.8 5.2,5.6 7.2,5.1 M7.2,5.1 C7.5,3.9 8.4,3.4 9.7,3.6",
+        // 通用房间：方框留一道门洞，认不出具体空间时的默认图标
+        ["room"] = "M5,3.5 H19 A2.5,2.5 0 0 1 21.5,6 V18 A2.5,2.5 0 0 1 19,20.5 H13.5 V17 H10.5 V20.5 H5 A2.5,2.5 0 0 1 2.5,18 V6 A2.5,2.5 0 0 1 5,3.5 Z",
         ["stairs"] = "M4 20 H8 V16 H12 V12 H16 V8 H20",
         ["hanger"] = "M12 7.4 V5.6 C12 4.2 13.1 3.6 14 4.4 M12 7.4 L4 14 A1.6 1.6 0 0 0 5 17 H19 A1.6 1.6 0 0 0 20 14 L12 7.4",
         ["box"] = "M3.8 8.2 L12 4 L20.2 8.2 V15.8 L12 20 L3.8 15.8 Z M3.8 8.2 L12 12.4 L20.2 8.2 M12 12.4 V20",

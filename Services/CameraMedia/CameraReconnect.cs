@@ -22,10 +22,13 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
     public CameraVideoDecoder? Decoder => _decoder;
     public CancellationToken ActiveToken { get; private set; } = new(canceled: true);
 
-    public required Action<byte[], int, int, CancellationToken> FrameReady { get; init; }
+    /// <summary>交出一帧 BGRA，返回一块给解码线程下一帧继续写的缓冲（界面直接拿走这帧，不再另拷一遍）。</summary>
+    public required Func<byte[], int, int, CancellationToken, byte[]> FrameReady { get; init; }
     public required Action<bool, CancellationToken> LinkChanged { get; init; }
     public Action<string, CancellationToken>? BadgeChanged { get; init; }
     public Action<CancellationToken>? StartAudio { get; init; }
+    /// <summary>小画面降帧：传给解码器，跳过中间帧的 YUV→BGRA 转换（见 <see cref="CameraVideoDecoder.MinFrameIntervalMs"/>）。</summary>
+    public int MinFrameIntervalMs { get; init; }
     internal Action<CancellationToken>? BeforeRemoteOpen { get; init; }
     public required Action<string, CameraNetDiagnostics.CameraDiagnosis?> OpenFailed { get; init; }
     public required Action<CameraStreamFailure> Broken { get; init; }
@@ -123,6 +126,7 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
             BeforeRemoteOpen = BeforeRemoteOpen,
             BeforeQualityReopen = EndAudio,
             SharedQuality = quality,
+            MinFrameIntervalMs = MinFrameIntervalMs,
         };
         // 先挂中断再开流，用户关窗时无需等完 HTTP 超时。
         using var abort = token.Register(decoder.Abort);
@@ -161,20 +165,21 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
     private void DecodeFrames(CameraVideoDecoder decoder, CancellationToken active, long openStarted)
     {
         var lan = new CameraLanProbe(value => LinkChanged(value, active));
-        var bgra = new byte[Math.Max(1, decoder.Width * decoder.Height * 4)];
+        var scratch = new byte[Math.Max(1, decoder.Width * decoder.Height * 4)];
         var frames = 0;
         var window = Environment.TickCount64;
 
-        while (!active.IsCancellationRequested && decoder.TryReadFrame(ref bgra, active))
+        while (!active.IsCancellationRequested && decoder.TryReadFrame(ref scratch, active))
         {
             var w = decoder.Width;
             var h = decoder.Height;
             if (active.IsCancellationRequested) break;
-            if (w <= 0 || h <= 0 || (long)w * h * 4 > bgra.Length) continue;
+            if (w <= 0 || h <= 0 || (long)w * h * 4 > scratch.Length) continue;
 
             var now = Environment.TickCount64;
             _budget.OnFrame(now);
-            FrameReady(bgra, w, h, active);
+            // 这一帧连同缓冲交给界面，换回上一帧腾出来的那块继续写：省掉一次整帧拷贝（双缓冲交接）。
+            scratch = FrameReady(scratch, w, h, active);
             if (_audio == null)
             {
                 _audio = CancellationTokenSource.CreateLinkedTokenSource(active);

@@ -447,8 +447,8 @@
 
         <!-- 画面：圆角黑底，16:9 居中，满宽不出黑边；底下留给底部按钮条 -->
         <Border x:Name="StageBorder" Grid.Row="1" Margin="20,0,20,12" CornerRadius="16" ClipToBounds="True"
+                Classes="CamStage" Classes.play="{Binding IsCameraLive}"
                 IsVisible="{Binding !IsReview}"
-                Background="{DynamicResource CamStageBrush}" BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1"
                 PointerEntered="OnStagePointerEntered" PointerExited="OnStagePointerExited">
             <Panel>
                 <ctl:AspectRatioBox Ratio="1.7777" VerticalAlignment="Center">

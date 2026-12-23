@@ -80,37 +80,40 @@ public sealed partial class RoomChip : ObservableObject
             return "sink";
         if (Has(name, "洗衣"))
             return "washer";
-        if (Has(name, "厨"))
+        if (Has(name, "厨", "灶"))
             return "pot";
         if (Has(name, "餐"))
             return "dining";
         if (Has(name, "茶"))
             return "cup";
-        if (Has(name, "客厅", "起居"))
+        if (Has(name, "客厅", "起居", "会客", "大厅"))
             return "sofa";
         if (Has(name, "书", "阅读", "办公", "学习"))
             return "book";
-        if (Has(name, "卧", "儿童房", "老人房", "客房", "保姆房", "婴儿房", "睡"))
+        if (Has(name, "卧", "儿童房", "小孩房", "男孩", "女孩", "宝宝", "亲子", "老人房", "客房", "保姆", "婴儿房", "睡"))
             return "bed";
-        if (Has(name, "阳台", "露台", "飘窗", "窗"))
+        if (Has(name, "阳台", "露台", "阳光房"))
+            return "balcony";
+        if (Has(name, "飘窗", "窗"))
             return "window";
         if (Has(name, "衣帽", "更衣", "衣柜", "衣橱"))
             return "hanger";
-        if (Has(name, "储", "杂", "仓库", "设备间", "机房", "配电"))
+        if (Has(name, "储", "杂", "仓库", "家政", "设备间", "机房", "配电"))
             return "box";
-        if (Has(name, "影音", "影院", "娱乐", "游戏", "视听"))
+        if (Has(name, "影音", "影院", "娱乐", "游戏", "视听", "电竞", "直播"))
             return "screen";
         if (Has(name, "健身", "运动", "瑜伽"))
             return "dumbbell";
-        if (Has(name, "车库", "车位"))
+        if (Has(name, "车库", "车位", "停车"))
             return "car";
-        if (Has(name, "花园", "庭院", "院子", "菜园"))
+        if (Has(name, "花园", "庭院", "院子", "菜园", "天井", "中庭"))
             return "plant";
-        if (Has(name, "楼梯"))
+        if (Has(name, "楼梯", "台阶", "阁楼", "夹层", "地下室"))
             return "stairs";
-        if (Has(name, "玄关", "门厅", "门口", "入户", "走廊", "过道"))
+        if (Has(name, "玄关", "门厅", "门口", "入户", "走廊", "过道", "前厅", "门廊", "门斗", "过厅"))
             return "door";
-        return "house";
+        // 认不出具体空间时给通用房间图标，别和「全屋」的房子混在一起
+        return "room";
     }
 
     private static bool Has(string name, params string[] keys) =>
@@ -702,14 +705,18 @@ public sealed partial class TrendCardOptionItem : ObservableObject
 
     public TrendCardOptionItem(string key, string title, string desc,
         Action<TrendCardOptionItem>? onToggled = null,
-        Action<TrendCardOptionItem>? onDesktopToggled = null)
+        Action<TrendCardOptionItem>? onDesktopToggled = null,
+        string? missingText = null)
     {
         Key = key;
         Title = title;
         Desc = desc;
         _onToggled = onToggled;
         _onDesktopToggled = onDesktopToggled;
+        _missingText = missingText;
     }
+
+    private readonly string? _missingText;
 
     /// <summary>设置里认的键：temp / hum / power / water / gas / tds。</summary>
     public string Key { get; }
@@ -722,7 +729,10 @@ public sealed partial class TrendCardOptionItem : ObservableObject
     /// <summary>家里有没有能给这张卡提供读数的设备；没有也照样铺，首页和桌面都显示示例数据。</summary>
     [ObservableProperty] private bool _hasDevice;
 
-    /// <summary>弹窗里据此在卡下留一句「暂无设备 · 显示示例数据」。</summary>
+    /// <summary>弹窗里据此在卡下留一句说明：设备卡是「暂无设备 · 显示示例数据」，电网卡是「未登录电网 · 显示示例数据」。</summary>
+    public string MissingText => _missingText ?? "暂无设备 · 显示示例数据";
+
+    /// <summary>没有对应设备 / 账号时提示一句：此时卡片铺的是示例数据。</summary>
     public bool IsMissingDevice => !HasDevice;
 
     partial void OnHasDeviceChanged(bool value) => OnPropertyChanged(nameof(IsMissingDevice));

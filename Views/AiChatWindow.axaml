@@ -190,6 +190,39 @@
         <Style Selector="Button.BarBtn:pointerover /template/ Border#Hov">
             <Setter Property="Opacity" Value="1" />
         </Style>
+        <!-- 输入框旁技能浮层里的技能行：整行可点，悬停只淡入固定色覆盖层 -->
+        <Style Selector="Button.SkillPick">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Panel>
+                        <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                                Background="{TemplateBinding Background}" />
+                        <Border Name="Hov" CornerRadius="{TemplateBinding CornerRadius}"
+                                Background="#0AFFFFFF" Opacity="0" />
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          Margin="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="Stretch"
+                                          VerticalContentAlignment="Center" />
+                    </Panel>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.SkillPick:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.SkillPick:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
         <!-- 这扇窗的标题栏更紧：36 高收到 28，右上角不再是一排大块头 -->
         <Style Selector="Button.HeaderAct">
             <Setter Property="Height" Value="26" />
@@ -745,6 +778,7 @@
         <StreamGeometry x:Key="GeoHistTrash">M5,7 H19 M9.5,7 V5.4 A1.4,1.4 0 0 1 10.9,4 H13.1 A1.4,1.4 0 0 1 14.5,5.4 V7 M7.2,7 L8,19.2 A1.6,1.6 0 0 0 9.6,20.8 H14.4 A1.6,1.6 0 0 0 16,19.2 L16.8,7 M10.2,10.5 V17 M13.8,10.5 V17</StreamGeometry>
         <!-- 复制：两页错开的纸（消息悬停操作条用，其余沿用 Icons.axaml 的 GeoPencil / GeoRefresh） -->
         <StreamGeometry x:Key="GeoCopy">M11,9 H19 A2,2 0 0 1 21,11 V19 A2,2 0 0 1 19,21 H11 A2,2 0 0 1 9,19 V11 A2,2 0 0 1 11,9 Z M5,15 H4 A2,2 0 0 1 2,13 V4 A2,2 0 0 1 4,2 H13 A2,2 0 0 1 15,4 V5</StreamGeometry>
+        <StreamGeometry x:Key="GeoSkill">M12,3.5 L14.2,9.8 L20.5,12 L14.2,14.2 L12,20.5 L9.8,14.2 L3.5,12 L9.8,9.8 Z</StreamGeometry>
 
         <!-- 能力清单每一节的正文：一排标题胶囊流式折行，点哪枚就在下方展开那枚的说明 -->
         <DataTemplate x:Key="CapSectionBody" x:DataType="vm:AiCapabilitySectionVm">
@@ -850,7 +884,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="2">
                         <Button Classes="HeaderAct HeadIcon" Command="{Binding NewChatCommand}"
                                 ToolTip.Tip="{Binding NewActionTip}">
-                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                            <Viewbox Width="16" Height="16" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
@@ -863,7 +897,7 @@
                                 IsVisible="{Binding CanClearCurrent}"
                                 IsEnabled="{Binding !IsHistoryOpen}"
                                 ToolTip.Tip="{Binding ClearActionTip}">
-                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                            <Viewbox Width="16" Height="16" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
@@ -876,7 +910,7 @@
 
                     <!-- 设置：两个工作区共用同一枚，按当前页分流到对话模型 / 绘图模型设置，顶部还能切到语音识别与AI能力 -->
                     <Button Classes="HeaderAct HeadIcon" Command="{Binding OpenModelSettingsCommand}" ToolTip.Tip="管家设置">
-                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                        <Viewbox Width="16" Height="16" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
                                 <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
@@ -887,7 +921,7 @@
                     </Button>
                     <Button Classes="HeaderAct HeadIcon" Classes.pin="{Binding IsPinned}"
                             Command="{Binding TogglePinCommand}" ToolTip.Tip="置顶 / 放回">
-                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                        <Viewbox Width="16" Height="16" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
                                 <Path StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
@@ -964,7 +998,7 @@
                                 </Border>
 
                                 <StackPanel Spacing="4">
-                                    <TextBlock Text="问设备、问场景" FontSize="16" FontWeight="SemiBold"
+                                    <TextBlock Text="聊点什么，或者问家里" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextBrush}"
                                                HorizontalAlignment="Center" />
                                     <TextBlock Text="说一句话，或者点一个示例" FontSize="11.5"
@@ -1006,6 +1040,78 @@
                         </Border>
                     </Panel>
 
+<Panel IsVisible="{Binding ShowFloorPlanWelcome}" Margin="24,0,24,0">
+                        <Border VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                                Padding="26,24" CornerRadius="18"
+                                Background="{DynamicResource SearchBgBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                            <StackPanel Spacing="11" HorizontalAlignment="Stretch">
+                                <Border Width="62" Height="62" CornerRadius="20" HorizontalAlignment="Center"
+                                        Background="{DynamicResource AccentSoftBrush}">
+                                    <Viewbox Width="25" Height="25" Stretch="Uniform"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Stroke="{DynamicResource Accent2Brush}"
+                                                  Data="{StaticResource GeoLog}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="3D Home 户型助手" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock Text="上传一张户型图生成新方案，或直接说要怎么改" FontSize="11.5"
+                                               Foreground="{DynamicResource Text3Brush}"
+                                               HorizontalAlignment="Center" />
+                                </StackPanel>
+
+                                <Button Classes="AiChip" Padding="16,9" HorizontalAlignment="Center"
+                                        Click="OnAttachImage"
+                                        IsEnabled="{Binding CanAddImage}"
+                                        ToolTip.Tip="{Binding AttachHint}" ToolTip.ShowOnDisabled="True">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Viewbox Width="15" Height="15" Stretch="Uniform" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      Data="M3,5 H21 V19 H3 Z M3.5,16 L9,10.5 L13.5,15 L17,11.5 L20.5,15" />
+                                            </Panel>
+                                        </Viewbox>
+                                        <TextBlock Text="上传户型图" FontSize="12" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
+                                <ItemsControl ItemsSource="{Binding FloorPlanSuggestions}" Margin="0,2,0,0">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Spacing="7" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:AiSuggestion">
+                                            <Button Classes="AiChip" Padding="10,7"
+                                                    HorizontalAlignment="Center"
+                                                    HorizontalContentAlignment="Center"
+                                                    Command="{Binding $parent[Window].((vm:AiChatVm)DataContext).UseSuggestionCommand}"
+                                                    CommandParameter="{Binding Text}">
+                                                <TextBlock Text="{Binding Text}" TextWrapping="NoWrap"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           TextAlignment="Center" FontSize="11.5" />
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <TextBlock Text="点「上传户型图」选图（也可直接粘贴截图），识别后会生成新方案并在户型编辑器里打开；&#x0A;已有方案时点上面的示例或直接说要怎么改，结果写回编辑器，可 Ctrl+Z 撤销。"
+                                           FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           HorizontalAlignment="Center" TextAlignment="Center"
+                                           TextWrapping="Wrap" LineHeight="18" />
+                            </StackPanel>
+                        </Border>
+                    </Panel>
+
 <Panel IsVisible="{Binding ShowDrawWelcome}" Margin="24,0,24,0">
                         <Border VerticalAlignment="Center" HorizontalAlignment="Stretch"
                                 Padding="26,24" CornerRadius="18"
@@ -1032,23 +1138,6 @@
                                                Foreground="{DynamicResource Text3Brush}"
                                                HorizontalAlignment="Center" />
                                 </StackPanel>
-
-                                <!-- 还没填 Key：就地把入口摆出来，不用等到点生成才被拦 -->
-                                <Border IsVisible="{Binding Draw.NeedsKey}" HorizontalAlignment="Center"
-                                        Background="{DynamicResource AmberSoftBrush}"
-                                        BorderBrush="{DynamicResource AmberBrush}" BorderThickness="1"
-                                        CornerRadius="10" Padding="12,4,6,4">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Ellipse Width="6" Height="6" Fill="{DynamicResource AmberBrush}"
-                                                 VerticalAlignment="Center" />
-                                        <TextBlock Text="当前模型还没填 Key" FontSize="11"
-                                                   Foreground="{DynamicResource AmberTextBrush}"
-                                                   VerticalAlignment="Center" />
-                                        <Button Content="去配置" Classes="HeaderAct" Height="24" MinHeight="0"
-                                                FontSize="11" Padding="8,0"
-                                                Command="{Binding Draw.OpenConfigCommand}" />
-                                    </StackPanel>
-                                </Border>
 
                                 <ItemsControl ItemsSource="{Binding Draw.Ideas}" Margin="0,2,0,0">
                                     <ItemsControl.ItemsPanel>
@@ -1093,8 +1182,9 @@
                                           Background="Transparent"
                                           RowDefinitions="Auto,Auto">
                                         <Border Grid.Row="0" IsVisible="{Binding IsUser}" HorizontalAlignment="Right"
-                                                MaxWidth="500" Background="{DynamicResource MsgUserBgBrush}"
-                                                CornerRadius="12,12,4,12" Padding="12,8">
+                                                MaxWidth="540" Background="{DynamicResource MsgUserBgBrush}"
+                                                CornerRadius="12,12,4,12" Padding="13,9"
+                                                PointerPressed="OnBubblePointerPressed">
                                             <StackPanel Spacing="6">
                                                 <ItemsControl ItemsSource="{Binding Images}"
                                                               IsVisible="{Binding HasImages}">
@@ -1115,16 +1205,17 @@
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                                <SelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap"
-                                                                     FontSize="12.5" Foreground="#FFFFFFFF"
-                                                                     LineHeight="19" />
+                                                <ctl:AiSelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap"
+                                                                     FontSize="13.5" Foreground="#FFFFFFFF"
+                                                                     LineHeight="21" />
                                             </StackPanel>
                                         </Border>
                                         <Border Grid.Row="0" IsVisible="{Binding IsAssistant}" HorizontalAlignment="Left"
-                                                MaxWidth="500" Background="{DynamicResource SearchBgBrush}"
+                                                MaxWidth="560" Background="{DynamicResource SearchBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                CornerRadius="12,12,12,4" Padding="12,9">
-                                            <StackPanel Spacing="8">
+                                                CornerRadius="12,12,12,4" Padding="14,11"
+                                                PointerPressed="OnBubblePointerPressed">
+                                            <StackPanel Spacing="9">
                                                 <ItemsControl ItemsSource="{Binding Images}"
                                                               IsVisible="{Binding HasImages}">
                                                     <ItemsControl.ItemsPanel>
@@ -1144,10 +1235,7 @@
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                                <SelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap"
-                                                                     FontSize="12.5"
-                                                                     Foreground="{DynamicResource TextBrush}"
-                                                                     LineHeight="19" />
+                                                <ctl:AiMessageText Text="{Binding Text}" />
                                                 <ItemsControl ItemsSource="{Binding Actions}"
                                                               IsVisible="{Binding HasActions}">
                                                     <ItemsControl.ItemsPanel>
@@ -1169,33 +1257,40 @@
                                                 </ItemsControl>
                                             </StackPanel>
                                         </Border>
-                                        <!-- 等模型回复时的单行思考提示：文字由视图模型循环跳点，不展示思考原文 -->
+                                        <!-- 等模型回复时的单行思考提示：转圈 + 循环跳点，拿到正文或开始调工具就整行收掉 -->
                                         <StackPanel Grid.Row="0" IsVisible="{Binding IsThinking}" Orientation="Horizontal"
                                                     Spacing="7" Margin="2,4,0,0">
-                                            <Ellipse Width="5" Height="5" VerticalAlignment="Center"
-                                                     Fill="{DynamicResource Accent2Brush}" />
+                                            <ctl:LoadingSpinner Size="12" IsRunning="{Binding IsThinking}"
+                                                               Stroke="{DynamicResource Accent2Brush}"
+                                                               StrokeThickness="1.7" VerticalAlignment="Center" />
                                             <TextBlock Text="{Binding Text}" FontSize="11"
                                                        Foreground="{DynamicResource Text3Brush}"
                                                        VerticalAlignment="Center" />
                                         </StackPanel>
+                                        <!-- 工具进度行：跑的时候转圈，跑完立刻停掉换成静态圆点（不留动画） -->
                                         <StackPanel Grid.Row="0" IsVisible="{Binding IsTool}" Orientation="Horizontal"
                                                     Spacing="7" Margin="2,4,0,0">
-                                            <Ellipse Width="5" Height="5" VerticalAlignment="Center"
-                                                     Fill="{DynamicResource Text3Brush}" />
-                                            <TextBlock Text="{Binding Text}" FontSize="11"
-                                                       Foreground="{DynamicResource Text3Brush}"
-                                                       TextTrimming="CharacterEllipsis" MaxWidth="540"
-                                                       VerticalAlignment="Center" />
+                                            <Panel Width="12" Height="12" VerticalAlignment="Center">
+                                                <ctl:LoadingSpinner Size="12" IsVisible="{Binding ToolRunning}"
+                                                                   IsRunning="{Binding ToolRunning}"
+                                                                   Stroke="{DynamicResource Accent2Brush}"
+                                                                   StrokeThickness="1.7" />
+                                                <Ellipse IsVisible="{Binding !ToolRunning}" Width="5" Height="5"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                         Fill="{DynamicResource Text3Brush}" />
+                                            </Panel>
+                                            <SelectableTextBlock Text="{Binding Text}" FontSize="11"
+                                                                 Foreground="{DynamicResource Text3Brush}"
+                                                                 TextTrimming="CharacterEllipsis" MaxWidth="540"
+                                                                 VerticalAlignment="Center" />
                                         </StackPanel>
                                         <!-- 写操作的确认卡：几项改动摊成几行，点主按钮（创建 / 保存 / 执行）才下发 -->
                                         <Border Grid.Row="0" IsVisible="{Binding IsConfirm}" HorizontalAlignment="Left"
-                                                MaxWidth="500" Background="{DynamicResource SearchBgBrush}"
+                                                MaxWidth="540" Background="{DynamicResource SearchBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                CornerRadius="12,12,12,4" Padding="12,10">
+                                                CornerRadius="12,12,12,4" Padding="14,11">
                                             <StackPanel Spacing="9">
-                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap"
-                                                           FontSize="12.5" Foreground="{DynamicResource TextBrush}"
-                                                           LineHeight="19" />
+                                                <ctl:AiMessageText Text="{Binding Text}" />
                                                 <StackPanel Spacing="6" IsVisible="{Binding HasConfirmItems}">
                                                     <ItemsControl ItemsSource="{Binding ConfirmItems}">
                                                         <ItemsControl.ItemTemplate>
@@ -1246,13 +1341,11 @@
                                         </Border>
                                         <!-- 选择卡：把房间里的灯 / 一组设备列出来，用户勾选（可单选可多选）再继续创建或控制 -->
                                         <Border Grid.Row="0" IsVisible="{Binding IsPick}" HorizontalAlignment="Left"
-                                                MaxWidth="500" Background="{DynamicResource SearchBgBrush}"
+                                                MaxWidth="540" Background="{DynamicResource SearchBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                CornerRadius="12,12,12,4" Padding="12,10">
+                                                CornerRadius="12,12,12,4" Padding="14,11">
                                             <StackPanel Spacing="9">
-                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap"
-                                                           FontSize="12.5" Foreground="{DynamicResource TextBrush}"
-                                                           LineHeight="19" />
+                                                <ctl:AiMessageText Text="{Binding Text}" />
                                                 <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto"
                                                               IsVisible="{Binding HasPickOptions}">
                                                     <ItemsControl ItemsSource="{Binding PickOptions}">
@@ -1294,13 +1387,11 @@
                                         <!-- 搜图换图标卡：单击选中、双击看大图，「确认替换」才真正换掉对应对象的图标；也可另存为 / 下载到图标库。
                                              选中后亮出「原图标 → 新图标」对比确认条；确认后卡片收成完成态，和历史回看的样式一致 -->
                                         <Border Grid.Row="0" IsVisible="{Binding IsImagePick}" HorizontalAlignment="Left"
-                                                MaxWidth="500" Background="{DynamicResource SearchBgBrush}"
+                                                MaxWidth="540" Background="{DynamicResource SearchBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                CornerRadius="12,12,12,4" Padding="12,10">
+                                                CornerRadius="12,12,12,4" Padding="14,11">
                                             <StackPanel Spacing="9">
-                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap"
-                                                           FontSize="12.5" Foreground="{DynamicResource TextBrush}"
-                                                           LineHeight="19" />
+                                                <ctl:AiMessageText Text="{Binding Text}" />
                                                 <TextBlock Text="单击选中，双击可放大查看" FontSize="11"
                                                            Foreground="{DynamicResource Text3Brush}"
                                                            IsVisible="{Binding ShowImagePickHint}" />
@@ -1348,12 +1439,10 @@
                                                 </StackPanel>
                                                 <StackPanel Orientation="Horizontal" Spacing="7"
                                                             IsVisible="{Binding ImagePickLoading}">
-                                                    <Path Classes="Spinner" Classes.run="{Binding ImagePickLoading}"
-                                                          Width="12" Height="12" Stretch="Uniform"
+                                                    <ctl:LoadingSpinner Size="12" IsRunning="{Binding ImagePickLoading}"
                                                           VerticalAlignment="Center"
                                                           Stroke="{DynamicResource Accent2Brush}"
-                                                          StrokeThickness="1.8" StrokeLineCap="Round"
-                                                          Data="{StaticResource GeoSpinner}" />
+                                                          StrokeThickness="1.8" />
                                                     <TextBlock Text="正在搜图…" FontSize="11.5"
                                                                Foreground="{DynamicResource Text3Brush}"
                                                                VerticalAlignment="Center" />
@@ -1438,13 +1527,11 @@
                                         </Border>
                                         <!-- 替换完成的反馈卡：单独叠在原候选卡片后面，原卡片保留不动 -->
                                         <Border Grid.Row="0" IsVisible="{Binding IsIconResult}" HorizontalAlignment="Left"
-                                                MaxWidth="500" Background="{DynamicResource SearchBgBrush}"
+                                                MaxWidth="540" Background="{DynamicResource SearchBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                CornerRadius="12,12,12,4" Padding="12,10">
+                                                CornerRadius="12,12,12,4" Padding="14,11">
                                             <StackPanel Spacing="9">
-                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap"
-                                                           FontSize="12.5" Foreground="{DynamicResource TextBrush}"
-                                                           LineHeight="19" />
+                                                <ctl:AiMessageText Text="{Binding Text}" />
                                                 <Border IsVisible="{Binding ShowIconResultCompare}"
                                                         Background="{DynamicResource PickFillBrush}"
                                                         BorderBrush="{DynamicResource PickLineBrush}" BorderThickness="1"
@@ -1497,9 +1584,9 @@
                                                 </Border>
                                             </StackPanel>
                                         </Border>
-                                        <TextBlock Grid.Row="0" IsVisible="{Binding IsError}" Text="{Binding Text}"
-                                                   FontSize="11.5" Foreground="#FF7C7C"
-                                                   TextWrapping="Wrap" Margin="2,2,0,0" />
+                                        <SelectableTextBlock Grid.Row="0" IsVisible="{Binding IsError}" Text="{Binding Text}"
+                                                             FontSize="11.5" Foreground="#FF7C7C"
+                                                             TextWrapping="Wrap" Margin="2,2,0,0" />
 
                                         <!-- 这句话的三个快捷操作：图标钮直接复用记录页的 HistAct（26×26、悬停亮起），
                                              平时整条藏起来，指针落到这一行才露头 -->
@@ -1545,8 +1632,9 @@
                                     <Grid Grid.Column="1" Classes="MsgRow" Background="Transparent" Margin="8,0,8,0" RowDefinitions="Auto,Auto">
                                         <!-- 用户提示词：靠右的紫底气泡，带参考图时缩略图排在上方 -->
                                         <Border IsVisible="{Binding IsUser}" HorizontalAlignment="Right"
-                                                MaxWidth="500" Background="{DynamicResource MsgUserBgBrush}"
-                                                CornerRadius="12,12,4,12" Padding="12,8">
+                                                MaxWidth="540" Background="{DynamicResource MsgUserBgBrush}"
+                                                CornerRadius="12,12,4,12" Padding="13,9"
+                                                PointerPressed="OnBubblePointerPressed">
                                             <StackPanel Spacing="6">
                                                 <ItemsControl ItemsSource="{Binding Images}"
                                                               IsVisible="{Binding HasImages}">
@@ -1567,9 +1655,9 @@
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                                <SelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap"
-                                                                     FontSize="12.5" Foreground="#FFFFFFFF"
-                                                                     LineHeight="19" />
+                                                <ctl:AiSelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap"
+                                                                     FontSize="13.5" Foreground="#FFFFFFFF"
+                                                                     LineHeight="21" />
                                             </StackPanel>
                                         </Border>
 
@@ -1588,12 +1676,10 @@
                                                     </Canvas>
                                                 </Border>
                                                 <StackPanel Orientation="Horizontal" Spacing="7" Margin="2,0,0,0">
-                                                    <Path Classes="Spinner" Classes.run="{Binding IsLoading}"
-                                                          Width="12" Height="12" Stretch="Uniform"
+                                                    <ctl:LoadingSpinner Size="12" IsRunning="{Binding IsLoading}"
                                                           VerticalAlignment="Center"
                                                           Stroke="{DynamicResource Accent2Brush}"
-                                                          StrokeThickness="1.8" StrokeLineCap="Round"
-                                                          Data="{StaticResource GeoSpinner}" />
+                                                          StrokeThickness="1.8" />
                                                     <TextBlock Text="{Binding Text}" FontSize="11.5"
                                                                Foreground="{DynamicResource Text3Brush}"
                                                                VerticalAlignment="Center" />
@@ -1648,9 +1734,9 @@
                                         </Border>
 
                                         <!-- 报错行：和对话页一样只留一行红字 -->
-                                        <TextBlock IsVisible="{Binding IsError}" Text="{Binding Text}"
-                                                   FontSize="11.5" Foreground="#FF7C7C"
-                                                   TextWrapping="Wrap" Margin="2,2,0,0" />
+                                        <SelectableTextBlock IsVisible="{Binding IsError}" Text="{Binding Text}"
+                                                             FontSize="11.5" Foreground="#FF7C7C"
+                                                             TextWrapping="Wrap" Margin="2,2,0,0" />
 
                                         <!-- 提示词气泡的三个快捷操作：复制 / 编辑后生成 / 用这句话重新画，悬停才露头 -->
                                         <StackPanel Grid.Row="1" Classes="MsgOps"
@@ -2313,29 +2399,29 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:AiFeatureGroupVm">
-                                            <Border Margin="0,0,0,12"
-                                                    Background="{DynamicResource CardBrush}"
-                                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                    CornerRadius="14" Padding="16,13">
-                                                <StackPanel Spacing="8">
-                                                    <StackPanel Spacing="2">
-                                                        <TextBlock Text="{Binding Title}" FontSize="14"
-                                                                   FontWeight="Bold"
-                                                                   Foreground="{DynamicResource TextBrush}" />
-                                                        <TextBlock Text="{Binding Hint}" FontSize="10.5"
-                                                                   Foreground="{DynamicResource Text2Brush}"
-                                                                   Opacity="0.78"
-                                                                   TextWrapping="Wrap" />
-                                                    </StackPanel>
-                                                    <ItemsControl ItemsSource="{Binding Items}" Margin="0,0,-20,0">
-                                                        <ItemsControl.ItemsPanel>
-                                                            <ItemsPanelTemplate>
-                                                                <UniformGrid Columns="2" />
-                                                            </ItemsPanelTemplate>
-                                                        </ItemsControl.ItemsPanel>
-                                                        <ItemsControl.ItemTemplate>
-                                                            <DataTemplate x:DataType="vm:AiFeatureSwitchVm">
-                                                                <Grid ColumnDefinitions="*,Auto" Margin="0,4,20,4">
+                                            <StackPanel Margin="0,0,0,14" Spacing="8">
+                                                <StackPanel Spacing="2">
+                                                    <TextBlock Text="{Binding Title}" FontSize="14"
+                                                               FontWeight="Bold"
+                                                               Foreground="{DynamicResource TextBrush}" />
+                                                    <TextBlock Text="{Binding Hint}" FontSize="10.5"
+                                                               Foreground="{DynamicResource Text2Brush}"
+                                                               Opacity="0.78"
+                                                               TextWrapping="Wrap" />
+                                                </StackPanel>
+                                                <ItemsControl ItemsSource="{Binding Items}" Margin="0,0,-10,-10">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <UniformGrid Columns="2" />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:AiFeatureSwitchVm">
+                                                            <Border Margin="0,0,10,10"
+                                                                    Background="{DynamicResource CardBrush}"
+                                                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                                                    CornerRadius="12" Padding="13,10">
+                                                                <Grid ColumnDefinitions="*,Auto">
                                                                     <StackPanel Spacing="1" Margin="0,0,14,0"
                                                                                 VerticalAlignment="Center">
                                                                         <TextBlock Text="{Binding Title}" FontSize="13"
@@ -2347,19 +2433,68 @@
                                                                     </StackPanel>
                                                                     <ToggleButton Grid.Column="1" Classes="Switch"
                                                                                   VerticalAlignment="Center"
+                                                                                  IsVisible="{Binding HasSwitch}"
                                                                                   IsChecked="{Binding IsOn, Mode=TwoWay}"
                                                                                   IsEnabled="{Binding IsAvailable}"
                                                                                   ToolTip.Tip="{Binding UnavailableTip}"
                                                                                   ToolTip.ShowOnDisabled="True" />
                                                                 </Grid>
-                                                            </DataTemplate>
-                                                        </ItemsControl.ItemTemplate>
-                                                    </ItemsControl>
-                                                </StackPanel>
-                                            </Border>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+
+                                <!-- 技能：从 GitHub 安装的 SKILL.md 提示型技能，逐个启停或移除 -->
+                                <Border Margin="0,0,0,12"
+                                        Background="{DynamicResource CardBrush}"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                        CornerRadius="14" Padding="16,13">
+                                    <StackPanel Spacing="8">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="技能" FontSize="14" FontWeight="Bold"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <TextBlock Text="在对话里说「装一个 XX 技能」或发 GitHub 链接，装好后它需要时会按技能说明办事"
+                                                       FontSize="10.5" Foreground="{DynamicResource Text2Brush}"
+                                                       Opacity="0.78" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <TextBlock Text="还没有装技能" FontSize="12"
+                                                   Foreground="{DynamicResource Text3Brush}"
+                                                   IsVisible="{Binding Features.NoSkills}" Margin="0,2,0,2" />
+                                        <ItemsControl ItemsSource="{Binding Features.Skills}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:AiSkillItemVm">
+                                                    <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,4">
+                                                        <StackPanel Spacing="1" Margin="0,0,14,0"
+                                                                    VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Name}" FontSize="13"
+                                                                       Foreground="{DynamicResource TextBrush}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Description}" FontSize="10.5"
+                                                                       Foreground="{DynamicResource Text2Brush}"
+                                                                       Opacity="0.78" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{Binding SourceShort}" FontSize="10"
+                                                                       Foreground="{DynamicResource Text3Brush}"
+                                                                       Opacity="0.8" TextTrimming="CharacterEllipsis"
+                                                                       IsVisible="{Binding HasSource}" />
+                                                        </StackPanel>
+                                                        <ToggleButton Grid.Column="1" Classes="Switch"
+                                                                      VerticalAlignment="Center"
+                                                                      IsChecked="{Binding IsOn, Mode=TwoWay}"
+                                                                      ToolTip.Tip="启用或停用这个技能" />
+                                                        <Button Grid.Column="2" Classes="HeaderAct" Content="移除"
+                                                                Margin="10,0,0,0" VerticalAlignment="Center"
+                                                                Command="{Binding RemoveCommand}"
+                                                                ToolTip.Tip="从本机删除这个技能" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
 
                                 <Border IsVisible="{Binding Features.HasError}"
                                         Background="{DynamicResource DangerSoftBrush}"
@@ -2387,6 +2522,26 @@
                      里面只换排布——对话是一行输入，绘图是提示词加一行画幅选项 -->
                 <Border IsVisible="{Binding ShowComposer}" Margin="28,2,22,18" Padding="0,6,0,0">
                     <StackPanel Spacing="8">
+                        <!-- 当前模式的模型没配好：提前亮出提示条，和语音未配置同款 -->
+                        <Border x:Name="ModelHintBar" IsVisible="{Binding ShowModelHint}" Margin="2,0"
+                                Background="{DynamicResource AmberSoftBrush}"
+                                BorderBrush="{DynamicResource AmberBrush}" BorderThickness="1"
+                                CornerRadius="9" Padding="10,3,4,3">
+                            <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                                <Ellipse Grid.Column="0" Width="6" Height="6" Fill="{DynamicResource AmberBrush}"
+                                         VerticalAlignment="Center" Margin="0,0,7,0" />
+                                <TextBlock Grid.Column="1" Text="{Binding ModelHintText}"
+                                           FontSize="11" Margin="0,0,8,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource AmberTextBrush}" />
+                                <Button Grid.Column="2" Content="去配置" FontSize="11" Padding="8,3"
+                                        Classes="HeaderAct" Command="{Binding OpenModelHintConfigCommand}" />
+                                <Button Grid.Column="3" Content="✕" FontSize="10" Width="20" Height="20"
+                                        Padding="0" Background="Transparent" BorderThickness="0"
+                                        Foreground="{DynamicResource AmberTextBrush}"
+                                        Command="{Binding DismissModelHintCommand}" ToolTip.Tip="关闭提醒" />
+                            </Grid>
+                        </Border>
+
                         <!-- 对话的提示条与待发图片，只在对话模式露面 -->
                         <StackPanel Spacing="8" IsVisible="{Binding ShowChatComposer}">
                             <!-- 对话历史太长：提醒新开一段，避免越来越慢、越来越贵 -->
@@ -2492,7 +2647,7 @@
                                     </Button>
                                     <TextBox x:Name="InputBox" Grid.Column="1" Classes="AiInput"
                                              Text="{Binding Input, Mode=TwoWay}"
-                                             Watermark="说一句话，比如：客厅现在多少度"
+                                             Watermark="{Binding InputWatermark}"
                                              Background="Transparent" BorderThickness="0"
                                              FontSize="12.5" VerticalAlignment="Center" Margin="6,0,6,0"
                                              KeyDown="OnInputKeyDown" />
@@ -2544,6 +2699,76 @@
                                             Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}"
                                             VerticalAlignment="Center" Margin="4,0,0,0" />
                                 </Grid>
+
+                                <!-- 技能浮层：贴着「技能」按钮向上展开，点外面自动收起 -->
+                                <Popup x:Name="SkillsPopup" Placement="TopEdgeAlignedLeft"
+                                       VerticalOffset="-6"
+                                       IsLightDismissEnabled="True"
+                                       IsOpen="{Binding IsSkillsMenuOpen, Mode=TwoWay}">
+                                    <Border x:Name="SkillsCard" Width="310" CornerRadius="14" Padding="8,8,8,10"
+                                            Background="{DynamicResource CardBrush}"
+                                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                            BoxShadow="0 6 18 0 #3302040A">
+                                        <StackPanel Spacing="6">
+                                            <Grid ColumnDefinitions="*,Auto" Margin="4,1,4,0">
+                                                <TextBlock Text="技能" FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Text2Brush}" />
+                                                <TextBlock Grid.Column="1" Text="点击添加到输入框" FontSize="10.5"
+                                                           Foreground="{DynamicResource Text3Brush}"
+                                                           VerticalAlignment="Center" />
+                                            </Grid>
+                                            <StackPanel IsVisible="{Binding NoComposerSkills}" Margin="4,4,4,2" Spacing="3">
+                                                <TextBlock Text="还没有安装技能" FontSize="12"
+                                                           Foreground="{DynamicResource Text2Brush}" />
+                                                <TextBlock Text="在对话里说「帮我装 xxx 技能」，或到设置里的「技能」卡片安装"
+                                                           FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                                           TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <ScrollViewer MaxHeight="250"
+                                                          HorizontalScrollBarVisibility="Disabled"
+                                                          VerticalScrollBarVisibility="Auto"
+                                                          IsVisible="{Binding HasComposerSkills}">
+                                                <ItemsControl ItemsSource="{Binding ComposerSkills}">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <StackPanel Spacing="2" />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:AiComposerSkillItem">
+                                                            <Button Classes="SkillPick"
+                                                                    IsEnabled="{Binding Enabled}"
+                                                                    Click="OnComposerSkillClick"
+                                                                    ToolTip.Tip="{Binding Tip}">
+                                                                <Grid RowDefinitions="Auto,Auto" RowSpacing="2">
+                                                                    <Grid ColumnDefinitions="*,Auto">
+                                                                        <TextBlock Text="{Binding Name}"
+                                                                                   FontSize="12.5" FontWeight="SemiBold"
+                                                                                   Foreground="{DynamicResource TextBrush}"
+                                                                                   TextTrimming="CharacterEllipsis" />
+                                                                        <Border Grid.Column="1" IsVisible="{Binding IsDisabled}"
+                                                                                CornerRadius="6" Padding="5,1"
+                                                                                Background="{DynamicResource SurfaceBrush}"
+                                                                                VerticalAlignment="Center" Margin="6,0,0,0">
+                                                                            <TextBlock Text="已停用" FontSize="10"
+                                                                                       Foreground="{DynamicResource Text3Brush}" />
+                                                                        </Border>
+                                                                    </Grid>
+                                                                    <TextBlock Grid.Row="1" Text="{Binding Description}"
+                                                                               FontSize="11"
+                                                                               Foreground="{DynamicResource Text3Brush}"
+                                                                               TextWrapping="Wrap"
+                                                                               TextTrimming="CharacterEllipsis"
+                                                                               MaxHeight="32" />
+                                                                </Grid>
+                                                            </Button>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </StackPanel>
+                                    </Border>
+                                </Popup>
 
                                 <StackPanel IsVisible="{Binding IsDrawMode}" Spacing="6">
                                     <!-- 待发参考图：缩略图挂在提示词上方，点右上角 × 撤掉，点图放大查看 -->
@@ -2634,14 +2859,52 @@
                                         </StackPanel>
 
                                         <StackPanel Grid.Column="2" Orientation="Horizontal"
-                                                    Spacing="10" VerticalAlignment="Center">
-                                            <Button Classes="AiSend" Content="生成"
-                                                    Height="32" Padding="16,0" CornerRadius="8"
-                                                    VerticalAlignment="Center"
-                                                    IsEnabled="{Binding !Draw.IsBusy}"
-                                                    Command="{Binding Draw.GenerateCommand}" />
+                                                    Spacing="6" VerticalAlignment="Center">
+                                            <Button x:Name="DrawMicButton" Classes="AiIcon MicBtn"
+                                                    IsVisible="{Binding ShowMicButton}"
+                                                    Classes.listening="{Binding IsDictating}"
+                                                    Focusable="False"
+                                                    ToolTip.Tip="语音输入：点一下开始，再点一下停止；按住说话，松开结束"
+                                                    VerticalAlignment="Center">
+                                                <Panel>
+                                                    <Viewbox Width="15" Height="15" Stretch="Uniform"
+                                                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                             IsVisible="{Binding !IsDictating}">
+                                                        <Panel Width="24" Height="24">
+                                                            <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                                  Data="{StaticResource GeoMic}" />
+                                                        </Panel>
+                                                    </Viewbox>
+                                                    <!-- 录音中：流式声波 + 轻呼吸的停止方块 -->
+                                                    <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="9" Margin="10,0,10,0"
+                                                          VerticalAlignment="Center"
+                                                          IsVisible="{Binding IsDictating}">
+                                                        <ctl:VoiceWaveform Grid.Column="0" Width="44" Height="18" VerticalAlignment="Center"
+                                                                           Active="{Binding IsDictating}"
+                                                                           Level="{Binding DictationLevel}"
+                                                                           BarBrush="{DynamicResource GreenBrush}" />
+                                                        <Border Grid.Column="1" Classes="MicStop" Classes.on="{Binding IsDictating}"
+                                                                Width="9" Height="9" CornerRadius="2.5"
+                                                                Background="{DynamicResource GreenBrush}"
+                                                                VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Panel>
+                                            </Button>
+                                            <Button Classes="AiIcon send"
+                                                    Command="{Binding Draw.GenerateCommand}" IsEnabled="{Binding !Draw.IsBusy}"
+                                                    ToolTip.Tip="生成"
+                                                    VerticalAlignment="Center">
+                                                <Viewbox Width="15" Height="15" Stretch="Uniform"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Panel Width="24" Height="24">
+                                                        <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                              Data="{StaticResource GeoSend}" />
+                                                    </Panel>
+                                                </Viewbox>
+                                            </Button>
                                             <Button Classes="HeaderAct" Content="停止"
-                                                    Height="32" MinHeight="0" VerticalAlignment="Center"
                                                     IsVisible="{Binding Draw.IsBusy}"
                                                     Command="{Binding Draw.CancelCommand}" />
                                         </StackPanel>
@@ -2654,11 +2917,15 @@
                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="2,0,0,0">
                             <Border Classes="BarTrack" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal">
-                                    <Button Classes="BarSeg" Classes.on="{Binding !IsDrawMode}" Content="对话"
+                                    <Button Classes="BarSeg" Classes.on="{Binding IsChatMode}" Content="对话"
                                             Command="{Binding ShowChatCommand}" />
                                     <Button Classes="BarSeg" Classes.on="{Binding IsDrawMode}" Content="绘图"
                                             IsVisible="{Binding DrawEnabled}"
                                             Command="{Binding ShowDrawCommand}" />
+                                    <Button Classes="BarSeg" Classes.on="{Binding IsFloorPlanMode}" Content="3D Home"
+                                            IsVisible="{Binding FloorPlanEnabled}"
+                                            Command="{Binding ShowFloorPlanCommand}"
+                                            ToolTip.Tip="3D Home 户型助手：生成或修改户型编辑器里的当前方案" />
                                 </StackPanel>
                             </Border>
 
@@ -2669,6 +2936,23 @@
                                               VerticalAlignment="Center"
                                               IsVisible="{Binding ShowChatModelPicker}"
                                               ToolTip.Tip="对话模型" />
+                            <!-- 技能入口紧挨对话模型右侧：点开列出全部已安装技能，点一行写进输入框 -->
+                            <Button x:Name="SkillsButton" Classes="BarBtn" Height="30" FontSize="11.5"
+                                    IsVisible="{Binding ShowSkillsEntry}"
+                                    Click="OnSkillsButtonClick"
+                                    ToolTip.Tip="技能：点开选择已安装的技能加入输入框">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                                             VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  Data="{StaticResource GeoSkill}" />
+                                        </Panel>
+                                    </Viewbox>
+                                    <TextBlock Text="技能" FontSize="11.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
                                         IsVisible="{Binding IsDrawMode}">
                                 <ctl:OptionPicker Tight="True" MaxWidth="170" Options="{Binding Draw.ProviderOptions}"

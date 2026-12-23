@@ -345,8 +345,38 @@ public static class DeviceSpecService
                 AddPackedProp(spec, data, "voltage", "电压", "V", 0.1, 11, 0);
             }
         }
+        else if (LegacyMiioPower.Supports(m))
+        {
+            // 米家智能插座增强版（chuangmi.plug.v3）：规格里没有功率属性，实时功率只走旧 miIO
+            // 局域网协议（get_power）。补一条虚拟功率属性（siid 0，不发云端），轮询时由
+            // LegacyMiioPower 读到瓦数后按 (did, 0, 0) 填进读数表，卡片与详情读数卡照常显示。
+            AddLegacySocketPowerProp(spec);
+        }
 
         if (device.IsRouter) ApplyRouterQuirks(spec);
+    }
+
+    /// <summary>给只能走旧 miIO 协议报功率的插座补一条虚拟功率读数（只读，单位 W，原值即瓦）。</summary>
+    private static void AddLegacySocketPowerProp(DeviceSpec spec)
+    {
+        if (spec.Properties.Any(p => p.Name == "electric-power")) return;
+        spec.Properties.Add(new SpecPropertyDef
+        {
+            Siid = 0,
+            Piid = 0,
+            Name = "electric-power",
+            Desc = "功率",
+            RawDesc = "功率",
+            ServiceName = "power-consumption",
+            ServiceDesc = "功率",
+            ServiceLabel = "",
+            Format = "float",
+            Readable = true,
+            Writable = false,
+            Unit = "W",
+            UnitScale = 1,
+            ValueScale = 1
+        });
     }
 
     /// <summary>

@@ -44,6 +44,9 @@ internal sealed class GreeEntry
 
     /// <summary>单连接模块：同一台设备的请求必须排队，不能并发打。</summary>
     public SemaphoreSlim Gate { get; } = new(1, 1);
+
+    /// <summary>轮询读在跑时的取消源：用户下发指令前先掐掉它，指令不用排在慢读后面。</summary>
+    public CancellationTokenSource? PollReadCts { get; set; }
 }
 
 internal sealed class GreeProtocolException : Exception
@@ -207,9 +210,9 @@ internal sealed class GreeClient : IDisposable
 
     /// <summary>读一组状态字段；返回字段名 → 值（数字按 int/long/double 原样给）。</summary>
     public async Task<Dictionary<string, object?>> ReadStatusAsync(
-        GreeEntry entry, IReadOnlyList<string> columns, int timeoutMs = 5000)
+        GreeEntry entry, IReadOnlyList<string> columns, int timeoutMs = 5000, CancellationToken ct = default)
     {
-        await entry.Gate.WaitAsync();
+        await entry.Gate.WaitAsync(ct);
         try
         {
             EnsureBound(entry);
@@ -220,7 +223,7 @@ internal sealed class GreeClient : IDisposable
                 ["cols"] = new JsonArray(columns.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             };
             var reply = await RequestAsync(entry, inner, entry.Key, entry.Cipher, bindOrScan: false,
-                timeoutMs, "status");
+                timeoutMs, "status", ct);
             var type = Str(reply.Inner["t"]);
             if (!string.Equals(type, "dat", StringComparison.OrdinalIgnoreCase))
                 throw new GreeProtocolException($"状态回包类型异常：{type}");
@@ -236,6 +239,8 @@ internal sealed class GreeClient : IDisposable
     public async Task<Dictionary<string, object?>> SendCommandAsync(
         GreeEntry entry, IReadOnlyList<string> options, IReadOnlyList<object> values, int timeoutMs = 5000)
     {
+        // 正在跑的那次轮询读先让位：掐掉它立刻释放设备锁，点击不用排在慢读后面
+        entry.PollReadCts?.Cancel();
         await entry.Gate.WaitAsync();
         try
         {
@@ -270,9 +275,10 @@ internal sealed class GreeClient : IDisposable
     }
 
     /// <summary>发一条加密请求并等同一台设备的回包；超时抛 <see cref="TimeoutException"/>。</summary>
+    // 下发等回包时取消源：只掐「读状态」这一次请求，不影响同一连接上后续命令
     private async Task<GreeReply> RequestAsync(
         GreeEntry entry, JsonObject inner, byte[] key, GreeCipherKind kind, bool bindOrScan,
-        int timeoutMs, string phase)
+        int timeoutMs, string phase, CancellationToken ct = default)
     {
         var tcs = new TaskCompletionSource<GreeReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[entry.Info.Mac] = tcs;
@@ -314,12 +320,13 @@ internal sealed class GreeClient : IDisposable
             throw new GreeProtocolException($"发送失败：{ex.Message}");
         }
 
-        var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+        var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs, ct));
         var elapsed = Environment.TickCount64 - started;
         if (completed != tcs.Task)
         {
             _pending.TryRemove(entry.Info.Mac, out _);
             AddTrace(new GreeTrace(phase, endpoint.ToString(), Hex(bytes), null, elapsed));
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
             throw new TimeoutException($"设备 {entry.Info.Ip} 未在 {timeoutMs / 1000} 秒内响应");
         }
 

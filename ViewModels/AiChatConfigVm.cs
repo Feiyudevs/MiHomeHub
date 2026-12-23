@@ -83,7 +83,8 @@ public sealed partial class AiChatConfigVm : ObservableObject
 
         var key = AiConfigStore.ActiveId;
         if (!ProviderOptions.Any(o => string.Equals(o.Value as string, key, StringComparison.Ordinal)))
-            key = ProviderOptions.FirstOrDefault(o => !string.Equals(o.Value as string, NewKey, StringComparison.Ordinal))?.Value as string
+            key = ProviderOptions.FirstOrDefault(o => string.Equals(o.Value as string, AiPresets.DefaultProviderId, StringComparison.Ordinal))?.Value as string
+                  ?? ProviderOptions.FirstOrDefault(o => !string.Equals(o.Value as string, NewKey, StringComparison.Ordinal))?.Value as string
                   ?? NewKey;
 
         _loading = true;

@@ -99,7 +99,8 @@ public sealed partial class SpecPropVm : ObservableObject
     /// 档位过宽、滑杆根本拨不准的整数（限速 1–10000 KB/s 这类）：改成可加减/手输的步进器。
     /// 色温这类连续量仍保留滑杆，拖起来比一档一档点快。
     /// </summary>
-    public bool IsStepper => Def.Writable && Def.Kind == SpecControlKind.Slider && !IsColor && WideRange;
+    public bool IsStepper => Def.Writable && Def.Kind == SpecControlKind.Slider && !IsColor
+                             && (WideRange || Def.PreferStepper);
 
     private bool WideRange
     {

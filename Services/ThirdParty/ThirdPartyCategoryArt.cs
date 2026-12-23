@@ -12,7 +12,7 @@ namespace MiHomeHub.Services.ThirdParty;
 /// 第三方设备的品类图。三家品牌云端都只下发型号 / 类型、不下发产品图
 /// （美居云 49 个字段实测无一图片，商城按型号取图也被风控挡死），
 /// 所以第三方卡片按品类配一张通用产品图：空调 / 洗衣机 / 干衣机 / 蒸烤箱 /
-/// 扫地机 / 灯 / 插座 / 开关 / 净化器 / 风扇 / 喂食器。
+/// 扫地机 / 洗地机 / 灯 / 插座 / 开关 / 净化器 / 风扇 / 喂食器。
 /// <para>
 /// 图一律白底照抠成透明底、统一 208×208 后随包分发，浅色深色主题都不会出现白块；
 /// 品牌云端哪天真的下发逐台图片（<see cref="Models.MijiaDevice.ThirdPartyIconUrl"/>），
@@ -31,10 +31,18 @@ internal static class ThirdPartyCategoryArt
         ["washer"] = "washer.png",
         ["washing-machine"] = "washer.png",
         ["dryer"] = "dryer.png",
+        ["clothes-dryer"] = "dryer.png",
         ["oven"] = "oven.png",
+        ["refrigerator"] = "fridge.png",
+        ["fridge"] = "fridge.png",
         ["vacuum"] = "vacuum.png",
         ["robot-vacuum"] = "vacuum.png",
+        ["mopping-machine"] = "mopping-machine.png",
+        ["wet-dry-vacuum"] = "mopping-machine.png",
+        ["wetdryvac"] = "mopping-machine.png",
+        ["floor-washer"] = "mopping-machine.png",
         ["light"] = "light.png",
+        ["lamp"] = "light.png",
         ["bulb"] = "light.png",
         ["outlet"] = "outlet.png",
         ["socket"] = "outlet.png",
@@ -46,15 +54,39 @@ internal static class ThirdPartyCategoryArt
         ["air-purifier"] = "purifier.png",
         ["purifier"] = "purifier.png",
         ["fan"] = "fan.png",
+        ["air-circulator"] = "fan.png",
+        ["microwave"] = "oven.png",
+        ["steam-oven"] = "oven.png",
+        ["counter-oven"] = "oven.png",
         ["curtain"] = "curtain.png",
+        ["smart-curtain"] = "curtain.png",
         ["sensor"] = "sensor.png",
+        ["thermo-hygrometer"] = "sensor.png",
+        ["door-sensor"] = "sensor.png",
+        ["motion-sensor"] = "sensor.png",
+        ["water-sensor"] = "sensor.png",
+        ["smoke-detector"] = "sensor.png",
+        ["gas-detector"] = "sensor.png",
+        ["air-detector"] = "sensor.png",
+        ["co2-sensor"] = "sensor.png",
+        ["co-sensor"] = "sensor.png",
+        ["formaldehyde-detector"] = "sensor.png",
+        ["voc-sensor"] = "sensor.png",
+        ["multi-sensor"] = "sensor.png",
+        ["light-sensor"] = "sensor.png",
+        ["pressure-sensor"] = "sensor.png",
+        ["vibration-sensor"] = "sensor.png",
+        ["body-scale"] = "sensor.png",
         ["lock"] = "lock.png",
+        ["smart-lock"] = "lock.png",
         ["camera"] = "camera.png",
+        ["ip-camera"] = "camera.png",
         ["water-heater"] = "water-heater.png",
         ["rice-cooker"] = "rice-cooker.png",
         ["dishwasher"] = "dishwasher.png",
         ["humidifier"] = "humidifier.png",
         ["feeder"] = "feeder.png",
+        ["pet-feeder"] = "feeder.png",
     };
 
     private static readonly Dictionary<string, Bitmap?> Cache = new(StringComparer.OrdinalIgnoreCase);

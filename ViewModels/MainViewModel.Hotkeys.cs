@@ -44,7 +44,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>用户自己建的快捷键（页面上「自定义」一组）。</summary>
     public ObservableCollection<HotkeyItemVm> CustomHotkeyItems { get; } = new();
 
-    /// <summary>启动时自动补进来的四张系统入口卡（页面上「系统内置」一组）。</summary>
+    /// <summary>启动时自动补进来的系统入口卡（页面上「系统内置」一组）。</summary>
     public ObservableCollection<HotkeyItemVm> BuiltinHotkeyItems { get; } = new();
 
     /// <summary>编辑卡里的控制卡片：顺序即执行顺序。</summary>
@@ -141,9 +141,10 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 内置系统入口直接以卡片形式进列表：主界面 / 托盘菜单 / 监控大屏 / 小爱同学各一张，
-    /// 默认没有组合键、开关是停用态，按下也不会打开任何东西；点铅笔录一个组合键后才会生效。
-    /// 已经有绑定覆盖了这个入口（不管是内置卡还是自己建的组合）就不再补一张。
+    /// 内置系统入口直接以卡片形式进列表：主界面 / 托盘菜单 / 监控大屏 / 小爱同学 / 小爱管家各一张，
+    /// 每张自带一组默认组合键并默认启用，开箱即可按；用户改键后按改过的走。
+    /// 已经有绑定覆盖了这个入口（不管是内置卡还是自己建的组合）就不再补一张；
+    /// 默认组合键已被别的绑定占用时这张卡先留空，由用户自己录。
     /// </summary>
     private void EnsureBuiltinHotkeyCards()
     {
@@ -152,6 +153,10 @@ public partial class MainViewModel : ObservableObject
             var exists = _hotkeyBindings.Any(b =>
                 b.Steps.Any(s => s.Type == HotkeyTargetType.System && s.Id == entry.Id));
             if (exists) continue;
+
+            var comboFree = entry.DefaultVirtualKey > 0
+                && !_hotkeyBindings.Any(b => b.VirtualKey == entry.DefaultVirtualKey
+                                             && (HotkeyModifier)b.Modifiers == entry.DefaultModifiers);
 
             _hotkeyBindings.Add(new HotkeyBinding
             {
@@ -167,7 +172,9 @@ public partial class MainViewModel : ObservableObject
                         Name = entry.Name,
                     },
                 },
-                Enabled = false,
+                Modifiers = comboFree ? (int)entry.DefaultModifiers : 0,
+                VirtualKey = comboFree ? entry.DefaultVirtualKey : 0,
+                Enabled = comboFree,
             });
         }
     }
@@ -866,7 +873,7 @@ public partial class MainViewModel : ObservableObject
 
         if (_client == null || !IsLoggedIn)
         {
-            // 内置系统入口（主界面 / 托盘 / 大屏 / 小爱）不依赖米家登录态：
+            // 内置系统入口（主界面 / 托盘 / 大屏 / 小爱同学 / 小爱管家）不依赖米家登录态：
             // 整条绑定全是系统入口时照样执行，只有设备 / 场景才需要登录。
             if (binding.Steps.All(s => s.Type != HotkeyTargetType.System))
             {

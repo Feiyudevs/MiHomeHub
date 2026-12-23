@@ -87,8 +87,8 @@
                                   Data="{StaticResource GeoPlus}"
                                   Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
                                   VerticalAlignment="Center" />
-                            <ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center"
-                                              TextBlock.Foreground="{TemplateBinding Foreground}" />
+                            <TextBlock Text="{TemplateBinding Content}" FontSize="{TemplateBinding FontSize}"
+                                       Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
                 </ControlTemplate>
@@ -114,7 +114,7 @@
              卡片自身不带 Padding（内距挪到内部 Grid 上），Panel 的原点才是卡片左上角，
              贴边的落点线才不会压进文字区。 -->
         <DataTemplate x:Key="TrendCardOptionTemplate" x:DataType="m:TrendCardOptionItem">
-            <Border Name="OptionRow" Classes="Card OptionRow" Padding="0">
+            <Border Name="OptionRow" Classes="Card OptionRow" Padding="0" Margin="0,0,10,8">
                 <Panel>
                     <Border Classes="DropTip top" />
                     <Border Classes="DropTip bottom" />
@@ -153,7 +153,7 @@
                             <TextBlock Text="{Binding Desc}" Classes="Hint Sub"
                                        Margin="0,2,0,0" TextWrapping="Wrap" />
                             <!-- 没有对应设备时只留一句：首页和桌面都铺示例数据，说清楚这张卡现在看到的是什么 -->
-                            <TextBlock Text="暂无设备 · 显示示例数据"
+                            <TextBlock Text="{Binding MissingText}"
                                        IsVisible="{Binding IsMissingDevice}"
                                        Margin="0,4,0,0" FontSize="11"
                                        Foreground="{DynamicResource AmberTextBrush}" Opacity="0.72"
@@ -236,11 +236,6 @@
                                Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                     <ItemsControl x:Name="BigCardOptionsList" ItemsSource="{Binding BigTrendCardOptions}"
                                   ItemTemplate="{StaticResource TrendCardOptionTemplate}">
-                        <ItemsControl.Styles>
-                            <Style Selector="ContentPresenter">
-                                <Setter Property="Margin" Value="0,0,10,8" />
-                            </Style>
-                        </ItemsControl.Styles>
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <UniformGrid Columns="2" />
@@ -253,11 +248,6 @@
                                Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                     <ItemsControl x:Name="SmallCardOptionsList" ItemsSource="{Binding SmallTrendCardOptions}"
                                   ItemTemplate="{StaticResource TrendCardOptionTemplate}">
-                        <ItemsControl.Styles>
-                            <Style Selector="ContentPresenter">
-                                <Setter Property="Margin" Value="0,0,10,8" />
-                            </Style>
-                        </ItemsControl.Styles>
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <UniformGrid Columns="2" />

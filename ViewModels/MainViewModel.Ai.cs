@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Collections.Generic;
 using System.Linq;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
@@ -25,6 +26,19 @@ public partial class MainViewModel
         AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
                       () => LoadScenesAsync(),
                       (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
+        AiChatHost.Open(AiChat);
+    }
+
+    /// <summary>
+    /// 户型编辑器顶栏的「AI 生成」：打开 AI 小爱管家并切到专属的「3D Home」标签，
+    /// 之后的生成 / 修改都通过 <see cref="Services.FloorPlanAi.FloorPlanAiBridge"/> 直接作用在编辑器里的方案上。
+    /// </summary>
+    public void OpenFloorPlanAiChat()
+    {
+        AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
+                      () => LoadScenesAsync(),
+                      (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
+        AiChat.StartFloorPlanConversation();
         AiChatHost.Open(AiChat);
     }
 
@@ -59,16 +73,26 @@ public partial class MainViewModel
         Speech.Reload();
     }
 
-    /// <summary>面板发问时拍一张快照：设备与场景都是当前家庭的展示对象，实时状态仍由工具现读。</summary>
+    /// <summary>
+    /// 面板发问时拍一张快照：设备与场景都是当前家庭的展示对象，实时状态仍由工具现读。
+    /// 开着「监控显示所有家庭」时，其他家庭的摄像头单独挂在 <see cref="AiHomeSnapshot.ExtraCameras"/> 上只供看画面。
+    /// </summary>
     private AiHomeSnapshot BuildAiSnapshot()
     {
         var home = SelectedHome?.Name ?? "";
         var scenes = SceneItems.Concat(AutomationItems)
                                .Select(item => item.Scene)
                                .ToList();
-        return new AiHomeSnapshot(home, _allDevices.ToList(), scenes)
+        IReadOnlyList<(MijiaDevice Device, string HomeName)> extraCameras = CameraWallAllHomes
+            ? _extraSourceDevices
+                .Where(d => d.IsCamera && !IsDeletedDevice(d))
+                .Select(d => (Device: d, HomeName: HomeLabelOf(d)))
+                .ToList()
+            : [];
+        return new AiHomeSnapshot(home, _allDevices.Where(d => !IsDeletedDevice(d)).ToList(), scenes)
         {
             HomeId = SelectedHome?.Id ?? "",
+            ExtraCameras = extraCameras,
         };
     }
 }

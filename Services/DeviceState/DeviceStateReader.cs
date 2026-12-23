@@ -31,8 +31,27 @@ public static class DeviceStateReader
 
         foreach (var d in devices)
         {
-            if (!d.IsOnline || d.PendingUntilMs > now) continue;
+            if (d.PendingUntilMs > now) continue;
             var did = d.TargetDid;
+
+            if (!d.IsOnline)
+            {
+                // 第三方设备（格力 / 美的 / 石头 / 海尔）的在线位只由 ThirdPartyHub 的回读回写：
+                // 判离线后如果这里直接跳过，它再也拿不到下一次读取，只能重启软件才可能恢复。
+                // 每拍留一个探测键让品牌客户端重新连一次（各客户端自己按最小读取间隔节流）
+                if (d.IsThirdParty && !string.IsNullOrEmpty(did))
+                    Add((did, 2, 1));
+                continue;
+            }
+
+            // 涂鸦 / 海尔：规格是本地合成的（功能点表 / 数字模型），通用控件（包括 siid=9 的「更多控制」）也要每拍回读，
+            // 云端状态只按被点名的键回填，不列出来这些控件就永远停在初始值
+            if (d.IsThirdParty && d.Spec is { } localSpec
+                && (did.StartsWith("tuya:", StringComparison.OrdinalIgnoreCase)
+                    || did.StartsWith("haier:", StringComparison.OrdinalIgnoreCase)
+                    || (did.StartsWith("midea:", StringComparison.OrdinalIgnoreCase) && d.IsWaterPurifier)))
+                foreach (var p in localSpec.Properties)
+                    if (p.Readable) Add((did, p.Siid, p.Piid));
 
             // 音箱音量单独读，不依赖有没有电源属性（播放类设备常常没有 on/off）
             if (d.IsSpeaker && d.SpeakerVolumeSiid > 0) Add((did, d.SpeakerVolumeSiid, d.SpeakerVolumePiid));
@@ -103,8 +122,8 @@ public static class DeviceStateReader
                 if (ac.FanPiid > 0) Add((did, ac.FanSiid, ac.FanPiid));
             }
 
-            // 扫地机：状态、运行位与电量都来自同一次 get_status，读电量键即可触发这一拍回读
-            if (d.IsVacuum)
+            // 扫地机 / 洗地机：状态、运行位与电量都来自同一拍回读，读电量键即可触发这一拍读取
+            if (d.IsVacuum || d.IsMoppingMachine)
                 Add((did, ThirdPartyProjection.VacuumBatterySiid, ThirdPartyProjection.VacuumBatteryPiid));
 
             // 用电卡要的是全屋所有报功率的设备：空调、浴霸这类默认外显温湿度，
@@ -145,6 +164,9 @@ public static class DeviceStateReader
                 // 路由器常用开关与连接状态（WiFi / 访客 / 指示灯 / 上网方式 / IP / 在线时长）
                 if (d.RouterSchema is { } router)
                     foreach (var (siid, piid) in router.PollKeys()) Add((did, siid, piid));
+                // 电子围栏：设备群与各成员设备的在线状态、时长、上线方式、是否进群跟着每拍回读
+                if (d.FenceSchema is { Valid: true } fence)
+                    foreach (var (siid, piid) in fence.PollKeys()) Add((did, siid, piid));
             }
 
             if (includeMetrics)
@@ -168,6 +190,9 @@ public static class DeviceStateReader
 
         void Add((string Did, int Siid, int Piid) key)
         {
+            // siid / piid 为 0 的是本地虚拟读数（如人体传感器的有人状态、老插座的功率），
+            // 值不走云端回读，没必要混进请求清单
+            if (key.Siid <= 0 || key.Piid <= 0) return;
             if (keys.Add(key)) query.Add(key);
         }
     }

@@ -32,6 +32,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         string homeLabel = "", Action<CameraWallTileVm>? toggleSplit = null)
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
+        // 大屏一格 / 托盘预览面积小：界面刷新与解码转帧都压到约 15 帧，多路同看时省 CPU；放大成独立窗仍是完整帧率
+        FrameIntervalMs = 66;
         HomeLabel = homeLabel ?? "";
         BeforeRemoteOpen = beforeRemoteOpen;
         _toggleSplit = toggleSplit;
@@ -120,12 +122,14 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     /// <summary>第二颗镜头这一路没有音轨可用（声音只挂在设备那条主会话上）。</summary>
     public bool CanMute => !Device.IsCameraVideoOnly && !SecondLens;
 
-    /// <summary>让位给独立窗时这一格没有自己的流，声音键也不该还能点。</summary>
-    public bool MuteEnabled => CanMute && !IsYielded;
+    /// <summary>声音键永远能点：没播 / 让位给独立窗时点的是下次开播要不要出声的预置。</summary>
+    public bool MuteEnabled => CanMute;
 
     public string MuteTip => !CanMute
         ? "这台设备没有声音通路"
-        : CameraSoundOn ? "现在出声，点一下静音" : "现在静音，点一下出声";
+        : CameraSoundOn
+            ? (IsStreaming ? "现在出声，点一下静音" : "打开画面时出声，点一下改成静音")
+            : (IsStreaming ? "现在静音，点一下出声" : "打开画面时静音，点一下改成出声");
 
     /// <summary>底栏主键上的字：正在播（或正在连）就是停止，否则是播放。</summary>
     public string PlayLabel => IsCameraLive || IsCameraConnecting ? "停止" : "播放";
@@ -278,13 +282,13 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     // ===== 静音 =====
 
     /// <summary>
-    /// 这一格的静音：播着就是当场切；停着记的是「下次开播要不要出声」。
+    /// 这一格的静音：播着就是当场切；停着 / 让位时记的是「下次开播要不要出声」。
     /// 两种都按 did 落一次盘，下次打开大屏照旧。
     /// </summary>
     [RelayCommand]
     private void ToggleMute()
     {
-        if (!MuteEnabled) return;
+        if (!CanMute) return;
         ToggleCameraSoundCommand.Execute(null);
         AppSettingsStore.SetCameraWallMuted(SettingsKey, StartMuted);
     }
@@ -440,6 +444,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 break;
             case nameof(IsCameraLive):
             case nameof(IsCameraConnecting):
+                OnPropertyChanged(nameof(MuteTip));
                 OnPropertyChanged(nameof(PlayLabel));
                 OnPropertyChanged(nameof(IsStreaming));
                 OnPropertyChanged(nameof(HasVideo));

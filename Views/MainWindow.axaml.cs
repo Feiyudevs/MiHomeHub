@@ -20,6 +20,7 @@ using MiHomeHub.Controls;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.FloorPlanAi;
 using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
@@ -94,6 +95,9 @@ public partial class MainWindow : SurfaceWindow
         UseGlassBackdrop = ThemeStore.Glass;
         InitializeComponent();
         GlassBrushScope.ApplySolidDark(FloorPlanHost, ThemeStore.Glass);
+        // 主窗口外观自定义：边框色 / 透明度，毛玻璃模式下还有底色 / 透明度
+        ApplyWindowChrome();
+        ThemeStore.ChromeChanged += ApplyWindowChrome;
 
         // 先挑缩放档：小屏 / 系统放大显示时整窗按档位缩，最小尺寸与默认尺寸都跟这个因子走。
         // 此刻窗口还没显示，屏幕取「记忆落点所在的屏」，取不到就按 1.0 起步，显示后再校。
@@ -135,7 +139,12 @@ public partial class MainWindow : SurfaceWindow
             Dispatcher.UIThread.Post(SyncScaleCanvas, DispatcherPriority.Loaded);
             QueueCaptureNormalBounds();
         };
-        Opened += (_, _) => ApplySavedPlacement();
+        Opened += (_, _) =>
+        {
+            ApplySavedPlacement();
+            // 上次 AI 生成户型中途退出 / 结果还没打开：等窗口站稳后回到编辑器把结果恢复出来
+            Dispatcher.UIThread.Post(TryRecoverFloorPlanAiAfterStartup, DispatcherPriority.Background);
+        };
         // 拖动结束的写盘挂在定时器上，关闭时补一次，避免最后一次变化随静默期丢掉
         Closing += OnClosing;
 
@@ -143,6 +152,7 @@ public partial class MainWindow : SurfaceWindow
         InitIdleMemoryTrimmer();
         Closed += (_, _) =>
         {
+            ThemeStore.ChromeChanged -= ApplyWindowChrome;
             _releasedContentTrimTimer?.Stop();
             StopContentRelease();
             DisplayWatcher.Changed -= OnDisplayChanged;
@@ -491,6 +501,30 @@ public partial class MainWindow : SurfaceWindow
         var canvasHeight = (height - inset * 2) / f;
         if (Math.Abs(UiScaleCanvas.Width - canvasWidth) > 0.5) UiScaleCanvas.Width = canvasWidth;
         if (Math.Abs(UiScaleCanvas.Height - canvasHeight) > 0.5) UiScaleCanvas.Height = canvasHeight;
+        ApplyTitleBarCompact(canvasWidth);
+    }
+
+    // 标题栏在「文字展开」形态下整排大约要 1090 设计像素（开发模式两枚胶囊、音箱胶囊、家庭名、刷新与搜索都在时）；
+    // 画布窄过阈值就切紧凑形态（见 MainWindowStyles 的 Grid.TitleBar.compact）：胶囊只留图标，
+    // 把空间让给最右侧的窗口按钮，关闭按钮不会再被挤出窗口。搜索框展开（32 → 252）和更新提示条
+    // 出现时还会再占一截，阈值跟着放宽，宽窗口下遇到这两种情况也同样提前让位。
+    private const double TitleBarCompactBaseWidth = 1180d;
+    private const double TitleBarSearchExtraWidth = 220d;
+    private const double TitleBarBannerExtraWidth = 350d;
+
+    /// <summary>
+    /// 按画布宽度（设计坐标，已除掉 UI 缩放因子）切换标题栏紧凑形态：
+    /// 只改样式类与 ViewModel 上的可见性开关，胶囊里的文字 / 徽标由样式和绑定自行收放。
+    /// </summary>
+    private void ApplyTitleBarCompact(double canvasWidth)
+    {
+        if (double.IsNaN(canvasWidth) || canvasWidth <= 1) return;
+        var limit = TitleBarCompactBaseWidth
+                    + (_searchOpen ? TitleBarSearchExtraWidth : 0d)
+                    + (Vm?.IsUpdateBannerVisible == true ? TitleBarBannerExtraWidth : 0d);
+        var compact = canvasWidth < limit;
+        if (Vm is { } vm && vm.TitleBarCompact != compact) vm.TitleBarCompact = compact;
+        FindMainControl<Grid>("TitleBar")?.Classes.Set("compact", compact);
     }
 
     /// <summary>
@@ -589,6 +623,7 @@ public partial class MainWindow : SurfaceWindow
         if (width <= 1 || height <= 1) return;
         UiScaleCanvas.Width = width;
         UiScaleCanvas.Height = height;
+        ApplyTitleBarCompact(width);
     }
 
     /// <summary>
@@ -825,13 +860,49 @@ public partial class MainWindow : SurfaceWindow
     protected override bool GlassBackdropBlocked => _presentingHiddenFrame;
 
     /// <summary>设置里切换毛玻璃主题后由 VM 调用：按已保存的偏好开关原生磨砂宿主。</summary>
-    public void ApplyGlassMode() => SetGlassBackdrop(ThemeStore.Glass);
+    public void ApplyGlassMode()
+    {
+        SetGlassBackdrop(ThemeStore.Glass);
+        ApplyWindowChrome();
+    }
+
+    /// <summary>
+    /// 主窗口外观自定义：边框色 / 透明度；毛玻璃底色 / 透明度只在毛玻璃主题下生效。
+    /// 颜色留空（跟随主题）时取当前主题自带的默认色，但透明度仍按滑杆存的值走，
+    /// 所以默认色块下单独调透明度也生效。
+    /// </summary>
+    private void ApplyWindowChrome()
+    {
+        var borderHex = string.IsNullOrWhiteSpace(ThemeStore.MainBorderHex)
+            ? ThemeStore.DefaultBorderHex
+            : ThemeStore.MainBorderHex;
+        ShellBorderBrush = Color.TryParse(borderHex, out var borderColor)
+            ? new SolidColorBrush(borderColor, Math.Clamp(ThemeStore.MainBorderOpacity / 100.0, 0, 1))
+            : null;
+
+        // 实色主题不收自定义底色：直接回落主题 BgBrush；
+        // 毛玻璃模式下只有磨砂宿主真的生效才用半透明底色，挂不上（系统透明效果关 / 合成层失败）
+        // 时也必须回落实色，否则外壳透出桌面、内容面板却是实底，整窗背景会裂成两块。
+        var bgHex = string.IsNullOrWhiteSpace(ThemeStore.GlassBgHex)
+            ? ThemeStore.DefaultGlassBgHex
+            : ThemeStore.GlassBgHex;
+        ShellBackground = ThemeStore.Glass && IsGlassBackdropActive && Color.TryParse(bgHex, out var bgColor)
+            ? new SolidColorBrush(bgColor, Math.Clamp(ThemeStore.GlassBgOpacity / 100.0, 0, 1))
+            : null;
+    }
 
     /// <summary>毛玻璃开关变化时，户型工作区（3D 总览 / 户型编辑）挂上深色实底，整页不走玻璃。</summary>
     protected override void OnGlassBackdropChanged(bool active)
     {
         base.OnGlassBackdropChanged(active);
         if (FloorPlanHost is { } host) GlassBrushScope.ApplySolidDark(host, active && ThemeStore.Glass);
+        ApplyWindowChrome();
+        if (!active && ThemeStore.Glass && DataContext is MainViewModel vm)
+        {
+            vm.Log(GlassUnavailableReason == "系统透明效果未开"
+                ? "系统「透明效果」未开启，毛玻璃暂不可用，已回退深色"
+                : "毛玻璃暂时不可用，已回退深色");
+        }
     }
 
     private IBrush? _resizePageMask;
@@ -1343,6 +1414,30 @@ public partial class MainWindow : SurfaceWindow
 
     internal bool IsFloorPlanOpen => FloorPlanHost?.IsVisible == true;
 
+    /// <summary>
+    /// 上次退出时 AI 生成户型还没走完 / 结果还没打开：启动后自动回到编辑器，
+    /// 由编辑器把上次的任务恢复出来（已完成直接打开，被打断的询问是否继续）。
+    /// </summary>
+    private void TryRecoverFloorPlanAiAfterStartup()
+    {
+        try
+        {
+            if (FloorPlanJobStore.Default.Load() is null) return;
+            if (IsFloorPlanOpen)
+            {
+                if (FloorPlanWorkspace is { Current: not FloorPlanPage.Editor } workspace)
+                    workspace.Open(FloorPlanPage.Editor);
+                return;
+            }
+            if (Vm?.DeveloperEntriesVisible != true) return;
+            OpenFloorPlan(FloorPlanPage.Editor);
+        }
+        catch
+        {
+            /* 恢复入口失败不拦启动；用户手动进编辑器时还会再查一次任务 */
+        }
+    }
+
     /// <summary>内容树每次重建都要重挂一次：工作区随模板一起是新的实例。</summary>
     private void WireFloorPlanWorkspace()
     {
@@ -1517,6 +1612,7 @@ public partial class MainWindow : SurfaceWindow
         if (_searchOpen == open) return;
         _searchOpen = open;
         SearchBox.Classes.Set("open", open);
+        ApplyTitleBarCompact(UiScaleCanvas.Width);
         if (open)
         {
             SearchInput.Focus();
@@ -1610,6 +1706,7 @@ public partial class MainWindow : SurfaceWindow
             _observedMainViewModel.DeleteConfirmRequested += OnDeleteConfirmRequested;
         }
         if (_mainContentRoot is not null) _mainContentRoot.DataContext = DataContext;
+        ApplyTitleBarCompact(UiScaleCanvas.Width);
     }
 
     /// <summary>房间 / 场景要换图标时弹出选择窗；解析与落盘都在弹窗视图模型里完成。</summary>

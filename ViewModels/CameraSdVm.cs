@@ -53,6 +53,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     private bool _soundWanted;
     /// <summary>每次接声音各自一个号：晚接上的音轨发现号变了就自己收掉，别留成没人管的孤儿。</summary>
     private int _audioGeneration;
+    private volatile bool _audioConnecting;
     private bool _autoNext;
     /// <summary>续播换段的时间点与当时的帧号：到点还没新画面就退回整段重开，别把画面冻在那儿。</summary>
     private long _switchAt;
@@ -73,6 +74,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         _device = device;
         _log = log;
         _soundWanted = !AppSettingsStore.CameraMuteOnOpen;
+        CameraSoundOn = _soundWanted;
         _selectedDate = DateTime.Today;
         DateText = _selectedDate.ToString("yyyy年M月d日");
         DayOfWeekText = _selectedDate.ToString("dddd");
@@ -134,6 +136,9 @@ public partial class CameraSdVm : ObservableObject, IDisposable
 
     [ObservableProperty] private bool _isLoading;
     [ObservableProperty] private string _listStatus = "正在读 SD 卡…";
+    /// <summary>读卡本身失败（连不上画面源 / 接口报错 / 超时）：和「这一天确实没录像」分开显示，失败时给重试。</summary>
+    [ObservableProperty] private bool _isFailed;
+    [ObservableProperty] private string _errorText = "";
     [ObservableProperty] private SdEventItem? _selectedEvent;
     [ObservableProperty] private IReadOnlyList<CameraSdFile>? _dayFiles;
     [ObservableProperty] private IReadOnlyList<CameraSdEvent>? _timelineEvents;
@@ -160,7 +165,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
 
     // ===== 声音 =====
 
-    /// <summary>回看流有没有把音轨接出来；没接上时声音键置灰，不假装能响。</summary>
+    /// <summary>回看流有没有把音轨接出来：只描述现状，不决定声音键能不能点。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
     private bool _cameraSoundAvailable;
@@ -169,7 +174,10 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
     private bool _cameraSoundOn;
 
-    public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";
+    /// <summary>声音键永远能点：没有声音通路的设备才置灰，没播 / 没加载完时点的是下次出声的预置。</summary>
+    public bool CanToggleSound => !_device.IsCameraVideoOnly;
+
+    public string CameraSoundLabel => CameraSoundOn ? "声音" : "静音";
 
     [ObservableProperty] private IImage? _frame;
     [ObservableProperty] private int _frameVersion;
@@ -184,7 +192,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     private const int DayStripDays = 60;
     private static readonly DateTime DayStripEarliest = new(2000, 1, 1);
 
-    public bool IsEmpty => !IsLoading && (DayFiles == null || DayFiles.Count == 0);
+    public bool IsEmpty => !IsLoading && !IsFailed && (DayFiles == null || DayFiles.Count == 0);
     public bool ShowPausedOverlay => HasVideo && !IsPlaying && !IsBuffering;
     public bool ShowEmptyStage => !HasVideo && !IsBuffering;
     public string SpeedText => Speed + "×";
@@ -206,6 +214,8 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(ShowNoEvents));
     }
+
+    partial void OnIsFailedChanged(bool value) => OnPropertyChanged(nameof(IsEmpty));
 
     partial void OnDayFilesChanged(IReadOnlyList<CameraSdFile>? value)
     {
@@ -326,9 +336,14 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         _loadCts = new CancellationTokenSource();
         var ct = _loadCts.Token;
 
-        await StopPlaybackCoreAsync("已切换日期").ConfigureAwait(true);
+        // 刷新按钮点下去马上进加载态：停回看流可能要等画面源一小会儿
         IsLoading = true;
+        IsFailed = false;
+        ErrorText = "";
         ListStatus = "正在读 SD 卡文件表…";
+
+        await StopPlaybackCoreAsync("已切换日期").ConfigureAwait(true);
+        if (ct.IsCancellationRequested) return;
         _suppressEventSeek = true;
         SelectedEvent = null;
         _suppressEventSeek = false;
@@ -347,9 +362,14 @@ public partial class CameraSdVm : ObservableObject, IDisposable
             var ensure = await CameraGo2Rtc.EnsureAsync(_device, ct).ConfigureAwait(true);
             if (!ensure.ok)
             {
+                IsFailed = true;
+                ErrorText = string.IsNullOrWhiteSpace(ensure.error)
+                    ? "连不上摄像机，请稍后重试。"
+                    : ensure.error;
                 IsLoading = false;
-                ListStatus = ensure.error;
-                StageStatus = ensure.error;
+                ListStatus = "";
+                StageStatus = ErrorText;
+                _log($"{_device.Name} SD 回看连接失败：{ensure.error}");
                 return;
             }
 
@@ -395,9 +415,11 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         catch (Exception ex)
         {
             if (ct.IsCancellationRequested) return;
+            IsFailed = true;
+            ErrorText = FriendlyError(ex.GetBaseException().Message);
             IsLoading = false;
-            ListStatus = FriendlyError(ex.GetBaseException().Message);
-            StageStatus = ListStatus;
+            ListStatus = "";
+            StageStatus = ErrorText;
             _log($"{_device.Name} SD 回看读取失败：{ex.GetBaseException().Message}");
         }
         finally
@@ -433,9 +455,14 @@ public partial class CameraSdVm : ObservableObject, IDisposable
 
         if (DayFiles is { Count: > 0 } files)
         {
-            foreach (var group in files.GroupBy(f => f.LocalStart.Hour).OrderBy(g => g.Key))
+            var dayStart = SelectedDate.Date;
+            // 跨零点的片段起点落在头一天，单拎成前导一组放在最前面（时间上它排在最前）
+            foreach (var group in files
+                .GroupBy(f => (PrevDay: f.LocalStart.Date < dayStart, f.LocalStart.Hour))
+                .OrderBy(g => g.Key.PrevDay ? 0 : 1)
+                .ThenBy(g => g.Key.Hour))
             {
-                var hour = new SdHourGroup(group.Key, $"{group.Count()} 段", ToggleHour);
+                var hour = new SdHourGroup(group.Key.Hour, $"{group.Count()} 段", ToggleHour);
                 foreach (var file in group) hour.Clips.Add(new SdClipItem(file));
                 ClipHours.Add(hour);
             }
@@ -456,26 +483,28 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     /// <summary>默认展开当前所在小时（看往日则展开第一个有内容的小时）。</summary>
     private void ExpandDefaultHour()
     {
-        var hour = SelectedDate.Date == DateTime.Today ? DateTime.Now.Hour : -1;
-        ExpandDefaultHour(EventHours, hour);
-        ExpandDefaultHour(ClipHours, hour);
+        var day = SelectedDate.Date;
+        var hour = day == DateTime.Today ? DateTime.Now.Hour : -1;
+        ExpandDefaultHour(EventHours, g => g.Hour == hour);
+        ExpandDefaultHour(ClipHours, g => g.Hour == hour && g.Clips.Any(c => c.File.LocalStart.Date == day));
     }
 
-    private static void ExpandDefaultHour(IEnumerable<SdHourGroup> column, int hour)
+    private static void ExpandDefaultHour(IEnumerable<SdHourGroup> column, Func<SdHourGroup, bool> match)
     {
-        var target = column.FirstOrDefault(g => g.Hour == hour) ?? column.FirstOrDefault();
+        var target = column.FirstOrDefault(match) ?? column.FirstOrDefault();
         if (target != null) target.IsExpanded = true;
     }
 
-    /// <summary>回放到哪一小时，就把「全天」列切到那一小时，别让高亮藏在收起的小时里；事件列留给用户自己翻。</summary>
-    private void ExpandHourFor(CameraSdFile file) => ExpandPlayedHour(ClipHours, file.LocalStart.Hour);
+    /// <summary>回放到哪一段，就把「全天」列切到它所在的小时，别让高亮藏在收起的小时里；事件列留给用户自己翻。</summary>
+    private void ExpandHourFor(CameraSdFile file) =>
+        ExpandPlayedHour(ClipHours, g => g.Clips.Any(c => c.File.Start == file.Start));
 
-    private static void ExpandPlayedHour(IEnumerable<SdHourGroup> column, int hour)
+    private static void ExpandPlayedHour(IEnumerable<SdHourGroup> column, Func<SdHourGroup, bool> match)
     {
-        if (column.Any(g => g.IsExpanded && g.Hour == hour)) return;
-        var match = column.FirstOrDefault(g => g.Hour == hour);
-        if (match == null) return;
-        foreach (var other in column) other.IsExpanded = ReferenceEquals(other, match);
+        if (column.Any(g => g.IsExpanded && match(g))) return;
+        var hit = column.FirstOrDefault(match);
+        if (hit == null) return;
+        foreach (var other in column) other.IsExpanded = ReferenceEquals(other, hit);
     }
 
     [RelayCommand]
@@ -586,7 +615,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
                 return;
             }
 
-            // 音轨没起来会把整条回看流一起拖垮：退回纯视频再开一次，画面照常、声音按钮置灰
+            // 音轨没起来会把整条回看流一起拖垮：退回纯视频再开一次，画面照常、只是暂时没有声音
             if (!opened.ok && withAudio)
             {
                 decoder.Dispose();
@@ -725,11 +754,25 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     /// <summary>在后台线程上接声音：回看流刚起来时画面源偶尔会掐断 RTSP，重试几次就能接上。</summary>
     private void StartAudio(CancellationToken token, int generation)
     {
+        if (_audioConnecting) return;
+        _audioConnecting = true;
+        try
+        {
+            ConnectAudio(token, generation);
+        }
+        finally
+        {
+            _audioConnecting = false;
+        }
+    }
+
+    private void ConnectAudio(CancellationToken token, int generation)
+    {
         var rtsp = CameraGo2Rtc.RtspUrl;
         var name = CameraGo2Rtc.PlaybackStreamName(_device.Did);
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(name)) return;
 
-        var player = new CameraAudioPlayer();
+        var player = new CameraAudioPlayer { Muted = !_soundWanted };
         if (!player.Available)
         {
             player.Dispose();
@@ -803,13 +846,25 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>声音开关：音轨还没接上时记的是「这一扇回看窗要不要出声」。</summary>
+    /// <summary>声音开关：音轨还没接上时记的是「这一扇回看窗要不要出声」；正播着 1× 却没接上音轨，点开时再试一次。</summary>
     [RelayCommand]
     private void ToggleSound()
     {
         _soundWanted = !_soundWanted;
         CameraSoundOn = _soundWanted;
-        if (_audioPlayer != null) _audioPlayer.Muted = !_soundWanted;
+        if (_audioPlayer != null)
+        {
+            _audioPlayer.Muted = !_soundWanted;
+        }
+        else if (_soundWanted && IsPlaying && Speed == 1 && !_audioConnecting)
+        {
+            var cts = _playCts;
+            if (cts != null && !cts.Token.IsCancellationRequested)
+            {
+                var gen = _audioGeneration;
+                _ = Task.Run(() => StartAudio(cts.Token, gen));
+            }
+        }
         _log(_soundWanted ? "SD 回看声音：开" : "SD 回看声音：静音");
     }
 

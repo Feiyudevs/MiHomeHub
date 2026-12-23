@@ -186,8 +186,7 @@
         <!-- 右：画面 + 进度 -->
         <Grid Grid.Column="1" RowDefinitions="*,Auto" RowSpacing="10">
             <Border CornerRadius="16" ClipToBounds="True"
-                    Background="{DynamicResource CamStageBrush}"
-                    BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1">
+                    Classes="CamStage" Classes.play="{Binding HasClip}">
                 <Panel>
                     <ctl:CameraFrameView Frame="{Binding Frame}"
                                          FrameVersion="{Binding FrameVersion}"
@@ -297,7 +296,7 @@
 
                 <Button Grid.Column="3" Classes="SegBtn" Height="34" Padding="8,0"
                         Command="{Binding ToggleSoundCommand}"
-                        IsEnabled="{Binding CameraSoundAvailable}"
+                        IsEnabled="{Binding CanToggleSound}"
                         ToolTip.Tip="声音开关">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <Panel Width="13" Height="11" VerticalAlignment="Center"

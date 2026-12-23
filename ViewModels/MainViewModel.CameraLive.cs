@@ -84,7 +84,7 @@ public partial class MainViewModel
         if (waking && !IsCameraConnecting) return;
         CameraWaking = waking;
     });
-    /// <summary>当前画面流里有没有音轨；没有时声音开关置灰，不假装能响。</summary>
+    /// <summary>当前画面流里有没有音轨：只描述现状，不决定声音键能不能点。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
     [NotifyPropertyChangedFor(nameof(CameraSoundAudible))]
@@ -95,13 +95,13 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(CameraSoundAudible))]
     private bool _cameraSoundOn;
 
+    /// <summary>声音键上的字按预置 / 当前状态写，没接上音轨时也能看出要不要出声。</summary>
+    public string CameraSoundLabel => CameraSoundOn ? "声音" : "静音";
+
     /// <summary>声音接上了，但采到的几乎全是静音（多半是摄像机麦克风没开）。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundAudible))]
     private bool _cameraSoundSilent;
-
-    /// <summary>声音按钮上的字：接上了显示开 / 静音，没接上就还是「声音」。</summary>
-    public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";
 
     /// <summary>
     /// 声音真的在出：画面播着、没静音、音轨接上了、采到的也不是一整片静音。
@@ -351,6 +351,9 @@ public partial class MainViewModel
                 StopCameraLiveCore("");
         }
 
+        // 换到另一台设备时上一台的 AI 优化提示不再沿用
+        DrawerAiOptimizeStatus = "";
+
         OnPropertyChanged(nameof(ShowCameraPanel));
         OnPropertyChanged(nameof(ShowCameraFirewallAllow));
         OnPropertyChanged(nameof(ShowCameraLensSwitch));
@@ -446,6 +449,8 @@ public partial class MainViewModel
     private CameraReconnect? _cameraPlayback;
     private CameraAudioSource? _cameraAudio;
     private CameraAudioPlayer? _audioPlayer;
+    /// <summary>用户点声音键触发的那一次重接还没跑完：别叠着连开好几条 RTSP。</summary>
+    private volatile bool _cameraAudioRetrying;
     private CameraTalkSession? _cameraTalk;
     private CameraTalkSession? _cameraTalkPending;
     private DispatcherTimer? _cameraTalkFirstFrameTimer;
@@ -456,6 +461,8 @@ public partial class MainViewModel
     private string _cameraStreamDid = "";
     /// <summary>这一路有没有音轨：触屏音箱的摄像头只有画面，别去接声音空转重试。</summary>
     private bool _cameraStreamVideoOnly;
+    /// <summary>这一路想不想出声：没开播或音轨还没接上时点声音键改的是这里，接上后照这个来。</summary>
+    private bool _cameraSoundWanted;
     private CancellationTokenSource? _cameraCts;
     /// <summary>
     /// 每开播 / 停止各加一：EnsureAsync 可能要等几秒，这期间用户又把画面停了的话，
@@ -486,6 +493,8 @@ public partial class MainViewModel
 
         CameraNeedHevc = false;
         CameraWaking = false;
+        _cameraSoundWanted = IsCameraTalking || !CameraMuteOnOpen;
+        CameraSoundOn = _cameraSoundWanted;
         IsCameraLive = true;
         IsCameraConnecting = true;
         CameraLiveStatus = "正在连接…";
@@ -700,6 +709,8 @@ public partial class MainViewModel
     private void StartCameraAudio(CancellationToken token)
     {
         if (_cameraStreamVideoOnly) return;
+        // 默认静音开播：连音轨都不接，省掉一条 RTSP 线程和整条音频解码 / 清洗链；点声音键或开始对讲时再按需接上
+        if (!IsCameraTalking && !_cameraSoundWanted) return;
         var rtsp = CameraGo2Rtc.RtspUrl;
         var name = _cameraStreamDid;
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(name)) return;
@@ -758,7 +769,11 @@ public partial class MainViewModel
             // 这条被同一台设备别处（独立窗 / 桌面卡）新接的音轨顶掉了：声音已停，按钮要收回去
             candidate.Preempted += () => Dispatcher.UIThread.Post(() =>
             {
-                if (ReferenceEquals(_cameraAudio, candidate)) CameraSoundOn = false;
+                if (ReferenceEquals(_cameraAudio, candidate))
+                {
+                    _cameraSoundWanted = false;
+                    CameraSoundOn = false;
+                }
             });
             if (candidate.Start(rtsp, name, out error, token))
             {
@@ -788,12 +803,12 @@ public partial class MainViewModel
                 player.Dispose();
                 return;
             }
-            var wantSound = _cameraAudio != null ? CameraSoundOn : IsCameraTalking || !CameraMuteOnOpen;
+            var wantSound = IsCameraTalking || _cameraSoundWanted;
             if (_cameraAudio != null) StopCameraAudio();
             _cameraAudio = source;
             _audioPlayer = player;
             CameraSoundAvailable = true;
-            // 对讲期间默认双向；其余时候仍按「打开时静音」的偏好
+            // 对讲期间默认双向；其余时候按用户点声音键定下的选择
             CameraSoundOn = source.IsRunning && wantSound;
             player.Muted = !CameraSoundOn;
         });
@@ -807,7 +822,7 @@ public partial class MainViewModel
         _cameraAudio = null;
         _audioPlayer = null;
         CameraSoundAvailable = false;
-        CameraSoundOn = false;
+        CameraSoundOn = _cameraSoundWanted;
         CameraSoundSilent = false;
     }
 
@@ -818,20 +833,45 @@ public partial class MainViewModel
         CameraMuteOnOpen = !CameraMuteOnOpen;
         Log(CameraMuteOnOpen ? "打开画面时默认静音" : "打开画面时直接出声");
     }
-    /// <summary>声音开关：接上了就真出声 / 真静音，没接上就置灰。音轨已经断了（被顶掉或随流掉线）就重新接一条。</summary>
+    /// <summary>声音开关：任何时候都能点。没接上音轨时记的是「这一路要不要出声」，接上后照这个来；音轨断了就重新接一条。</summary>
     [RelayCommand]
     private void ToggleCameraSound()
     {
-        if (!CameraSoundAvailable || _audioPlayer == null) return;
-        CameraSoundOn = !CameraSoundOn;
-        if (CameraSoundOn && _cameraAudio is { IsRunning: false })
+        if (DrawerDevice is { IsCameraVideoOnly: true }) return;
+        _cameraSoundWanted = !_cameraSoundWanted;
+        CameraSoundOn = _cameraSoundWanted;
+        if (CameraSoundOn && _audioPlayer == null && IsCameraLive && !_cameraAudioRetrying)
+        {
+            // 开播时音轨没接上（画面源刚起来会掐 RTSP / 设备出音轨慢）：想听时再试一次
+            var token = _cameraPlayback?.ActiveToken ?? new CancellationToken(canceled: true);
+            if (!token.IsCancellationRequested)
+            {
+                _cameraAudioRetrying = true;
+                _ = Task.Run(() =>
+                {
+                    try { StartCameraAudio(token); }
+                    finally { _cameraAudioRetrying = false; }
+                });
+            }
+        }
+        else if (CameraSoundOn && _audioPlayer != null && _cameraAudio is { IsRunning: false })
         {
             var token = _cameraPlayback?.ActiveToken ?? new CancellationToken(canceled: true);
             StopCameraAudio();
             if (!token.IsCancellationRequested) Task.Run(() => StartCameraAudio(token));
+            Log(CameraSoundOn ? "摄像机声音：开" : "摄像机声音：静音");
             return;
         }
-        _audioPlayer.Muted = !CameraSoundOn;
+        if (_audioPlayer != null)
+        {
+            if (CameraSoundOn) _audioPlayer.Muted = false;
+            // 静音就把音轨整条停掉：不再占着 RTSP 连接，也不再白跑音频解码与清洗链；想听时再按需重接
+            else StopCameraAudio();
+        }
+        else if (!CameraSoundOn)
+        {
+            StopCameraAudio();
+        }
         Log(CameraSoundOn ? "摄像机声音：开" : "摄像机声音：静音");
     }
 
@@ -962,8 +1002,23 @@ public partial class MainViewModel
     /// <summary>对讲开始时把抽屉小画面的声音接上；音轨晚到也会按 IsCameraTalking 出声。</summary>
     private void EnsureCameraTalkSound()
     {
+        _cameraSoundWanted = true;
         CameraSoundOn = true;
-        if (_audioPlayer != null) _audioPlayer.Muted = false;
+        if (_audioPlayer != null)
+        {
+            _audioPlayer.Muted = false;
+            return;
+        }
+        // 开播时是静音的、音轨根本没接：对讲临时把音轨接上
+        if (!IsCameraLive || _cameraAudioRetrying) return;
+        var token = _cameraPlayback?.ActiveToken ?? new CancellationToken(canceled: true);
+        if (token.IsCancellationRequested) return;
+        _cameraAudioRetrying = true;
+        _ = Task.Run(() =>
+        {
+            try { StartCameraAudio(token); }
+            finally { _cameraAudioRetrying = false; }
+        });
     }
 
     /// <summary>截图：直接把界面上正在显示的那一帧存成 PNG，不重新取流。</summary>
@@ -1213,6 +1268,7 @@ public partial class MainViewModel
         _cameraAudio = null;
         _audioPlayer = null;
         _cameraStreamVideoOnly = false;
+        _cameraSoundWanted = false;
         CameraSoundAvailable = false;
         CameraSoundOn = false;
         CameraSoundSilent = false;
@@ -1243,19 +1299,20 @@ public partial class MainViewModel
             : new CameraNoteCard(CameraNoteTone.Notice, hint);
     }
 
-    /// <summary>只留最新一帧。停播后到达的旧帧不能覆盖下一次连接的画面。</summary>
-    private void QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
+    /// <summary>只留最新一帧。交给界面的是解码线程刚写好的整块缓冲，换回上一帧腾出来的那块继续写，不再整帧拷贝。</summary>
+    private byte[] QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
     {
         lock (_frameLock)
         {
-            if (token.IsCancellationRequested) return;
-            var need = w * h * 4;
-            if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
-            Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
+            if (token.IsCancellationRequested) return bgra;
+            var recycle = _frameBuf;
+            _frameBuf = bgra;
             _frameWidth = w;
             _frameHeight = h;
             _frameToken = token;
             _frameDirty = true;
+            var need = w * h * 4;
+            return recycle != null && recycle.Length >= need ? recycle : new byte[Math.Max(need, 1)];
         }
     }
 

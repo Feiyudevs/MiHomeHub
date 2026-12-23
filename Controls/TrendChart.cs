@@ -165,6 +165,10 @@ public class TrendChart : Control, ICustomHitTest
     public static readonly StyledProperty<int> HighlightIndexProperty =
         AvaloniaProperty.Register<TrendChart, int>(nameof(HighlightIndex), -1);
 
+    /// <summary>柱状模式下逐柱配色（电网卡按用电程度分 5 档上色）：下标对应 Values，null / 越界退回主色。</summary>
+    public static readonly StyledProperty<IReadOnlyList<IBrush?>?> BarBrushesProperty =
+        AvaloniaProperty.Register<TrendChart, IReadOnlyList<IBrush?>?>(nameof(BarBrushes));
+
     /// <summary>
     /// 要重点标注的点（下标）：称重这类记录里，光脚测到身体成分的那几次会多套一圈描边，
     /// 一眼能看出哪些点带详情、哪些只是称了个体重。
@@ -208,7 +212,8 @@ public class TrendChart : Control, ICustomHitTest
             IsBarsProperty, HighlightIndexProperty, ShowEndDotProperty, ThicknessProperty,
             UnitTextProperty, TimeStepMinutesProperty, XLabelsProperty, TipBackgroundProperty, TipForegroundProperty,
             IsDailyBarsProperty, IsDotsProperty, ShowBandProperty, ShowMeanLineProperty, BaselineProperty,
-            LowsProperty, HighsProperty, MarkedIndicesProperty, SeriesProperty, LegendForegroundProperty);
+            LowsProperty, HighsProperty, MarkedIndicesProperty, SeriesProperty, LegendForegroundProperty,
+            BarBrushesProperty);
     }
 
     /// <summary>序列换新时开一段过渡；卡片里后长出来的图也淡入，不整块突然亮起。</summary>
@@ -363,6 +368,12 @@ public class TrendChart : Control, ICustomHitTest
         set => SetValue(HighlightIndexProperty, value);
     }
 
+    public IReadOnlyList<IBrush?>? BarBrushes
+    {
+        get => GetValue(BarBrushesProperty);
+        set => SetValue(BarBrushesProperty, value);
+    }
+
     public bool ShowEndDot
     {
         get => GetValue(ShowEndDotProperty);
@@ -426,7 +437,11 @@ public class TrendChart : Control, ICustomHitTest
         DrawBaseline(context, values, stroke, width, height);
 
         if (IsDots) DrawDots(context, values, stroke, width, height);
-        else if (IsBars) DrawBars(context, values, stroke, width, height);
+        else if (IsBars)
+        {
+            DrawBars(context, values, stroke, width, height);
+            DrawYearDividers(context, width, height, values.Count);
+        }
         else DrawCurve(context, values, stroke, width, height);
 
         if (_hoverIndex >= 0) DrawHover(context, values, stroke, width, height);
@@ -770,8 +785,17 @@ public class TrendChart : Control, ICustomHitTest
     /// <summary>柱状图的槽位：柱宽与柱间距。柱子从左边第一像素铺满整宽，画柱和悬停定位共用这一套。</summary>
     private static (double BarW, double Gap) BarLayout(double width, int count)
     {
+        if (count <= 0) return (0, 0);
+        if (count == 1) return (width, 0);
+        // 柱子多（半年 / 全年逐日）时先收窄柱间距，至少给每根柱留 2px，间距最低收到 0，
+        // 不然上百根柱子按固定 3px 间距排过去会把柱宽算成负数，整张图直接空白
         const double gap = 3.0;
-        return ((width - gap * (count - 1)) / count, gap);
+        var minBarW = 2.0;
+        var usable = width - minBarW * count;
+        var gapNow = usable <= 0 ? 0 : Math.Min(gap, usable / (count - 1));
+        if (gapNow < 0) gapNow = 0;
+        var barW = (width - gapNow * (count - 1)) / count;
+        return (barW, gapNow);
     }
 
     /// <summary>第 idx 根柱子的中心横坐标：悬停光点与指示线钉在这里，不能拿曲线的等分点。</summary>
@@ -817,8 +841,41 @@ public class TrendChart : Control, ICustomHitTest
                 ctx.LineTo(new Point(x + barW, height));
                 ctx.EndFigure(true);
             }
-            context.DrawGeometry(i == focus ? stroke : baseBrush, null, geo);
+            context.DrawGeometry(BarBrushAt(i) ?? (i == focus ? stroke : baseBrush), null, geo);
         }
+    }
+
+    /// <summary>逐柱指定的颜色（电网卡 5 档用电配色）；没配就返回 null，交给主色逻辑。</summary>
+    private IBrush? BarBrushAt(int index)
+        => BarBrushes is { } brushes && index >= 0 && index < brushes.Count ? brushes[index] : null;
+
+    /// <summary>年份分隔虚线：XLabels 以「yyyy年…」开头时，相邻两格跨年就在交界处画一条竖虚线。</summary>
+    private void DrawYearDividers(DrawingContext context, double width, double height, int count)
+    {
+        if (XLabels is not { Count: > 0 } labels || count < 2) return;
+        if (GridBrush is not { } grid) return;
+        var (barW, gap) = BarLayout(width, count);
+        if (barW <= 0) return;
+        IBrush brush = grid;
+        if (TryColor(grid) is { } c)
+            brush = new SolidColorBrush(Color.FromArgb(190, c.R, c.G, c.B));
+        var pen = new Pen(brush, 1, dashStyle: new DashStyle(new double[] { 4, 3 }, 0));
+        for (var i = 1; i < count && i < labels.Count; i++)
+        {
+            var prev = YearOfLabel(labels[i - 1]);
+            var cur = YearOfLabel(labels[i]);
+            if (prev == 0 || cur == 0 || prev == cur) continue;
+            var x = Math.Round(i * (barW + gap) - gap / 2) + 0.5;
+            context.DrawLine(pen, new Point(x, 0), new Point(x, height));
+        }
+    }
+
+    private static int YearOfLabel(string? label)
+    {
+        if (string.IsNullOrEmpty(label)) return 0;
+        var idx = label.IndexOf('年');
+        if (idx <= 0) return 0;
+        return int.TryParse(label.AsSpan(0, idx), out var year) ? year : 0;
     }
 
     /// <summary>
@@ -1540,21 +1597,23 @@ public class TrendChart : Control, ICustomHitTest
             }
         }
 
-        var guidePen = HoverGuidePen(stroke);
+        // 柱状模式悬停时用这一格自己的颜色（如果有），和柱子保持一致
+        var markBrush = IsBars && BarBrushAt(idx) is { } barBrush ? barBrush : stroke;
+        var guidePen = HoverGuidePen(markBrush);
         context.DrawLine(guidePen, new Point(x, PadT), new Point(x, PadT + plotH));
 
         if (!double.IsNaN(y))
         {
-            if (TryColor(stroke) is { } hc)
+            if (TryColor(markBrush) is { } hc)
             {
                 var hpen = new Pen(new SolidColorBrush(Color.FromArgb(74, hc.R, hc.G, hc.B)),
                     1, dashStyle: new DashStyle(new double[] { 3, 3 }, 0));
                 context.DrawLine(hpen, new Point(PadL, y), new Point(width - PadR, y));
             }
-            if (TryColor(stroke) is { } c)
+            if (TryColor(markBrush) is { } c)
                 context.DrawEllipse(new SolidColorBrush(Color.FromArgb(45, c.R, c.G, c.B)),
                     null, new Point(x, y), 5.5, 5.5);
-            context.DrawEllipse(stroke, null, new Point(x, y), 2.6, 2.6);
+            context.DrawEllipse(markBrush, null, new Point(x, y), 2.6, 2.6);
         }
 
         var text = IsBars

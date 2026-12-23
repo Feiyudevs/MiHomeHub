@@ -97,22 +97,20 @@ public partial class MainViewModel : ObservableObject
     /// <summary>桌面空调组件是否有可控制的设备（加载期由 SyncPending 兜底显示骨架）。</summary>
     public bool DesktopAcReady => DesktopAc != null;
 
-    /// <summary>桌面监控分区绑定的那台摄像头；did 失效或家里没摄像头时为 null。</summary>
+    /// <summary>桌面监控分区绑定的那台摄像头；开着「监控显示所有家庭」时也可以指向其他家庭的摄像头，did 失效或没有摄像头时为 null。</summary>
     public MijiaDevice? DesktopCamera =>
-        SelectedCameraValue is string did
-            ? _allDevices.FirstOrDefault(d => d.IsCamera && d.Did == did)
-            : null;
+        SelectedCameraValue is string did ? CameraByDid(did) : null;
 
     /// <summary>桌面监控分区是否有可看的摄像头（加载期由 SyncPending 兜底显示骨架）。</summary>
     public bool DesktopCameraReady => DesktopCamera != null;
 
-    /// <summary>按 did 取一台摄像头（多块监控卡各自钉一台时用）；did 失效返回 null。</summary>
+    /// <summary>按 did 取一台摄像头（多块监控卡各自钉一台时用）：开着「监控显示所有家庭」时其他家庭的摄像头也能查到；did 失效返回 null。</summary>
     public MijiaDevice? CameraByDid(string did)
         => string.IsNullOrEmpty(did)
             ? null
-            : _allDevices.FirstOrDefault(d => d.IsCamera && d.Did == did);
+            : CameraSwitchPool.FirstOrDefault(d => d.IsCamera && d.Did == did);
 
-    /// <summary>当前家庭所有摄像头的 did（新加一块监控卡时挑一台还没被占用的）。</summary>
+    /// <summary>全部监控可切换的摄像头的 did（新加一块监控卡时挑一台还没被占用的）。</summary>
     public IReadOnlyList<string> CameraDids
         => CameraOptions.Select(o => o.Value as string ?? "").Where(d => d.Length > 0).ToList();
 
@@ -281,7 +279,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>重建默认音箱候选：优先保留上次的 did，没有则取第一台并落盘。隐藏的设备不进候选。</summary>
     private void RefreshSpeakers()
     {
-        var speakers = OrderDevices(_allDevices.Where(d => d.IsSpeaker && !d.IsHidden)).ToList();
+        var speakers = OrderDevices(_allDevices.Where(d => d.IsSpeaker && !d.IsHidden && !IsDeletedDevice(d))).ToList();
         HasSpeaker = speakers.Count > 0;
         var wanted = AppSettingsStore.DefaultSpeakerDid;
 
@@ -317,7 +315,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>重建桌面空调候选：优先保留上次绑定的 did，没有则取第一台空调并落盘。</summary>
     private void RefreshDesktopAcs()
     {
-        var acs = OrderDevices(_allDevices.Where(d => d.IsAc)).ToList();
+        var acs = OrderDevices(_allDevices.Where(d => d.IsAc && !IsDeletedDevice(d))).ToList();
         HasDesktopAc = acs.Count > 0;
         var wanted = AppSettingsStore.DesktopAcDid;
 
@@ -353,13 +351,21 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 重建监控分区候选：优先保留上次选中的 did，没有则取第一台摄像头并落盘。
+    /// 重建监控候选（桌面监控卡与设置共用）：优先保留上次选中的 did，没有则取第一台并落盘。
+    /// 开着「监控显示所有家庭」时把其他家庭的摄像头也接在后面，每项带家庭名或房间标注。
     /// 顺手把这批摄像头先登记进内置画面源：一次就把所有流写进配置，
     /// 之后无论桌面卡先播还是详情页先播，都不用为了补一条流重启画面源。
     /// </summary>
     private void RefreshDesktopCameras()
     {
-        var cameras = OrderDevices(_allDevices.Where(d => d.IsCamera)).ToList();
+        var own = OrderDevices(_allDevices.Where(d => d.IsCamera && !IsDeletedDevice(d))).ToList();
+        var cameras = own;
+        if (CameraWallAllHomes && _extraSourceDevices.Count > 0)
+        {
+            var seen = own.Select(d => d.Did).ToHashSet(StringComparer.Ordinal);
+            var extras = OrderDevices(_extraSourceDevices.Where(d => d.IsCamera && !IsDeletedDevice(d) && seen.Add(d.Did)));
+            cameras = own.Concat(extras).ToList();
+        }
         HasDesktopCamera = cameras.Count > 0;
         var wanted = AppSettingsStore.CameraDid;
 
@@ -368,7 +374,7 @@ public partial class MainViewModel : ObservableObject
         {
             CameraOptions.Clear();
             foreach (var c in cameras)
-                CameraOptions.Add(new OptionItem { Label = c.Name, Value = c.Did, Meta = SpeakerRoom(c), Device = c });
+                CameraOptions.Add(new OptionItem { Label = c.Name, Value = c.Did, Meta = CameraPickMeta(c), Device = c });
 
             var pick = CameraOptions.FirstOrDefault(o => Equals(o.Value, wanted))
                        ?? CameraOptions.FirstOrDefault();

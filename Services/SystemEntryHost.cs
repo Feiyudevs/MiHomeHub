@@ -8,7 +8,7 @@ using MiHomeHub.Models;
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 快捷键内置系统入口的落地执行：主界面 / 托盘菜单 / 监控大屏 / 小爱同学。
+/// 快捷键内置系统入口的落地执行：主界面 / 托盘菜单 / 监控大屏 / 小爱同学 / 小爱管家。
 /// <para>
 /// 入口要碰窗口与托盘（App 的私有方法），所以由 App 在托盘初始化时把动作注册进来；
 /// 这里只负责按 id 分派，并保证在 UI 线程上执行。
@@ -20,20 +20,22 @@ public static class SystemEntryHost
     private static Action? _openTrayMenu;
     private static Action? _openCameraWall;
     private static Action? _openVoicePopup;
+    private static Action? _openAiChat;
 
     public static void Register(Action openMainWindow, Action openTrayMenu,
-        Action openCameraWall, Action openVoicePopup)
+        Action openCameraWall, Action openVoicePopup, Action openAiChat)
     {
         _openMainWindow = openMainWindow;
         _openTrayMenu = openTrayMenu;
         _openCameraWall = openCameraWall;
         _openVoicePopup = openVoicePopup;
+        _openAiChat = openAiChat;
     }
 
     /// <summary>按入口 id 打开对应窗口；未知 / 尚未注册时只记一条日志，不抛异常。</summary>
     public static void Open(string id)
     {
-        // 隐私锁定着：主界面 / 托盘 / 大屏 / 小爱全是内容入口，统一只弹密码窗
+        // 隐私锁定着：主界面 / 托盘 / 大屏 / 小爱 / 管家全是内容入口，统一只弹密码窗
         if (PrivacyLock.IsLocked)
         {
             PrivacyLock.ShowPrompt();
@@ -59,6 +61,9 @@ public static class SystemEntryHost
                 break;
             case HotkeySystemEntries.XiaoAi:
                 Invoke(_openVoicePopup, id);
+                break;
+            case HotkeySystemEntries.AiChat:
+                Invoke(_openAiChat, id);
                 break;
             default:
                 DesktopLog.Write($"system entry unknown → {id}");

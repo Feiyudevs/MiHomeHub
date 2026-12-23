@@ -1133,7 +1133,7 @@ public sealed record StateGridDailyUsage(DateOnly Date, double Kwh);
 /// 抓取绑定户号、余额 / 欠费、年度逐月电费与近 30 天日用电量。
 /// 登录得到的令牌加密存放在本地会话里，不保存明文密码；令牌过期后需重新输入密码。
 /// </summary>
-public sealed class StateGridUtilityProvider : IUtilityProvider
+public sealed class StateGridUtilityProvider : IUtilityProvider, IUtilityBillHistoryProvider
 {
     public const string ProviderId = "state-grid";
     public const string ProtocolFamily = "sgcc-web-95598";
@@ -1205,6 +1205,44 @@ public sealed class StateGridUtilityProvider : IUtilityProvider
             : now.AddHours(24);
         return new ProviderSession(accountId, ProviderId, UtilityAuthState.Valid,
             session.ToCredentials(), now, expires);
+    }
+
+    /// <summary>账单翻月跨到本地还没缓存的年份时按需补拉该年逐月账单。</summary>
+    public async Task<UtilityBillYear> FetchBillYearAsync(UtilityAccount account, ProviderSession session,
+        int year, CancellationToken ct = default)
+    {
+        var state = StateGridSession.FromCredentials(session.Credentials);
+        if (string.IsNullOrWhiteSpace(state.KeyCode) || string.IsNullOrWhiteSpace(state.Token))
+            throw new UtilityAuthException("国网会话缺少令牌，请重新登录");
+        if (string.IsNullOrWhiteSpace(state.PublicKey)) state.PublicKey = StateGridWebChannel.DefaultServerPublicKey;
+
+        var accountsResp = await _channel.CallAsync(state, StateGridProtocol.AccountsApi,
+            StateGridProtocol.AccountsPayload(state), ct).ConfigureAwait(false);
+        var users = StateGridProtocol.ParseAccounts(accountsResp);
+        var user = users.FirstOrDefault(u =>
+            string.Equals(u.ConsNoDst, account.AccountNo, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(u.ConsNo, account.AccountNo, StringComparison.OrdinalIgnoreCase));
+        if (user is null)
+        {
+            if (account.AccountNo.Length == 0 && users.Count > 0) user = users[0];
+            else return new UtilityBillYear(Array.Empty<UtilityBill>(), Array.Empty<UtilityPayment>());
+        }
+
+        var billResp = await _channel.CallAsync(state, StateGridProtocol.BillApi,
+            StateGridProtocol.BillPayload(state, user, year), ct).ConfigureAwait(false);
+        var (monthly, _, _) = StateGridProtocol.ParseYearBills(billResp);
+        var bills = new List<UtilityBill>();
+        foreach (var month in monthly)
+        {
+            var period = CsgUtilityProvider.NormalizePeriod(month.Month);
+            if (period.Length < 7) continue;
+            var amount = month.Cost ?? 0;
+            bills.Add(new UtilityBill(
+                $"{account.Id}:{period}", account.Id, period, Math.Round(amount, 2),
+                null, false, null, null, null,
+                month.Usage is { } used ? $"用电量 {used:0.##} kWh" : null));
+        }
+        return new UtilityBillYear(bills, Array.Empty<UtilityPayment>());
     }
 
     public async Task<ProviderSnapshot> FetchAsync(UtilityAccount account, ProviderSession session,

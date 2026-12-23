@@ -394,6 +394,11 @@ public static partial class AiClient
             ["max_tokens"] = Math.Max(config.MaxTokens, 4096),
             ["stream"] = stream,
         };
+        if (config.DisableThinking)
+        {
+            // 结构化工具调用不需要长思考；DeepSeek 思考模型不关掉思考时，8192 token 全用来推理，永远走不到工具调用
+            body["thinking"] = new JsonObject { ["type"] = "disabled" };
+        }
 
         if (tools.Count > 0)
         {

@@ -211,10 +211,9 @@
                 <Grid IsHitTestVisible="False">
                     <Border Classes="SkelSpinnerBox" Width="48" Height="48"
                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <Path Classes="SkelSpinner" Width="30" Height="30"
-                          Data="{StaticResource GeoSpinner}"
-                          Classes.run="{Binding IsLoading}"
-                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <ctl:LoadingSpinner Size="30" IsRunning="{Binding IsLoading}"
+                                        Stroke="{DynamicResource AccentBrush}"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
             </Panel>
 

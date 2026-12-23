@@ -20,14 +20,13 @@
                             <Border Grid.Column="2" Classes="SkelSw" VerticalAlignment="Center" />
                         </Grid>
                         <Grid IsHitTestVisible="False">
-                            <!-- 转圈动画写在全局 Path.SkelSpinner.run 样式里：
-                                 run 类跟骨架可见性同开关，收起时动画必须一起停，否则合成器满帧空转 -->
+                            <!-- 转圈用统一加载组件，IsRunning 跟骨架同开关，收起时动画一起停，避免合成器满帧空转 -->
                             <Border Classes="SkelSpinnerBox" Width="48" Height="48"
                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Path Classes="SkelSpinner" Width="30" Height="30"
-                                  Data="{StaticResource GeoSpinner}"
-                                  Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ctl:LoadingSpinner Size="30"
+                                                IsRunning="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
+                                                Stroke="{DynamicResource AccentBrush}"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                     </Panel>
                 </Border>
@@ -48,10 +47,10 @@
                         <Grid IsHitTestVisible="False">
                             <Border Classes="SkelSpinnerBox" Width="44" Height="44"
                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Path Classes="SkelSpinner" Width="28" Height="28"
-                                  Data="{StaticResource GeoSpinner}"
-                                  Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ctl:LoadingSpinner Size="28"
+                                                IsRunning="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
+                                                Stroke="{DynamicResource AccentBrush}"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                     </Panel>
                 </Border>
@@ -76,10 +75,10 @@
                             <!-- 小卡转圈：统计卡比设备卡小得多，底托和半环都收一档 -->
                             <Border Classes="SkelSpinnerBox" Width="36" Height="36"
                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            <Path Classes="SkelSpinner" Width="22" Height="22"
-                                  Data="{StaticResource GeoSpinner}"
-                                  Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ctl:LoadingSpinner Size="22"
+                                                IsRunning="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
+                                                Stroke="{DynamicResource AccentBrush}"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                     </Panel>
                 </Border>
@@ -284,6 +283,27 @@
                                     <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
                                           Stroke="{Binding $parent[MenuItem].Foreground}"
                                           Data="M2,12 C5,7 8.5,5 12,5 C15.5,5 19,7 22,12 C19,17 15.5,19 12,19 C8.5,19 5,17 2,12 Z M12,9 A3,3 0 1,1 11.99,9 M4,4 L20,20" />
+                                </Panel>
+                            </Viewbox>
+                        </MenuItem.Icon>
+                    </MenuItem>
+                    <!-- 第四项只给主列表：移除这台设备（强确认后从列表拿掉，可在设置「已移除设备」里恢复）。
+                         分区宿主返回 null，整项连同上面的分隔线一起收起 -->
+                    <Separator Theme="{StaticResource CardMenuSeparator}"
+                               IsVisible="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).RemoveCardCommand, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                    <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Classes.danger="True"
+                              Header="移除此设备"
+                              IsVisible="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).RemoveCardCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
+                              Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).RemoveCardCommand}"
+                              CommandParameter="{Binding}">
+                        <MenuItem.Icon>
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding $parent[MenuItem].Foreground}"
+                                          Data="M4,7 H20 M9.5,7 V4.5 H14.5 V7 M6.5,7 L7.6,20 H16.4 L17.5,7 M10.2,11 V16 M13.8,11 V16" />
                                 </Panel>
                             </Viewbox>
                         </MenuItem.Icon>
@@ -820,9 +840,18 @@
                         </Panel>
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,10,0" Spacing="6">
-                        <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="Normal"
-                                   MaxLines="1" TextTrimming="CharacterEllipsis"
-                                   Foreground="{DynamicResource TextBrush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="Normal"
+                                       MaxLines="1" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <!-- 本地标签：定时 / 联动都由本机直接执行，不经过米家云端 -->
+                            <Border CornerRadius="7" Padding="5,1" VerticalAlignment="Center"
+                                    Background="{DynamicResource AccentSoftBrush}"
+                                    ToolTip.Tip="本机执行，不经过米家云端">
+                                <TextBlock Text="本地" FontSize="9.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource Accent2Brush}" />
+                            </Border>
+                        </StackPanel>
                         <TextBlock Text="{Binding Summary}" FontSize="10.5"
                                    MaxLines="1" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource Text3Brush}" />

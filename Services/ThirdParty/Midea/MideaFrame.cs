@@ -18,11 +18,23 @@ internal enum MideaDeviceType : byte
     /// <summary>滚筒洗衣机。</summary>
     Washer = 0xDB,
 
+    /// <summary>复式 / 多筒洗衣机（0xD9，如美的可爱多三筒）：桶类型 + TLV 帧，见 <see cref="MideaDuplexCommand"/>。</summary>
+    DuplexWasher = 0xD9,
+
     /// <summary>干衣机。</summary>
     Dryer = 0xDC,
 
     /// <summary>嵌入式蒸烤箱。</summary>
     SteamOven = 0xBF,
+
+    /// <summary>冰箱：查询体与空调完全不同（0x00 定长状态报文），不是空调。</summary>
+    Refrigerator = 0xCA,
+
+    /// <summary>燃气热水器（0xE3）：查询 / 调温 / 零冷水走独立命令体。</summary>
+    GasWaterHeater = 0xE3,
+
+    /// <summary>净饮设备（0xED：净水器 / 管线机 / 茶吧机）：查询体与状态段见 <see cref="MideaWaterCommand"/>。</summary>
+    WaterPurifier = 0xED,
 }
 
 /// <summary>帧类型（帧头第 10 字节）。</summary>
@@ -83,14 +95,23 @@ internal static class MideaFrame
     /// 组一帧：<paramref name="body"/> 是不含消息号与 CRC8 的报文，
     /// 这里补消息号、CRC8 与整帧校验。
     /// <paramref name="protocolVersion"/> 是设备自报的协议版本（由 query-appliance 学到），空调沿用 0。
+    /// <para>
+    /// 空调 / 除湿机这类老协议帧正文末尾带「消息号 + CRC8」；洗衣机、干衣机、蒸烤箱等现代家电
+    /// 的帧正文后面直接是整帧校验，不能再垫这两个字节（否则短正文的电源指令会被设备读错位）。
+    /// </para>
     /// </summary>
     public static byte[] Build(
-        MideaDeviceType deviceType, MideaFrameType frameType, ReadOnlySpan<byte> body, byte protocolVersion = 0)
+        MideaDeviceType deviceType, MideaFrameType frameType, ReadOnlySpan<byte> body,
+        byte protocolVersion = 0, bool appendMessageIdCrc = true)
     {
-        var data = new byte[body.Length + 2];
+        var extra = appendMessageIdCrc ? 2 : 0;
+        var data = new byte[body.Length + extra];
         body.CopyTo(data);
-        data[^2] = _messageId = (byte)((_messageId + 1) & 0xFF);
-        data[^1] = Crc8(data.AsSpan(0, data.Length - 1));
+        if (appendMessageIdCrc)
+        {
+            data[^2] = _messageId = (byte)((_messageId + 1) & 0xFF);
+            data[^1] = Crc8(data.AsSpan(0, data.Length - 1));
+        }
 
         var frame = new byte[10 + data.Length + 1];
         frame[0] = 0xAA;
@@ -114,12 +135,7 @@ internal static class MideaFrame
         frameType = default;
         payload = Array.Empty<byte>();
 
-        if (frame.Length < 12 || frame[0] != 0xAA) return false;
-        var declared = frame[1] + 1;
-        if (frame.Length < declared) return false;
-        frame = frame[..declared];
-
-        if (Checksum(frame[1..^1]) != frame[^1]) return false;
+        if (!TryVerifyFrame(frame, out frame)) return false;
 
         // 报文 = [10 .. 倒数第二]，最后一个字节是 CRC8（不校验，只当占位跳过）
         var data = frame[10..^1].ToArray();
@@ -128,6 +144,50 @@ internal static class MideaFrame
         frameType = (MideaFrameType)frame[9];
         payload = data[..^1];
         return true;
+    }
+
+    /// <summary>
+    /// 解一帧现代家电（洗衣机 / 干衣机 / 蒸烤箱）的回包：正文末尾没有 CRC8 / 消息号，
+    /// 只去掉整帧累加和。<see cref="TryParse"/> 会多切掉一个正文字节（例如干衣机最后一字节季号），
+    /// 家电解析必须走这个。
+    /// </summary>
+    public static bool TryParseAppliance(ReadOnlySpan<byte> frame, out MideaFrameType frameType, out byte[] payload)
+    {
+        frameType = default;
+        payload = Array.Empty<byte>();
+
+        if (!TryVerifyFrame(frame, out frame)) return false;
+
+        var data = frame[10..^1].ToArray();
+        if (data.Length < 2) return false;
+
+        frameType = (MideaFrameType)frame[9];
+        payload = data;
+        return true;
+    }
+
+    /// <summary>
+    /// 校验并裁出完整一帧：优先按帧头长度字节截断；个别固件的长度字节写得比实际大 / 小，
+    /// 这时退回按整段已收齐的帧校验（外层 5A5A / 8370 已经定界），别把能解析的状态包判成坏包。
+    /// </summary>
+    private static bool TryVerifyFrame(ReadOnlySpan<byte> frame, out ReadOnlySpan<byte> verified)
+    {
+        verified = frame;
+        if (frame.Length < 12 || frame[0] != 0xAA) return false;
+
+        var declared = frame[1] + 1;
+        if (declared <= frame.Length
+            && Checksum(frame[1..(declared - 1)]) == frame[declared - 1])
+        {
+            verified = frame[..declared];
+            return true;
+        }
+        if (Checksum(frame[1..^1]) == frame[^1])
+        {
+            verified = frame;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>

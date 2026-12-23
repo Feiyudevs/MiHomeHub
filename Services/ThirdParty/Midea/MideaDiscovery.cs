@@ -64,6 +64,16 @@ internal static class MideaDiscovery
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, 0)) { EnableBroadcast = true };
         try { udp.Client.ReceiveBufferSize = 64 * 1024; }
         catch (SocketException) { /* 缓冲区调不大不影响收包 */ }
+        try
+        {
+            // 单播探测碰到没开端口的主机会触发 ICMP 端口不可达，Windows 默认把下一次 Receive 变成
+            // ConnectionReset 异常，扫描循环会直接退出、一台都扫不到；关掉这个行为即可当普通丢包处理
+            udp.Client.IOControl(unchecked((IOControlCode)(-1744830452)), new byte[] { 0, 0, 0, 0 }, null);
+        }
+        catch (Exception ex) when (ex is SocketException or PlatformNotSupportedException)
+        {
+            // 非 Windows 或系统不支持时忽略，按原逻辑收包
+        }
 
         var targets = new List<IPEndPoint>();
         foreach (var port in Ports) targets.Add(new IPEndPoint(IPAddress.Broadcast, port));
@@ -101,12 +111,19 @@ internal static class MideaDiscovery
             }
         }
 
+        var socketErrors = 0;
         while (!scanCts.IsCancellationRequested)
         {
             UdpReceiveResult received;
             try { received = await udp.ReceiveAsync(scanCts.Token); }
             catch (OperationCanceledException) { break; }
-            catch (SocketException) { break; }
+            catch (SocketException)
+            {
+                // 偶发的端口不可达 / 重置不打断整轮扫描；连续异常才认为套接字已经不可用
+                if (++socketErrors > 8) break;
+                continue;
+            }
+            socketErrors = 0;
 
             if (!TryParse(received.Buffer, received.RemoteEndPoint.Address.ToString(), out var hit, out _))
                 continue;
@@ -220,9 +237,14 @@ internal static class MideaDiscovery
         if (41 + nameLength > decrypted.Length) nameLength = (byte)(decrypted.Length - 41);
         var name = Encoding.ASCII.GetString(decrypted, 41, nameLength).TrimEnd('\0');
 
+        // 设备名形如 net_ac_F7B4，第二段是型号码的十六进制；个别设备名字不合这个格式时按「未知型号」处理，
+        // 不能抛异常——扫描循环里一台设备的怪名字会把整轮美的发现都打断，网里所有设备都扫不到
         var deviceType = 0;
         var parts = name.Split('_');
-        if (parts.Length > 1) deviceType = Convert.ToInt32(parts[1], 16);
+        if (parts.Length > 1
+            && !int.TryParse(parts[1], System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out deviceType))
+            deviceType = 0;
 
         // 回包自报 IP 与来源不一致时以来源为准（NAT / 多网卡都会出现）
         if (ip != remoteIp && IPAddress.TryParse(ip, out _)) ip = remoteIp;

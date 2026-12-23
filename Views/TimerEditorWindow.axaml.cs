@@ -106,6 +106,33 @@ public partial class TimerEditorWindow : Window
         _vm.DeleteConfirmed();
     }
 
+    /// <summary>联动触发设备：同一个选择窗，回来交给视图模型拉可读属性。</summary>
+    private async void OnPickTriggerDeviceClick(object? sender, RoutedEventArgs e)
+    {
+        if (_devicePickerOpen) return;
+
+        _devicePickerOpen = true;
+        try
+        {
+            var picker = new TargetPickerWindow();
+            picker.ConfigureSingleDevice(_vm.TriggerDeviceCandidates, null,
+                "点一台设备作为联动触发源",
+                "确定后回到联动编辑，继续选属性和条件");
+            picker.FitTo(this);
+
+            await picker.ShowDialog(this);
+            if (picker.SelectedDevice is { } device) _vm.SelectTriggerDevice(device);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[TimerEditor] 打开触发设备选择窗失败：{ex.Message}");
+        }
+        finally
+        {
+            _devicePickerOpen = false;
+        }
+    }
+
     /// <summary>设备行：弹出与触发条件 / 添加动作同一套的选择窗，回来交给视图模型拉属性。</summary>
     private async void OnPickDeviceClick(object? sender, RoutedEventArgs e)
     {

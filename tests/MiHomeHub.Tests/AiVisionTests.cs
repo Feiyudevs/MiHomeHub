@@ -26,6 +26,7 @@ public class AiVisionTests
 
     [Theory]
     [InlineData("deepseek-reasoner")]
+    [InlineData("deepseek-v4-pro")]
     [InlineData("qwen-max")]
     [InlineData("qwen-plus")]
     [InlineData("glm-4-plus")]

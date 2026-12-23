@@ -902,7 +902,13 @@ public object? TitleAccessory
         SyncDialogHostGlass();
 
         if (e.NameScope.Find<Border>("DialogCard") is { } card)
+        {
             _card = card;
+            // 标题栏自带 20 的上边距：指针压在卡片顶边这几像素时落在标题栏外，
+            // 也按标题栏算拖动，整条顶部都能拖窗
+            card.PointerPressed -= OnHeaderPressed;
+            card.PointerPressed += OnHeaderPressed;
+        }
 
         if (e.NameScope.Find<DialogLayer>("DialogLayer") is { } layer)
             _layer = layer;
@@ -1063,6 +1069,14 @@ ApplyContentMargin();
         if (e.Source is Visual source &&
             (source is Button || source.GetVisualAncestors().OfType<Button>().Any())) return;
 
+        // 从卡片外框上来时只认标题栏这一横条（含上边距），正文区域照常点
+        if (!ReferenceEquals(sender, _header))
+        {
+            if (_header is null || _card is null) return;
+            var bottom = _header.TranslatePoint(new Point(0, _header.Bounds.Height), _card)?.Y;
+            if (bottom is not { } bandBottom || e.GetPosition(_card).Y > bandBottom) return;
+        }
+
         win.BeginMoveDrag(e);
         e.Handled = true;
     }
@@ -1072,6 +1086,17 @@ ApplyContentMargin();
     {
         if (_scroll is null) return;
         Dispatcher.UIThread.Post(() => _scroll?.ScrollToEnd(), DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// 当场把正文滚到底（先补一轮布局拿准滚动范围）。
+    /// 窗口首帧亮出前要先滚好，不然第一帧停在顶部、下一拍再跳到底，看着就是闪一下。
+    /// </summary>
+    public void ScrollBodyToEndNow()
+    {
+        if (_scroll is null) return;
+        UpdateLayout();
+        _scroll.ScrollToEnd();
     }
     /// <summary>正文滚回顶部：布局还没跑完时先记下，等这一轮排完再补一次。</summary>
     private void ResetScroll()

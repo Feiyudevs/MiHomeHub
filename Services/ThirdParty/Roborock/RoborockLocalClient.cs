@@ -142,7 +142,8 @@ internal sealed class RoborockLocalClient : IDisposable
                 {
                     Version = _version,
                     Seq = NextSeq(),
-                    Random = Random.Shared.Next(1, int.MaxValue),
+                    // 与 python-roborock 的随机号池一致（10000–99999，L01 拿它当 nonce 派生 IV）
+                    Random = Random.Shared.Next(10000, 100000),
                     Timestamp = timestamp,
                     Protocol = 4,   // GENERAL_REQUEST
                     Payload = payload,
@@ -185,10 +186,15 @@ internal sealed class RoborockLocalClient : IDisposable
             await _tcp.Client.ConnectAsync(_ip, RoborockProtocol.Port, timeout.Token);
             _stream = _tcp.GetStream();
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 外层取消（退出 / 切账号）不是设备问题，原样抛出让调用方按取消处理
+            throw;
+        }
         catch (Exception ex) when (ex is SocketException or OperationCanceledException or IOException
                                        or ArgumentException or NotSupportedException)
         {
-            throw new RoborockLocalException($"连不上 {_ip}:{RoborockProtocol.Port}（{ex.Message}）", ex);
+            throw new RoborockLocalException(DescribeConnectError(_ip, RoborockProtocol.Port, ex), ex);
         }
 
         _cts = new CancellationTokenSource();
@@ -372,6 +378,28 @@ internal sealed class RoborockLocalClient : IDisposable
             tcs.TrySetException(new RoborockLocalException(reason));
         _pending.Clear();
         _helloTcs?.TrySetException(new RoborockLocalException(reason));
+    }
+
+    /// <summary>
+    /// 把连接失败翻成一句用户能看懂的话：超时是最常见的（设备休眠 / 换了 IP / 不在同一网段），
+    /// .NET 超时只抛「The operation was canceled.」，原样展示等于没说。
+    /// </summary>
+    internal static string DescribeConnectError(string ip, int port, Exception ex)
+    {
+        if (ex is OperationCanceledException)
+            return $"{ip}:{port} 无响应（等待 {ConnectTimeoutMs / 1000} 秒超时：设备可能休眠、换了 IP，或与电脑不在同一网段）";
+        if (ex is SocketException socket)
+        {
+            return socket.SocketErrorCode switch
+            {
+                SocketError.ConnectionRefused => $"{ip}:{port} 拒绝连接（设备没开本地端口或地址已换给别的设备）",
+                SocketError.TimedOut => $"{ip}:{port} 连接超时（设备可能休眠、换了 IP，或与电脑不在同一网段）",
+                SocketError.HostUnreachable or SocketError.NetworkUnreachable
+                    => $"{ip} 网络不可达（确认电脑和扫地机在同一网段）",
+                _ => $"连不上 {ip}:{port}（{socket.Message}）",
+            };
+        }
+        return $"连不上 {ip}:{port}（{ex.Message}）";
     }
 
     private static string Hex(byte[] data) =>

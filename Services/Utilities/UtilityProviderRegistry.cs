@@ -74,6 +74,7 @@ public sealed class UtilityProviderRegistry
         registry.Register(new ManualUtilityProvider(accounts, clock));
         registry.Register(new CsgUtilityProvider(clock: clock));
         registry.Register(new StateGridUtilityProvider(clock: clock));
+        registry.Register(new GuizhouGasUtilityProvider(clock: clock));
 
         var demoProfile = UtilityProfile.Parse(DemoUtilityTransport.ProfileJson);
         registry.Register(new ProfileUtilityProvider(demoProfile, new DemoUtilityTransport(clock), clock));

@@ -35,6 +35,12 @@ public static class AiPresets
     public const string Ollama = "ollama";
     public const string Custom = "custom";
 
+    /// <summary>默认对话服务商：全新配置默认用 DeepSeek，模型取清单第一位（最新推荐的 deepseek-flash）。</summary>
+    public const string DefaultKey = DeepSeek;
+
+    /// <summary>默认服务商在配置库里的 id（预设固定 <c>p:预设名</c>）。</summary>
+    public const string DefaultProviderId = "p:" + DefaultKey;
+
     /// <summary>旧模型 id → 新模型 id，升级时顺手替换掉库里的旧条目。</summary>
     public static readonly IReadOnlyDictionary<string, string> ModelRenames =
         new Dictionary<string, string>(StringComparer.Ordinal)

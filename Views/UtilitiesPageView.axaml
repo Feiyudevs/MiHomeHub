@@ -1,41 +1,9 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
-             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              xmlns:views="clr-namespace:MiHomeHub.Views"
              x:Class="MiHomeHub.Views.UtilitiesPageView"
              x:DataType="vm:MainViewModel">
-    <!-- 电网独立页：挂在「第三方」下的「电网」页签 -->
-    <StackPanel Spacing="14" HorizontalAlignment="Stretch">
-
-        <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <Border Width="42" Height="42" CornerRadius="14" VerticalAlignment="Center"
-                        Background="{DynamicResource BlueSoftBrush}">
-                    <Viewbox Width="22" Height="22"
-                             HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Panel Width="24" Height="24">
-                            <Path StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round"
-                                  Stroke="{DynamicResource BlueBrush}"
-                                  Data="{StaticResource GeoBolt}" />
-                        </Panel>
-                    </Viewbox>
-                </Border>
-                <StackPanel VerticalAlignment="Center" Spacing="3">
-                    <TextBlock Text="电网" FontSize="19" FontWeight="Bold"
-                               Foreground="{DynamicResource TextBrush}" />
-                    <TextBlock Text="{Binding UtilityPageSummary}" FontSize="12"
-                               Foreground="{DynamicResource Text3Brush}" />
-                </StackPanel>
-            </StackPanel>
-            <Button Grid.Column="1" Classes="BtnGhost" Height="34" Padding="12,0"
-                    VerticalAlignment="Center"
-                    Command="{Binding RefreshUtilitiesCommand}"
-                    Content="刷新全部" />
-        </Grid>
-
-        <Border Classes="Card">
-            <views:UtilitiesPanelView />
-        </Border>
-    </StackPanel>
+    <!-- 电网独立页：页签已写着「电网」，这里不再重复标题，也不再套一层卡片；工具条与明细卡直接落在页面上 -->
+    <views:UtilitiesPanelView HorizontalAlignment="Stretch" />
 </UserControl>

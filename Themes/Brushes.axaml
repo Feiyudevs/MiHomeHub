@@ -469,6 +469,8 @@
                     <SolidColorBrush x:Key="TrendTempBrush" Color="#FFC07A"/>
                     <SolidColorBrush x:Key="TrendHumBrush" Color="#8FD9FF"/>
                     <SolidColorBrush x:Key="TrendPowerBrush" Color="#B3A6FF"/>
+                    <!-- 电网卡走暖黄：柱子本身按 5 档用电配色，标题 / 数值用这枚强调色 -->
+                    <SolidColorBrush x:Key="TrendGridBrush" Color="#FFD45A"/>
                     <!-- 用水走深一档的水蓝、水质走薄荷青：与湿度的浅天蓝拉开，三张卡不混色 -->
                     <SolidColorBrush x:Key="TrendWaterBrush" Color="#5FB4FF"/>
                     <SolidColorBrush x:Key="TrendQualityBrush" Color="#7BE3C4"/>
@@ -510,6 +512,10 @@
                     <LinearGradientBrush x:Key="TrendPowerFill" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Color="#3DB3A6FF" Offset="0"/>
                         <GradientStop Color="#00B3A6FF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="TrendGridFill" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#33FFD45A" Offset="0"/>
+                        <GradientStop Color="#00FFD45A" Offset="1"/>
                     </LinearGradientBrush>
                     <LinearGradientBrush x:Key="TrendWaterFill" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Color="#3D5FB4FF" Offset="0"/>
@@ -1043,6 +1049,8 @@
                     <SolidColorBrush x:Key="TrendTempBrush" Color="#D98338"/>
                     <SolidColorBrush x:Key="TrendHumBrush" Color="#2E9FD6"/>
                     <SolidColorBrush x:Key="TrendPowerBrush" Color="#7A69E8"/>
+                    <!-- 浅色主题的电网暖黄压深一档，白底上才读得清 -->
+                    <SolidColorBrush x:Key="TrendGridBrush" Color="#B48212"/>
                     <SolidColorBrush x:Key="TrendWaterBrush" Color="#2178C4"/>
                     <SolidColorBrush x:Key="TrendQualityBrush" Color="#1FA98C"/>
                     <SolidColorBrush x:Key="TrendGasBrush" Color="#C46A12"/>
@@ -1083,6 +1091,10 @@
                     <LinearGradientBrush x:Key="TrendPowerFill" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Color="#2E7A69E8" Offset="0"/>
                         <GradientStop Color="#007A69E8" Offset="1"/>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="TrendGridFill" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#2EB48212" Offset="0"/>
+                        <GradientStop Color="#00B48212" Offset="1"/>
                     </LinearGradientBrush>
                     <LinearGradientBrush x:Key="TrendWaterFill" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Color="#2E2178C4" Offset="0"/>

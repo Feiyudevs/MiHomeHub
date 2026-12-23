@@ -92,7 +92,7 @@ public static class CameraPlayerHost
 
         var did = device.Did;
         var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen, startMuted,
-            () => main.CamerasForWall);
+            () => main.CamerasForWall, main.CameraPickMeta);
         vm.SecondLens = secondLens;
         // 从大屏拆两格的主镜头格放大：窗里固定播镜头 1，不跟设备的全局镜头选择
         vm.PinnedFirstLens = pinnedFirst && !secondLens;
@@ -139,7 +139,7 @@ public static class CameraPlayerHost
 
         var did = device.Did;
         var player = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen,
-            cameras: () => main.CamerasForWall);
+            cameras: () => main.CamerasForWall, cameraMeta: main.CameraPickMeta);
         var window = new CameraPlayerWindow { DataContext = player };
         Windows[did] = window;
         // 回看里的摄像头下拉：换一台就地换，不重开窗口

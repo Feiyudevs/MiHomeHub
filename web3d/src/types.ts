@@ -34,6 +34,8 @@ export interface PlanOpening {
   HasCurtain?: boolean | null;
   /** 窗帘是否铺满整面墙：缺省 / null 都按只盖洞口处理。 */
   CurtainFullWall?: boolean | null;
+  /** 3D 门扇配色：Brown / Black / White / Gray；缺省 = 老方案，大门按 DarkMainDoor 回退、其余白色。 */
+  Tone?: string | null;
 }
 
 export interface PlanWall {

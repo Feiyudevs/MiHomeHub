@@ -23,9 +23,9 @@
     <UseAvalonia>true</UseAvalonia>
     <AssemblyName>MiHomeHub</AssemblyName>
     <RootNamespace>MiHomeHub</RootNamespace>
-    <Version>1.1.7</Version>
-    <AssemblyVersion>1.1.7.0</AssemblyVersion>
-    <FileVersion>1.1.7.0</FileVersion>
+    <Version>1.1.8</Version>
+    <AssemblyVersion>1.1.8.0</AssemblyVersion>
+    <FileVersion>1.1.8.0</FileVersion>
     <!-- 构建通道：stable 正式包 / test 测试包。测试包按 SemVer 预发布写版本号：
          1.1.3-alpha.1 < 1.1.3-alpha.2 < 1.1.3-beta.1 < 1.1.3-rc.1 < 1.1.3。
          alpha 留给自己验证，beta 给小部分用户（默认），rc 是候选；关于页、exe 产品版本、
@@ -114,6 +114,20 @@
     <AvaloniaResource Remove="Assets\camera\**" />
   </ItemGroup>
 
+  <!-- Release 分发瘦身：不开 PublishTrimmed 时，框架会把调试/诊断运行时、非 Windows 平台程序集
+       以及引用闭包里没人用到的托管库整份打进单文件 exe。这里在发布清单阶段把它们摘掉，
+       只影响单文件打包，不改运行逻辑；新增依赖后如果确认仍用不到，补进下面的清单即可。 -->
+  <Target Name="StripDebugAndNonWindowsRuntimeFiles" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(Configuration)' == 'Release' And $(RuntimeIdentifier.StartsWith('win'))">
+    <PropertyGroup>
+      <_StripPublishFileNames>;mscordbi.dll;Microsoft.DiaSymReader.Native.amd64.dll;createdump.exe;clrgc.dll;clrgcexp.dll;clretwrc.dll;mscorrc.dll;Avalonia.X11.dll;Avalonia.FreeDesktop.dll;Avalonia.Native.dll;Tmds.DBus.Protocol.dll;msquic.dll;Microsoft.VisualBasic.Core.dll;Microsoft.VisualBasic.dll;System.Linq.AsyncEnumerable.dll;System.Threading.Tasks.Dataflow.dll;System.Net.Http.Json.dll;System.Net.ServerSentEvents.dll;System.Formats.Tar.dll;Avalonia.DesignerSupport.dll;Microsoft.Web.WebView2.Wpf.dll;Microsoft.Web.WebView2.WinForms.dll;Microsoft.Web.WebView2.Core.xml;Microsoft.Web.WebView2.Wpf.xml;Microsoft.Web.WebView2.WinForms.xml;NAudio.Midi.dll;NAudio.Asio.dll;</_StripPublishFileNames>
+    </PropertyGroup>
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('$(_StripPublishFileNames)').Contains(';%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension);')) Or $([System.String]::Copy('%(ResolvedFileToPublish.Filename)').StartsWith('mscordaccore'))" />
+    </ItemGroup>
+  </Target>
+
   <!-- 裁剪保护：见 TrimmerRoots.xml -->
   <ItemGroup>
     <TrimmerRootDescriptor Include="TrimmerRoots.xml" />
@@ -144,6 +158,9 @@
     <Compile Remove="scratch\**" />
     <!-- Avalonia 默认把 **/*.axaml 全收进来，scratch 参考工程里的 XAML 也要排除 -->
     <AvaloniaXaml Remove="scratch\**" />
+    <!-- artifacts 是探针输出与反编译参考等临时产物目录（已 gitignore），里面的 cs / xaml 不参与主程序编译 -->
+    <Compile Remove="artifacts\**" />
+    <AvaloniaXaml Remove="artifacts\**" />
   </ItemGroup>
 
   <ItemGroup>

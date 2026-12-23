@@ -4,10 +4,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty.Ai;
 
 namespace MiHomeHub.Services.ThirdParty.Tuya;
 
@@ -23,7 +25,7 @@ namespace MiHomeHub.Services.ThirdParty.Tuya;
 /// 这里维护 siid/piid ↔ DP code 的绑定，读回与下发都在这一层换算。
 /// </para>
 /// </summary>
-public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge
+public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge, IThirdPartyAiPanelSource
 {
     private const string BrandKey = "tuya";
 
@@ -33,6 +35,7 @@ public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge
     private readonly object _lock = new();
     private readonly List<ThirdPartyDevice> _devices = new();
     private readonly Dictionary<string, TuyaLayout> _layouts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TuyaLayout> _baseLayouts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (long At, Dictionary<string, JsonNode?> Status)> _status
         = new(StringComparer.OrdinalIgnoreCase);
 
@@ -85,6 +88,7 @@ public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge
         {
             _cloud = cloud;
             _layouts.Clear();
+            _baseLayouts.Clear();
             _status.Clear();
         }
 
@@ -121,6 +125,8 @@ public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge
                 // 型号带品牌前缀：图标服务查不到就走矢量图标，不会误用米家的产品图
                 Model = string.IsNullOrWhiteSpace(device.ProductName) ? "tuya" : $"tuya.{device.ProductName}",
                 Category = category,
+                // 同一品类大类下的细分叫法（电热水器 / 燃气热水器这类）留着，卡片与设置页兜底显示用
+                TypeName = TuyaDeviceCatalog.Of(device.Category).TypeName,
                 Ip = device.Ip,
                 Cipher = "云端",
                 Controllable = true,
@@ -141,6 +147,8 @@ public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge
             // 已经下线的设备也不再留着旧布局，避免下次上线换了功能点表还在用旧的
             foreach (var id in _layouts.Keys.Except(fresh.Select(d => d.Id), StringComparer.OrdinalIgnoreCase).ToList())
                 _layouts.Remove(id);
+            foreach (var id in _baseLayouts.Keys.Except(fresh.Select(d => d.Id), StringComparer.OrdinalIgnoreCase).ToList())
+                _baseLayouts.Remove(id);
         }
 
         // 功能点表要在第一次打开面板前就位：轮询的键位是从规格里取的，规格空着就永远不读状态。
@@ -279,6 +287,69 @@ public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge
     {
         lock (_lock)
             return _layouts.TryGetValue(deviceId, out var layout) ? layout.Spec : null;
+    }
+
+    public DeviceSpec? AiSpecFor(string deviceId) => SpecFor(deviceId);
+
+    /// <summary>
+    /// 没有专用面板的涂鸦品类（窗帘 / 热水器 / 传感器 …）交给 AI 按功能点表生成面板；
+    /// 已经有手工面板的 7 大类保持原样，不重复生成。
+    /// </summary>
+    public bool WantsAiPanel(ThirdPartyDevice device) => AiPanelUnavailableReason(device) is null;
+
+    public string? AiPanelUnavailableReason(ThirdPartyDevice device)
+    {
+        if (string.IsNullOrEmpty(device.Id)) return "设备信息不完整，无法 AI 优化";
+        if (TuyaDeviceCatalog.IsImplemented(device.Category)) return "这台设备已有专用控制面板，无需 AI 优化";
+        lock (_lock)
+        {
+            if (!_layouts.TryGetValue(device.Id, out var layout)) return "还没读取到这台设备的协议字段，稍后再试";
+            if (!TuyaSpecBuilder.HasUsefulAiFields(layout)) return "这台设备的协议字段太少，无法生成控制面板";
+        }
+        return null;
+    }
+
+    public ThirdPartyProtocolSheet? BuildAiSheet(ThirdPartyDevice device)
+    {
+        TuyaLayout? layout;
+        IReadOnlyDictionary<string, JsonNode?> status = new Dictionary<string, JsonNode?>();
+        lock (_lock)
+        {
+            if (!_layouts.TryGetValue(device.Id, out layout)) return null;
+            if (_status.TryGetValue(device.Id, out var cached)) status = cached.Status;
+        }
+        return TuyaSpecBuilder.BuildProtocolSheet(layout, device, status);
+    }
+
+    public DeviceSpec? ApplyAiPanel(ThirdPartyDevice device, ThirdPartyAiPanelPlan plan)
+    {
+        lock (_lock)
+        {
+            if (!_layouts.TryGetValue(device.Id, out var current)) return null;
+            var source = _baseLayouts.TryGetValue(device.Id, out var baseLayout) ? baseLayout : current;
+            var layout = TuyaSpecBuilder.ApplyAiPanel(source, plan);
+            if (layout.Spec.Properties.Count == 0) return null;
+            _layouts[device.Id] = layout;
+            return layout.Spec;
+        }
+    }
+
+    public bool HasAiPanel(ThirdPartyDevice device)
+    {
+        lock (_lock)
+            return _layouts.TryGetValue(device.Id, out var layout) && layout.AiGenerated;
+    }
+
+    public void ResetAiPanels()
+    {
+        lock (_lock)
+        {
+            foreach (var id in _layouts.Keys.ToList())
+            {
+                if (!_layouts[id].AiGenerated) continue;
+                if (_baseLayouts.TryGetValue(id, out var baseLayout)) _layouts[id] = baseLayout;
+            }
+        }
     }
 
     /// <summary>空调的本地参数（模式 / 温度 / 风速键位），投影时挂到设备上。</summary>
@@ -452,7 +523,11 @@ public sealed class TuyaProvider : IThirdPartyProvider, IThirdPartyMiotBridge
 
         var (functions, status) = await Cloud().GetSpecificationsAsync(deviceId, ct);
         var layout = TuyaSpecBuilder.Build(device.Category, functions, status);
-        lock (_lock) _layouts[deviceId] = layout;
+        lock (_lock)
+        {
+            _baseLayouts[deviceId] = layout;
+            _layouts[deviceId] = layout;
+        }
         return layout;
     }
 

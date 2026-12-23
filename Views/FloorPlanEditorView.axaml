@@ -34,6 +34,8 @@
         <PathGeometry x:Key="FpSofa">M6.2,10.6 V8 A2.4,2.4 0 0 1 8.6,5.6 H15.4 A2.4,2.4 0 0 1 17.8,8 V10.6 M4.6,10.6 H19.4 A1.6,1.6 0 0 1 21,12.2 V14.7 A1.6,1.6 0 0 1 19.4,16.3 H4.6 A1.6,1.6 0 0 1 3,14.7 V12.2 A1.6,1.6 0 0 1 4.6,10.6 Z M6.6,16.3 V18.4 M17.4,16.3 V18.4</PathGeometry>
         <PathGeometry x:Key="FpChip">M7.3,7.3 H16.7 A1.5,1.5 0 0 1 18.2,8.8 V15.2 A1.5,1.5 0 0 1 16.7,16.7 H7.3 A1.5,1.5 0 0 1 5.8,15.2 V8.8 A1.5,1.5 0 0 1 7.3,7.3 Z M10,4 V7.3 M14,4 V7.3 M10,16.7 V20 M14,16.7 V20 M4,12 H7.3 M16.7,12 H20</PathGeometry>
         <PathGeometry x:Key="FpImage">M5.4,5.4 H18.6 A2,2 0 0 1 20.6,7.4 V16.6 A2,2 0 0 1 18.6,18.6 H5.4 A2,2 0 0 1 3.4,16.6 V7.4 A2,2 0 0 1 5.4,5.4 Z M3.6,15.8 L9,10.4 L12.4,13.8 L15,11.2 L20.4,16.6</PathGeometry>
+        <!-- AI 生成：一大一小两颗四角星，和「图片」「底图」区分开 -->
+        <PathGeometry x:Key="FpSparkle">M10.6,4.4 Q11.6,9.8 17,10.8 Q11.6,11.8 10.6,17.2 Q9.6,11.8 4.2,10.8 Q9.6,9.8 10.6,4.4 Z M17.4,14.6 Q17.9,16.9 20.2,17.4 Q17.9,17.9 17.4,20.2 Q16.9,17.9 14.6,17.4 Q16.9,16.9 17.4,14.6 Z</PathGeometry>
         <PathGeometry x:Key="FpLayers">M12,3.3 L21,7.6 L12,11.9 L3,7.6 Z M3,12.1 L12,16.4 L21,12.1 M3,17 L12,20.7 L21,17</PathGeometry>
         <PathGeometry x:Key="FpInfo">M12,20.6 A8.6,8.6 0 1 0 12,3.4 A8.6,8.6 0 1 0 12,20.6 M12,11 V16.2 M12,7.6 V8.4</PathGeometry>
         <PathGeometry x:Key="FpAlert">M12,20.6 A8.6,8.6 0 1 0 12,3.4 A8.6,8.6 0 1 0 12,20.6 M12,7.6 V13.4 M12,16.2 V16.6</PathGeometry>
@@ -543,6 +545,23 @@
         </Style>
         <Style Selector="Border.MenuBtn.on Path.Ic">
             <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 顶栏上独立的「AI 生成」：紫色实心胶囊，一眼就能找到的自动生成入口 -->
+        <Style Selector="Border.MenuBtn.ai">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+            <Setter Property="BoxShadow" Value="0 2 8 0 #3D7C5CFC" />
+        </Style>
+        <Style Selector="Border.MenuBtn.ai:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="BorderBrush" Value="#66FFFFFF" />
+        </Style>
+        <Style Selector="Border.MenuBtn.ai TextBlock">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.MenuBtn.ai Path.Ic">
+            <Setter Property="Stroke" Value="#FFFFFF" />
         </Style>
 
         <!-- ================= 步骤胶囊（底图 → 墙体 → 门窗 → 家具 → 房间 → 控制器） =================
@@ -1421,6 +1440,22 @@
                                  （工作区整屏盖住了主界面标题栏，最小化 / 最大化 / 关闭得在这里给回来） -->
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
                                         VerticalAlignment="Center">
+                                <!-- AI 生成：独立在顶栏，不跟底图 / 手工步骤混在一起 -->
+                                <Border x:Name="AiGenTopBtn" Classes="MenuBtn ai"
+                                        PointerPressed="OnAiGenerateFloorPlan"
+                                        ToolTip.Tip="打开 AI 户型助手：发户型图自动生成，生成后可继续对话修改">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpSparkle}" />
+                                        </Viewbox>
+                                        <TextBlock Text="AI 生成" />
+                                        <Viewbox Classes="Ic13" VerticalAlignment="Center">
+                                            <Path x:Name="AiGenTopChevron" Classes="Ic"
+                                                  Data="{StaticResource FpChevronDown}" />
+                                        </Viewbox>
+                                    </StackPanel>
+                                </Border>
+
                                 <Border x:Name="PlanBtn" Classes="MenuBtn"
                                         PointerPressed="OnTogglePlanPanel"
                                         ToolTip.Tip="切换已保存的户型方案">
@@ -2000,17 +2035,27 @@
                                                 <TextBlock Classes="PanelLabel" x:Name="DoorWidthLabel" Text="宽度 900 mm" />
                                                 <NumericUpDown x:Name="DoorWidthNum" Minimum="400" Maximum="2200"
                                                                Increment="50" FormatString="0" Value="900" />
-                                                <TextBlock Classes="PanelLabel" Text="大门颜色 · 3D 里的门扇" />
-                                                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
-                                                    <Border Grid.Column="0" x:Name="DoorColorWhite" Classes="ActBtn"
-                                                            PointerPressed="OnDoorColorWhite" ToolTip.Tip="浅色门扇，和磨砂墙更接近">
-                                                        <TextBlock Text="白色" HorizontalAlignment="Center" />
-                                                    </Border>
-                                                    <Border Grid.Column="1" x:Name="DoorColorBlack" Classes="ActBtn"
-                                                            PointerPressed="OnDoorColorBlack" ToolTip.Tip="深色门扇，入户大门更醒目">
-                                                        <TextBlock Text="黑色" HorizontalAlignment="Center" />
-                                                    </Border>
-                                                </Grid>
+                                                <StackPanel x:Name="DoorColorSection" Spacing="6">
+                                                    <TextBlock Classes="PanelLabel" x:Name="DoorColorLabel" Text="大门颜色 · 3D 里的门扇" />
+                                                    <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="6">
+                                                        <Border Grid.Column="0" x:Name="DoorColorWhite" Classes="ActBtn"
+                                                                PointerPressed="OnDoorColorWhite" ToolTip.Tip="白色门扇，和磨砂墙更接近">
+                                                            <TextBlock Text="白色" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                        <Border Grid.Column="1" x:Name="DoorColorBlack" Classes="ActBtn"
+                                                                PointerPressed="OnDoorColorBlack" ToolTip.Tip="深色门扇，入户大门更醒目">
+                                                            <TextBlock Text="黑色" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                        <Border Grid.Column="2" x:Name="DoorColorBrown" Classes="ActBtn"
+                                                                PointerPressed="OnDoorColorBrown" ToolTip.Tip="原木色门扇">
+                                                            <TextBlock Text="棕色" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                        <Border Grid.Column="3" x:Name="DoorColorGray" Classes="ActBtn"
+                                                                PointerPressed="OnDoorColorGray" ToolTip.Tip="灰色门扇">
+                                                            <TextBlock Text="灰色" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                    </Grid>
+                                                </StackPanel>
                                                 <TextBlock Foreground="{DynamicResource Text2Brush}" FontSize="11"
                                                            TextWrapping="Wrap" LineHeight="17"
                                                            Text="点一下按上面的宽度居中开洞；在墙上按住拖一段，松手按拖出的长度落位。落位后在选择模式里拖洞内挪位置、拖两端改宽度，同类同步只认同类（大门 / 室内门 / 窗户各算一类）。" />
@@ -2237,6 +2282,74 @@
                                 </Grid>
                             </Border>
                         </Grid>
+
+                        <!-- ============ AI 户型助手对话框：对话 + 实时进度 + 继续修改 ============
+                             绝对定位在画布右侧，盖在对象属性面板上方；顶栏「AI 生成」按钮或对话框右上角箭头展开 / 折叠。 -->
+                        <Border x:Name="AiSidebar" Grid.Column="1" ZIndex="50"
+                                HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                                Width="302" Margin="0,12,14,12" Padding="0" Classes="Palette"
+                                IsVisible="False">
+                            <Grid RowDefinitions="Auto,*,Auto">
+                                <Border Grid.Row="0" Padding="14,11,10,10"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
+                                        <Border Grid.Column="0" Classes="PaletteBadge">
+                                            <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <Path Classes="Ic" Data="{StaticResource FpSparkle}" />
+                                            </Viewbox>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                            <TextBlock x:Name="AiSidebarTitle" Classes="PaletteTitle" Text="AI 户型助手" />
+                                            <TextBlock x:Name="AiSidebarStatus" Classes="PaletteHint" Text="就绪" />
+                                        </StackPanel>
+                                        <Border Grid.Column="2" Classes="PaletteEye"
+                                                PointerPressed="OnAiSidebarCollapseClick"
+                                                ToolTip.Tip="收起对话框">
+                                            <Viewbox Classes="Ic15" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <Path Classes="Ic" Data="{StaticResource FpChevronRight}"
+                                                      Stroke="{DynamicResource Text3Brush}" />
+                                            </Viewbox>
+                                        </Border>
+                                    </Grid>
+                                </Border>
+
+                                <ScrollViewer Grid.Row="1" x:Name="AiChatScroll"
+                                              Padding="12,12,8,12"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="AiChatStack" Spacing="10" />
+                                </ScrollViewer>
+
+                                <Border Grid.Row="2" Padding="12,10,12,12"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
+                                    <StackPanel Spacing="8">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <Button Grid.Column="0" x:Name="AiSidebarPickBtn"
+                                                    Classes="BtnGhost" Height="32" FontSize="12"
+                                                    Content="选户型图生成"
+                                                    Click="OnAiSidebarPickClick" />
+                                            <Button Grid.Column="1" x:Name="AiSidebarNewBtn"
+                                                    Classes="BtnGhost" Height="32" FontSize="12"
+                                                    Content="新对话"
+                                                    Click="OnAiSidebarNewClick" />
+                                        </Grid>
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBox Grid.Column="0" x:Name="AiSidebarInput"
+                                                     Height="36" FontSize="12.5" Padding="10,0"
+                                                     Background="{DynamicResource SearchBgBrush}"
+                                                     BorderBrush="{DynamicResource SearchLineBrush}"
+                                                     CornerRadius="10"
+                                                     Watermark="让 AI 继续修改户型…"
+                                                     KeyDown="OnAiSidebarInputKeyDown" />
+                                            <Button Grid.Column="1" x:Name="AiSidebarSendBtn"
+                                                    Classes="BtnPrimary" Height="36" MinWidth="56"
+                                                    FontSize="12.5" Content="发送"
+                                                    Click="OnAiSidebarSendClick" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </Border>
                     </Grid>
 
                     <!-- ============ 底部状态条：一条底色 + 顶部细线，把提示和画布分开 ============ -->
@@ -2341,6 +2454,7 @@
                             </Border>
                         </ctl:DialogPopup.Footer>
                     </ctl:DialogPopup>
-                </Grid>
+
+                    </Grid>
     </Border>
 </UserControl>

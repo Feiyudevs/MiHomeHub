@@ -76,11 +76,17 @@ public static class DeviceCacheStore
             if (text.TrimStart().StartsWith('['))
             {
                 var legacy = JsonSerializer.Deserialize<List<MijiaDevice>>(text, Json);
-                return legacy is { Count: > 0 } ? legacy : null;
+                if (legacy is not { Count: > 0 }) return null;
+                // 旧版本缓存里可能混进过第三方投影（品类 / 名称 / 离线状态都是当时那份的），
+                // 一律剔掉让第三方自己按当次扫描重建
+                var cleaned = legacy.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
+                return cleaned.Count > 0 ? cleaned : null;
             }
 
             var payload = JsonSerializer.Deserialize<Payload>(text, Json);
-            return payload?.Devices is { Count: > 0 } devices ? devices : null;
+            if (payload?.Devices is not { Count: > 0 } devices) return null;
+            var clean = devices.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
+            return clean.Count > 0 ? clean : null;
         }
         catch
         {

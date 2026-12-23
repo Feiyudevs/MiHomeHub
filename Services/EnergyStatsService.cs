@@ -92,7 +92,8 @@ public static class EnergyStatsService
         foreach (var name in new[] { "power-consumption", "electric-power" })
         {
             var prop = spec.FindMetric(name) ?? spec.FindProp(name);
-            if (prop == null) continue;
+            // siid 0 是本地虚拟读数（老插座走旧协议读来的功率），不是云端统计字段
+            if (prop == null || prop.Siid <= 0) continue;
             var key = $"{prop.Siid}.{prop.Piid}";
             if (!keys.Contains(key)) keys.Add(key);
             // 同一套统计接口在不同机型/固件上认的 key 形式不同：

@@ -9,6 +9,7 @@
 #   .\scripts\package-setup.ps1 -PublicBuild          # 纯开源包：清空后台地址与 app_id，也不带本机覆盖
 #
 # Output: publish\release\<version>\MiHomeHub-Setup-<version>-win-x64.exe
+#         测试通道同时生成 TEST-NOTES.md（对比上一个测试包的更新差异）与 test-snapshot.json
 param(
     [string]$Rid = "win-x64",
     [string]$Version,
@@ -105,9 +106,12 @@ function Convert-NotesFile([string]$path) {
 
 $versionNotesFile = Join-Path $root "publish\release\$targetVersion\RELEASE-NOTES.md"
 $archivedNotesFile = Join-Path $root "changelog\release-notes\$targetVersion.md"
+# 弹窗精简版单独成文件：存在时 update.json 的 notes 优先用它，GitHub Release 仍用 <版本>.md
+$popupNotesFile = Join-Path $root "changelog\release-notes\$targetVersion-popup.md"
 if (-not $Notes -and $Channel -ne "test") {
     $notesCandidate = $null
-    if (Test-Path -LiteralPath $versionNotesFile) { $notesCandidate = $versionNotesFile }
+    if (Test-Path -LiteralPath $popupNotesFile) { $notesCandidate = $popupNotesFile }
+    elseif (Test-Path -LiteralPath $versionNotesFile) { $notesCandidate = $versionNotesFile }
     elseif (Test-Path -LiteralPath $archivedNotesFile) { $notesCandidate = $archivedNotesFile }
     if (-not $notesCandidate) {
         # 两个都没有：让 changelog.ps1 用实时稿生成一份（没写内容时不会产出文件）
@@ -224,6 +228,12 @@ Write-Host "SHA256:    $hash"
 
 if ($isTest) {
     # 测试包只交付单个安装包：不出更新清单，避免和正式 update.json 混在一起。
+    # 另出一份 TEST-NOTES.md：本次测试包与上一个测试包的更新差异（独立文件，不碰正式更新文档）。
+    $testNotesScript = Join-Path $PSScriptRoot "test-notes.ps1"
+    if (Test-Path -LiteralPath $testNotesScript) {
+        & $testNotesScript -ReleaseDir $releaseDir -Label $setupLabel
+        if ($LASTEXITCODE -ne 0) { throw "test-notes.ps1 failed with exit code $LASTEXITCODE" }
+    }
     Write-Host "Manifest:  测试包不生成 update.json（单安装包交付）"
     Remove-DirWithRetry $payloadDir
     Remove-DirWithRetry $shellOut

@@ -236,8 +236,9 @@ public sealed class HomeTimerRunner : IDisposable
             fresh.Enabled = true;
             fresh.Missed = false;
             fresh.CompletedUnix = 0;
-            fresh.NextRunUnix = HomeTimerSchedule.ComputeFromNow(fresh, now);
-            if (fresh.NextRunUnix <= 0)
+            var isLinkage = fresh.Mode == HomeTimerMode.Condition;
+            fresh.NextRunUnix = isLinkage ? 0 : HomeTimerSchedule.ComputeFromNow(fresh, now);
+            if (!isLinkage && fresh.NextRunUnix <= 0)
             {
                 fresh.Enabled = false;
                 success = false;
@@ -246,7 +247,9 @@ public sealed class HomeTimerRunner : IDisposable
             }
 
             success = true;
-            message = $"已启用定时「{fresh.DisplayName}」：{HomeTimerSchedule.DescribeStatus(fresh, now)}";
+            message = isLinkage
+                ? $"已启用联动「{fresh.DisplayName}」"
+                : $"已启用定时「{fresh.DisplayName}」：{HomeTimerSchedule.DescribeStatus(fresh, now)}";
             return true;
         });
         ReplaceAll(updated);
@@ -267,16 +270,35 @@ public sealed class HomeTimerRunner : IDisposable
         timer.Enabled = true;
         timer.Missed = false;
         timer.CompletedUnix = 0;
-        timer.NextRunUnix = HomeTimerSchedule.ComputeFromNow(timer, now);
-        if (timer.NextRunUnix <= 0)
+        var isLinkage = timer.Mode == HomeTimerMode.Condition;
+        timer.NextRunUnix = isLinkage ? 0 : HomeTimerSchedule.ComputeFromNow(timer, now);
+        if (!isLinkage && timer.NextRunUnix <= 0)
         {
             timer.Enabled = false;
             _log($"定时「{timer.DisplayName}」排期算不出来，先保持暂停");
             return false;
         }
 
-        _log($"已启用定时「{timer.DisplayName}」：{HomeTimerSchedule.DescribeStatus(timer, now)}");
+        _log(isLinkage
+            ? $"已启用联动「{timer.DisplayName}」"
+            : $"已启用定时「{timer.DisplayName}」：{HomeTimerSchedule.DescribeStatus(timer, now)}");
         return true;
+    }
+
+    /// <summary>联动触发过一次：只更新这一条的上次触发时刻，不碰其它字段。</summary>
+    public void MarkLinkageRan(HomeTimer rule, long unix)
+    {
+        rule.LastRunUnix = unix;
+        if (!_sharedStore) return;
+
+        var updated = TimerStore.Mutate(items =>
+        {
+            var fresh = items.FirstOrDefault(t => string.Equals(t.Id, rule.Id, StringComparison.Ordinal));
+            if (fresh == null) return false;
+            fresh.LastRunUnix = unix;
+            return true;
+        });
+        ReplaceAll(updated);
     }
 
     private void OnTick()
@@ -294,6 +316,8 @@ public sealed class HomeTimerRunner : IDisposable
         List<HomeTimer>? due = null;
         foreach (var timer in _timers)
         {
+            // 联动没有排期，由状态轮询按条件边沿触发
+            if (timer.Mode == HomeTimerMode.Condition) continue;
             if (!timer.Enabled || timer.NextRunUnix <= 0 || timer.NextRunUnix > nowUnix) continue;
             (due ??= new List<HomeTimer>()).Add(timer);
         }

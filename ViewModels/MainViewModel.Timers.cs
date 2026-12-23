@@ -22,11 +22,17 @@ public partial class MainViewModel
     /// <summary>排期执行器：惰性创建，首次进入定时页或启动装载时接上。</summary>
     private HomeTimerRunner? _timerRunner;
 
-    /// <summary>智能页「定时」列表的完整集合。</summary>
+    /// <summary>智能页「定时」列表的完整集合（不含联动）。</summary>
     public ObservableCollection<TimerCardItem> TimerItems { get; } = new();
 
     /// <summary>套过标题栏搜索词的展示集合。</summary>
     public ObservableCollection<TimerCardItem> TimerViewItems { get; } = new();
+
+    /// <summary>智能页「联动」列表的完整集合：条件是设备状态变化，本机直接执行。</summary>
+    public ObservableCollection<TimerCardItem> LinkageItems { get; } = new();
+
+    /// <summary>套过搜索词的联动展示集合。</summary>
+    public ObservableCollection<TimerCardItem> LinkageViewItems { get; } = new();
 
     private bool _timersInitialized;
 
@@ -43,6 +49,10 @@ public partial class MainViewModel
     public bool ShowTimerNoMatch => TimerViewItems.Count == 0 && TimerItems.Count > 0;
 
     public string TimerCountText => TimerItems.Count == 0 ? "" : $"{TimerItems.Count} 个定时";
+
+    public bool ShowLinkageEmpty => LinkageItems.Count == 0;
+
+    public bool ShowLinkageNoMatch => LinkageViewItems.Count == 0 && LinkageItems.Count > 0;
 
     /// <summary>「定时只在本软件运行时执行」提醒：点掉一次后永久隐藏（落盘记在设置里）。</summary>
     public bool ShowTimerRuntimeHint => !AppSettingsStore.TimerRuntimeHintDismissed;
@@ -190,12 +200,14 @@ public partial class MainViewModel
         RefreshTimerActionNames();
 
         TimerItems.Clear();
+        LinkageItems.Clear();
         var now = DateTimeOffset.Now;
         foreach (var timer in EnsureTimerRunner().Timers)
         {
             var card = TimerCardItem.Wrap(timer);
             card.Refresh(now);
-            TimerItems.Add(card);
+            if (timer.Mode == HomeTimerMode.Condition) LinkageItems.Add(card);
+            else TimerItems.Add(card);
         }
 
         ApplyTimerFilter();
@@ -207,6 +219,11 @@ public partial class MainViewModel
     {
         foreach (var timer in EnsureTimerRunner().Timers)
         {
+            if (timer.Trigger is { } trigger)
+            {
+                var triggerDevice = _allDevices.FirstOrDefault(d => MijiaScene.SameDid(d.Did, trigger.Did));
+                if (triggerDevice != null && !string.IsNullOrEmpty(triggerDevice.Name)) trigger.DeviceName = triggerDevice.Name;
+            }
             foreach (var action in timer.Actions)
             {
                 if (action.IsScene)
@@ -229,11 +246,22 @@ public partial class MainViewModel
         var want = q.Length == 0
             ? TimerItems.ToList()
             : TimerItems.Where(c => c.Matches(q)).ToList();
-        if (SameSequence(TimerViewItems, want)) return;
+        if (!SameSequence(TimerViewItems, want))
+        {
+            TimerViewItems.Clear();
+            foreach (var card in want) TimerViewItems.Add(card);
+        }
 
-        TimerViewItems.Clear();
-        foreach (var card in want) TimerViewItems.Add(card);
+        var wantLink = q.Length == 0
+            ? LinkageItems.ToList()
+            : LinkageItems.Where(c => c.Matches(q)).ToList();
+        if (!SameSequence(LinkageViewItems, wantLink))
+        {
+            LinkageViewItems.Clear();
+            foreach (var card in wantLink) LinkageViewItems.Add(card);
+        }
         OnPropertyChanged(nameof(ShowTimerNoMatch));
+        OnPropertyChanged(nameof(ShowLinkageNoMatch));
     }
 
     private void RaiseTimerCounters()
@@ -242,12 +270,18 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(ShowTimerEmpty));
         OnPropertyChanged(nameof(ShowTimerNoMatch));
         OnPropertyChanged(nameof(TimerCountText));
+        OnPropertyChanged(nameof(ShowLinkageEmpty));
+        OnPropertyChanged(nameof(ShowLinkageNoMatch));
     }
 
     // ===== 命令 =====
 
     [RelayCommand]
     private void NewTimer() => OpenTimerEditor(null);
+
+    /// <summary>联动分段的新建入口：打开弹窗时直接落在「联动」方式。</summary>
+    [RelayCommand]
+    private void NewLinkage() => OpenTimerEditor(null, presetCondition: true);
 
     [RelayCommand]
     private void EditTimer(TimerCardItem? card)
@@ -292,7 +326,20 @@ public partial class MainViewModel
             IntervalSeconds = source.IntervalSeconds,
             // 与场景副本一致：默认暂停，免得刚复制完就多跑一份
             Enabled = false,
-            Actions = source.Actions.Select(CloneTimerAction).ToList()
+            Actions = source.Actions.Select(CloneTimerAction).ToList(),
+            Trigger = source.Trigger is { } srcTrigger ? new HomeTimerTrigger
+            {
+                Did = srcTrigger.Did,
+                DeviceName = srcTrigger.DeviceName,
+                Siid = srcTrigger.Siid,
+                Piid = srcTrigger.Piid,
+                PropName = srcTrigger.PropName,
+                Unit = srcTrigger.Unit,
+                Kind = srcTrigger.Kind,
+                Op = srcTrigger.Op,
+                NumValue = srcTrigger.NumValue,
+                TextValue = srcTrigger.TextValue
+            } : null
         };
 
         var runner = EnsureTimerRunner();
@@ -331,9 +378,11 @@ public partial class MainViewModel
         if (card == null) return;
 
         var timer = card.Timer;
-        var confirm = new ConfirmDeleteVm("删除定时", card.Name, "本机定时任务", new[]
+        var isLinkage = timer.Mode == HomeTimerMode.Condition;
+        var confirm = new ConfirmDeleteVm(isLinkage ? "删除联动" : "删除定时", card.Name,
+            isLinkage ? "本机联动" : "本机定时任务", new[]
         {
-            "删除后这个定时不会再执行",
+            isLinkage ? "删除后条件满足也不会再执行" : "删除后这个定时不会再执行",
             "删除后无法恢复，需要重新创建"
         });
         DeleteConfirmRequested?.Invoke(this, new ConfirmDeleteRequest(confirm, () =>
@@ -352,12 +401,13 @@ public partial class MainViewModel
         var timer = card.Timer;
         if (!runner.Toggle(timer, DateTimeOffset.Now)) return;
 
+        ResetLinkageBaseline(timer.Id);
         RebuildTimerCards();
     }
 
-    private void OpenTimerEditor(HomeTimer? existing)
+    private void OpenTimerEditor(HomeTimer? existing, bool presetCondition = false)
     {
-        TimerEditor = new TimerEditorVm(this, existing, SaveTimerFromEditor, DeleteTimerFromEditor);
+        TimerEditor = new TimerEditorVm(this, existing, SaveTimerFromEditor, DeleteTimerFromEditor, presetCondition);
         TimerEditorOpened?.Invoke(this, EventArgs.Empty);
     }
 
@@ -365,8 +415,11 @@ public partial class MainViewModel
     {
         var runner = EnsureTimerRunner();
         runner.Upsert(timer);
+        ResetLinkageBaseline(timer.Id);
         RebuildTimerCards();
-        Log($"已保存定时「{timer.DisplayName}」：{HomeTimerSchedule.DescribeSchedule(timer)}，{HomeTimerSchedule.DescribeStatus(timer, DateTimeOffset.Now)}");
+        Log(timer.Mode == HomeTimerMode.Condition
+            ? $"已保存联动「{timer.DisplayName}」：{HomeTimerSchedule.DescribeSchedule(timer)}"
+            : $"已保存定时「{timer.DisplayName}」：{HomeTimerSchedule.DescribeSchedule(timer)}，{HomeTimerSchedule.DescribeStatus(timer, DateTimeOffset.Now)}");
     }
 
     private void DeleteTimerFromEditor(HomeTimer timer)
@@ -374,7 +427,10 @@ public partial class MainViewModel
         var runner = EnsureTimerRunner();
         runner.Remove(timer);
         CustomIconStore.Clear(CustomIconStore.TimerScope, timer.Id);
+        ResetLinkageBaseline(timer.Id);
         RebuildTimerCards();
-        Log($"已删除定时「{timer.DisplayName}」");
+        Log(timer.Mode == HomeTimerMode.Condition
+            ? $"已删除联动「{timer.DisplayName}」"
+            : $"已删除定时「{timer.DisplayName}」");
     }
 }

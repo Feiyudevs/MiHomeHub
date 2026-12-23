@@ -10,6 +10,8 @@ namespace MiHomeHub.ViewModels;
 public sealed class SpecActionGroupVm
 {
     public required string Title { get; init; }
+    /// <summary>只剩「其他」这一组时不再画小标题和分隔线，避免出现一个没有信息量的分组名。</summary>
+    public bool ShowTitle { get; init; } = true;
     public required IReadOnlyList<SpecActionVm> Items { get; init; }
 }
 

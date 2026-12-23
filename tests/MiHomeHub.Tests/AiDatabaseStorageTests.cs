@@ -6,6 +6,8 @@ using System.IO;
 using System.Linq;
 using Microsoft.Data.Sqlite;
 using MiHomeHub.Services;
+using MiHomeHub.Services.ThirdParty;
+using MiHomeHub.Services.ThirdParty.Ai;
 using Xunit;
 
 namespace MiHomeHub.Tests;
@@ -14,6 +16,7 @@ namespace MiHomeHub.Tests;
 /// 存储层回归：JsonFile 原子写（不留临时文件、覆盖旧内容），以及 AI 对话存档在 SQLite 里的增删查回。
 /// 用临时库文件跑，不碰正式环境的数据。
 /// </summary>
+[Collection("AiDatabase")]
 public class AiDatabaseStorageTests
 {
     [Fact]
@@ -83,6 +86,75 @@ public class AiDatabaseStorageTests
             AiChatStore.Delete("s-1");
             Assert.Empty(AiChatStore.Load());
             Assert.False(AiChatStore.HasImage("s-1", name!));
+        }
+        finally
+        {
+            AiDatabase.OverridePath = previous;
+            SqliteConnection.ClearAllPools();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ThirdPartyAiPanelStore_RoundTripsPlanInSqlite()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "mihomehub-ai-panel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var previous = AiDatabase.OverridePath;
+        AiDatabase.OverridePath = Path.Combine(dir, "ai.db");
+        try
+        {
+            var sheet = new ThirdPartyProtocolSheet
+            {
+                Brand = "tuya",
+                Category = "smart-curtain",
+                Model = "tuya.curtain",
+                Fields =
+                [
+                    new ThirdPartyFieldInfo
+                    {
+                        Key = "percent_control", Kind = "number", Writable = true,
+                        Min = 0, Max = 100,
+                    },
+                ],
+            };
+            var key = ThirdPartyAiPanelKey.Of(sheet);
+            var plan = new ThirdPartyAiPanelPlan
+            {
+                Title = "窗帘面板",
+                Summary = "按真实功能点生成的控件",
+                Items =
+                [
+                    new ThirdPartyAiPanelItem
+                    {
+                        Field = "percent_control", Label = "开合度", Group = "常用控制",
+                        Widget = "slider", Unit = "%",
+                    },
+                ],
+            };
+
+            Assert.False(ThirdPartyAiPanelStore.TryLoad(key, out _));
+            ThirdPartyAiPanelStore.Save(key, sheet, plan);
+
+            Assert.True(ThirdPartyAiPanelStore.TryLoad(key, out var loaded));
+            Assert.NotNull(loaded);
+            Assert.Equal("窗帘面板", loaded!.Title);
+            Assert.Equal("按真实功能点生成的控件", loaded.Summary);
+            var item = Assert.Single(loaded.Items);
+            Assert.Equal("percent_control", item.Field);
+            Assert.Equal("开合度", item.Label);
+            Assert.Equal("常用控制", item.Group);
+            Assert.Equal("slider", item.Widget);
+            Assert.Equal("%", item.Unit);
+
+            Assert.False(ThirdPartyAiPanelStore.TryGetAppliedKey("midea:201", out _));
+            ThirdPartyAiPanelStore.MarkApplied("midea:201", key);
+            Assert.True(ThirdPartyAiPanelStore.TryGetAppliedKey("midea:201", out var appliedKey));
+            Assert.Equal(key, appliedKey);
+
+            ThirdPartyAiPanelStore.Clear();
+            Assert.False(ThirdPartyAiPanelStore.TryLoad(key, out _));
+            Assert.False(ThirdPartyAiPanelStore.TryGetAppliedKey("midea:201", out _));
         }
         finally
         {

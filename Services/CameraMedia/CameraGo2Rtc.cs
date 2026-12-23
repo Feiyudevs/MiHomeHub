@@ -335,7 +335,7 @@ public static class CameraGo2Rtc
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
         ? "1.9.15-x6a-audio2-talk3-cloud12-zoom1-v6lan1-ptzaim1-hub1"
-        : "1.9.15-x6a-audio1-ptz1-talk3-sd4-cloud15-zoom1-v6lan1-ptzaim1-hub1";
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd4-cloud15-zoom1-v6lan1-ptzaim1-hub1-min1";
 
     private static string VersionStamp => Version;
 
@@ -576,6 +576,14 @@ public static class CameraGo2Rtc
         => EnsureCoreAsync(device, ct, secondLens, reconnect: true, missedFrames: missedFrames, onWaking: onWaking,
             pinnedFirst: pinnedFirst, pinnedSecond: pinnedSecond);
 
+    /// <summary>提前发起的唤醒可能因流程提前返回而没人 await，标记异常已观察，避免留下未处理异常。</summary>
+    private static void ObserveFailure(Task task)
+    {
+        if (task.IsCompleted) return;
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     private static async Task<(bool ok, string baseUrl, string error)> EnsureCoreAsync(
         MijiaDevice device, CancellationToken ct, bool secondLens, bool reconnect,
         CameraOpenHistory missedFrames = default, Action<bool>? onWaking = null, bool pinnedFirst = false,
@@ -616,6 +624,14 @@ public static class CameraGo2Rtc
         if (string.IsNullOrEmpty(ip)) ip = "0.0.0.0";
 
         var name = StreamName(device.Did, secondLens, pinnedFirst, pinnedSecond);
+        // 门锁猫眼的唤醒不看选路：先把唤醒请求发出去，和画面源启动 / 端口就绪 / 流登记并行，
+        // 省得等进程就绪之后才开始等云端受理与设备上线。
+        Task<bool>? wakeAhead = null;
+        if (!AppSettingsStore.CameraLanOnly && device.IsDoorLockCamera)
+        {
+            wakeAhead = CameraWake.EnsureAwakeAsync(device, ct, host, onWaking);
+            ObserveFailure(wakeAhead);
+        }
         string baseUrl;
         bool started;
         lock (Gate)
@@ -694,7 +710,7 @@ public static class CameraGo2Rtc
         }
         // 门锁在线时猫眼仍可能休眠。两颗镜头在登记锁外等同一次唤醒，再分别握手。
         if (RequestedRoute(name) is { } route && CameraWake.ShouldWakeBeforeOpen(device, route, AppSettingsStore.CameraLanOnly))
-            await CameraWake.EnsureAwakeAsync(device, ct, host, onWaking).ConfigureAwait(false);
+            await (wakeAhead ?? CameraWake.EnsureAwakeAsync(device, ct, host, onWaking)).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (baseUrl != BaseUrl) return (false, baseUrl, "画面源已切换，请重新连接。");
         return (true, baseUrl, "");
@@ -852,9 +868,10 @@ public static class CameraGo2Rtc
     /// <summary>
     /// 让云台摄像头走一步（1 左 / 2 右 / 3 上 / 4 下），或停下（-1001）。
     /// 命令走这一路流已经握住的 P2P 会话：摄像头只认一条会话，画面没在播就转不了。
+    /// <paramref name="source"/> 是画面源里的流名（桌面卡 / 拆镜头时带后缀，不再直接用 did）。
     /// 失败原因直接给界面，不抛异常。
     /// </summary>
-    public static async Task<string?> MoveAsync(string did, int operation, CancellationToken ct = default)
+    public static async Task<string?> MoveAsync(string source, int operation, CancellationToken ct = default)
     {
         string baseUrl;
         lock (Gate) baseUrl = _baseUrl;
@@ -863,7 +880,7 @@ public static class CameraGo2Rtc
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post,
-                $"{baseUrl}/api/xiaomi/motor?src={Uri.EscapeDataString(did)}&operation={operation}");
+                $"{baseUrl}/api/xiaomi/motor?src={Uri.EscapeDataString(source)}&operation={operation}");
             // 云台命令是即发即忘的，不需要等设备回 0x113：等了反而把松开时的「停」拖慢
             using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode) return null;
@@ -886,7 +903,7 @@ public static class CameraGo2Rtc
     /// 和 MoveAsync 一样必须走画面已经握住的那条会话，画面没在播会返回「camera is not connected」。
     /// </summary>
     public static async Task<(List<string> Answers, string? Error)> MotorCommandAsync(
-        string did, string json, int timeoutMs = 1200, CancellationToken ct = default)
+        string source, string json, int timeoutMs = 1200, CancellationToken ct = default)
     {
         var answers = new List<string>();
         string baseUrl;
@@ -895,7 +912,7 @@ public static class CameraGo2Rtc
 
         try
         {
-            var url = $"{baseUrl}/api/xiaomi/motorcmd?src={Uri.EscapeDataString(did)}" +
+            var url = $"{baseUrl}/api/xiaomi/motorcmd?src={Uri.EscapeDataString(source)}" +
                       $"&json={Uri.EscapeDataString(json)}&timeout={Math.Clamp(timeoutMs, 100, 5000)}";
             using var req = new HttpRequestMessage(HttpMethod.Post, url);
             using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
@@ -931,9 +948,9 @@ public static class CameraGo2Rtc
     /// 没回的、解析不了的都算失败，原因直接交给界面。
     /// </summary>
     public static async Task<(CameraPtzPosition? Position, string? Error)> ReadPtzPositionAsync(
-        string did, int timeoutMs = 800, CancellationToken ct = default)
+        string source, int timeoutMs = 800, CancellationToken ct = default)
     {
-        var (answers, error) = await MotorCommandAsync(did, "{\"operation\":6}", timeoutMs, ct)
+        var (answers, error) = await MotorCommandAsync(source, "{\"operation\":6}", timeoutMs, ct)
             .ConfigureAwait(false);
         if (error != null) return (null, error);
 
@@ -966,7 +983,7 @@ public static class CameraGo2Rtc
     /// 命令走这一路流已经握住的 P2P 会话，画面没播就发不了；没有变焦镜头的摄像头收到也只是忽略。
     /// 失败原因直接给界面，不抛异常。
     /// </summary>
-    public static async Task<string?> ZoomAsync(string did, int value, CancellationToken ct = default)
+    public static async Task<string?> ZoomAsync(string source, int value, CancellationToken ct = default)
     {
         string baseUrl;
         lock (Gate) baseUrl = _baseUrl;
@@ -975,7 +992,7 @@ public static class CameraGo2Rtc
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post,
-                $"{baseUrl}/api/xiaomi/zoom?src={Uri.EscapeDataString(did)}&value={value}");
+                $"{baseUrl}/api/xiaomi/zoom?src={Uri.EscapeDataString(source)}&value={value}");
             // 变焦命令同样即发即忘：不等设备回包，别把按住连发拖慢
             using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode) return null;

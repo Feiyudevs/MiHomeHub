@@ -64,6 +64,10 @@ public partial class MainViewModel : ObservableObject
     /// 设备本身仍可控制、仍进场景与统计。</summary>
     private readonly HashSet<string> _hiddenDids = new(AppSettingsStore.HiddenDids, StringComparer.Ordinal);
 
+    /// <summary>用户删除的设备 did（app.json 的 deletedDids）：整台从设备列表、房间与统计里拿掉，
+    /// 设备的云端数据不动，可在设置「已移除设备」里恢复。</summary>
+    private readonly HashSet<string> _deletedDids = new(AppSettingsStore.DeletedDids, StringComparer.Ordinal);
+
     /// <summary>设备名排序器：zh-CN 文化下汉字按拼音序，忽略大小写。</summary>
     private static readonly StringComparer DeviceNameComparer =
         StringComparer.Create(CultureInfo.GetCultureInfo("zh-CN"), ignoreCase: true);
@@ -296,8 +300,6 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _closeToTray = AppSettingsStore.CloseToTray;
     /// <summary>右键托盘图标时菜单左边要不要一起弹出「托盘组件中心」（常用设备卡）。</summary>
     [ObservableProperty] private bool _showTrayQuick = AppSettingsStore.ShowTrayQuick;
-    /// <summary>true = 卡片带投影；false = 扁平无投影。</summary>
-    [ObservableProperty] private bool _cardShadow = AppSettingsStore.CardShadow;
 
     /// <summary>硬件加速渲染开关：只写偏好，下次启动才真正换渲染管线。</summary>
     [ObservableProperty] private bool _useGpu = AppSettingsStore.UseGpu;
@@ -686,6 +688,9 @@ public partial class MainViewModel : ObservableObject
     // ── 标题栏更新提示条：检测到新版本时出现，可「查看详情」跳设置-关于，也能 X 掉（本会话不再出现） ──
     [ObservableProperty] private bool _isUpdateBannerVisible;
     [ObservableProperty] private string _updateBannerText = "";
+    /// <summary>主窗口标题栏是否处于紧凑形态（只留图标）：由 MainWindow 按画布宽度切换。
+    /// 家庭胶囊的状态点 / 下拉箭头和音乐胶囊的文字靠它一起收放。</summary>
+    [ObservableProperty] private bool _titleBarCompact;
     /// <summary>「查看详情」打开的更新详情弹窗（普通模态：可以稍后再装）。</summary>
     [ObservableProperty] private bool _isUpdateDetailsOpen;
     [ObservableProperty] private string _updateDialogTitle = "";
@@ -1140,6 +1145,15 @@ public partial class MainViewModel : ObservableObject
     partial void OnHiddenSectionExpandedChanged(bool value) =>
         OnPropertyChanged(nameof(HiddenSectionAngle));
 
+    /// <summary>已移除的设备：在设置 → 设备 →「已移除设备」里列出，点「恢复」放回设备列表。</summary>
+    public ObservableCollection<MijiaDevice> DeletedDevices { get; } = new();
+
+    /// <summary>是否还有已删除的设备（没有时设置里只留一句空提示）。</summary>
+    [ObservableProperty] private bool _hasDeletedDevices;
+
+    /// <summary>已移除设备的台数说明：带上台数，一眼知道移除了几台。</summary>
+    [ObservableProperty] private string _deletedDevicesHint = "暂无已移除设备";
+
     /// <summary>当前离线的设备：和「已隐藏」一样折在列表末尾的「离线」区，不占房间宫格。</summary>
     public ObservableCollection<MijiaDevice> OfflineDevices { get; } = new();
 
@@ -1199,6 +1213,25 @@ public partial class MainViewModel : ObservableObject
     public IEnumerable<SceneCardItem> RoomSceneItems => SceneItems.Where(ShowsInSelectedRoom);
 
     public bool HasRoomScenes => RoomSceneItems.Any();
+
+    /// <summary>当前房间是否把顶部场景区收起：只记本机，按家庭 + 房间分开。</summary>
+    public bool RoomScenesHidden =>
+        HasRoomScenes && SelectedHome is { } home &&
+        AppSettingsStore.IsRoomScenesHidden(home.Id, _selectedRoom);
+
+    /// <summary>房间顶部「场景」区是否展开：米家有要显示的场景，且这个房间没被收起。</summary>
+    public bool ShowRoomScenes => HasRoomScenes && !RoomScenesHidden;
+
+    /// <summary>收起 / 重新显示当前房间顶部的场景区。</summary>
+    [RelayCommand]
+    private void ToggleRoomScenesVisibility()
+    {
+        if (!HasRoomScenes || SelectedHome is not { } home) return;
+        var hidden = !AppSettingsStore.IsRoomScenesHidden(home.Id, _selectedRoom);
+        AppSettingsStore.SetRoomScenesHidden(home.Id, _selectedRoom, hidden);
+        OnPropertyChanged(nameof(RoomScenesHidden));
+        OnPropertyChanged(nameof(ShowRoomScenes));
+    }
 
     private bool ShowsInSelectedRoom(SceneCardItem card)
     {
@@ -1317,17 +1350,21 @@ public partial class MainViewModel : ObservableObject
     public bool IsSceneTabManual => SceneTab == 0;
     public bool IsSceneTabAutomation => SceneTab == 1;
     public bool IsSceneTabTimers => SceneTab == 2;
+    public bool IsSceneTabLinkage => SceneTab == 3;
 
-    /// <summary>智能页副标题：定时分段说的是本机执行，不再提同步自米家。</summary>
-    public string ScenePageSubtitle => IsSceneTabTimers
-        ? "本机定时：到点自动下发设备状态，需保持本软件运行"
-        : "场景与自动化同步自米家；执行在卡片右上角，右键卡片可换图标";
+    /// <summary>智能页副标题：定时 / 联动分段说的是本机执行，不再提同步自米家。</summary>
+    public string ScenePageSubtitle => IsSceneTabLinkage
+        ? "本地联动：设备状态满足条件时由本机直接执行，需保持本软件运行"
+        : IsSceneTabTimers
+            ? "本机定时：到点自动下发设备状态，需保持本软件运行"
+            : "场景与自动化同步自米家；执行在卡片右上角，右键卡片可换图标";
 
     partial void OnSceneTabChanged(int value)
     {
         OnPropertyChanged(nameof(IsSceneTabManual));
         OnPropertyChanged(nameof(IsSceneTabAutomation));
         OnPropertyChanged(nameof(IsSceneTabTimers));
+        OnPropertyChanged(nameof(IsSceneTabLinkage));
         OnPropertyChanged(nameof(ScenePageSubtitle));
     }
 
@@ -1553,6 +1590,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>主色调：预设几支常用色 + 调色盘自定义，强调色与配套辅助色整套跟着换。</summary>
     public AccentVm Accent { get; } = new();
 
+    /// <summary>主窗口外观：边框色 / 透明度，毛玻璃模式下另有背景色 / 透明度。</summary>
+    public WindowChromeVm WindowChrome { get; } = new();
+
     /// <summary>AI 服务配置：服务商预设 + 接口地址 / 密钥 / 模型，后续 AI 功能统一读这一份。</summary>
     public AiSettingsVm Ai { get; } = new();
 
@@ -1566,9 +1606,12 @@ public partial class MainViewModel : ObservableObject
         // 桌面组件外观 VM 也管着「排列规则」：挂上主窗口日志，改完能在日志面板里看到
         DesktopAppearance.Log = Log;
         Accent.Log = Log;
+        WindowChrome.Log = Log;
         Ai.Log = Log;
         Ptz.Log = Log;
         Zoom.Log = Log;
+        // 第三方设备回读在线位翻转时把卡片挪进 / 挪出离线区（在线位在轮询线程里改）
+        ThirdPartyHub.Instance.ProjectionOnlineChanged += OnThirdPartyProjectionOnlineChanged;
         // 空气小卡的来源下拉：用户选了一台就写回配置（程序内回填不触发）
         foreach (var item in AirCardItems) item.PropertyChanged += OnAirCardItemChanged;
         SceneItems.CollectionChanged += (_, _) =>
@@ -1577,6 +1620,8 @@ public partial class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(HasHomeScenes));
             OnPropertyChanged(nameof(RoomSceneItems));
             OnPropertyChanged(nameof(HasRoomScenes));
+            OnPropertyChanged(nameof(RoomScenesHidden));
+            OnPropertyChanged(nameof(ShowRoomScenes));
         };
         _auth = MijiaAuth.LoadOrEmpty();
         // 画面源、云回看等共用组件统一使用这份内存会话，临时登录或未落盘的凭证也能用
@@ -1734,6 +1779,8 @@ public partial class MainViewModel : ObservableObject
 HomeWatchTick();
             // 第三方设备按 5 分钟节流重扫：补掉线设备、纠正换过的 IP
             _ = LoadThirdPartyDevicesAsync(force: false);
+            // 水电燃气在线账单：按 30 分钟节流自动补拉，首页电网卡与日历跟着更新
+            _ = RefreshUtilitiesIfStaleAsync();
         }
         finally
         {
@@ -1827,7 +1874,11 @@ HomeWatchTick();
         OnPropertyChanged(nameof(ShowSearchBox));
         if (value == 3 && !string.IsNullOrEmpty(SearchText)) SearchText = "";
         // 切到第三方页：补一次局域网扫描（自带节流与并发保护），早进页面也能自己长出来
-        if (value == 4) _ = LoadThirdPartyDevicesAsync(force: false);
+        if (value == 4)
+        {
+            _ = LoadThirdPartyDevicesAsync(force: false);
+            if (ThirdPartyPageTab == 1) _ = RefreshUtilitiesIfStaleAsync();
+        }
 
         // 切页时单独补一拍状态：界面展示的是上一次轮询拉到的结果，手机端刚改过就会过时。
         // 快捷键页没有设备/场景状态可刷；其余页按最小间隔去重，切太快不重复请求。
@@ -1852,6 +1903,7 @@ HomeWatchTick();
         OnPropertyChanged(nameof(IsLightTheme));
         OnPropertyChanged(nameof(IsGlassTheme));
         DesktopHost.OnThemeChanged();
+        WindowChrome.SyncThemeDefaults();
         if (ShowEnvTrend) RefreshTrendCards();
 
         var glass = value == ThemeMode.Glass;
@@ -1868,12 +1920,6 @@ HomeWatchTick();
     }
 
     partial void OnIconGlassChanged(bool value) => IconStyleStore.Set(value);
-
-    partial void OnCardShadowChanged(bool value)
-    {
-        AppSettingsStore.SetCardShadow(value);
-        CardShadowScope.Apply(value);
-    }
 
     partial void OnUseGpuChanged(bool value)
     {
@@ -2580,7 +2626,8 @@ HomeWatchTick();
     /// </summary>
     private async Task ResolveAcSchemasAsync(List<MijiaDevice> devices, int generation)
     {
-        var acs = devices.Where(d => d.IsAc && d.AcSchema == null).ToList();
+        // 第三方空调（美的 / 格力 / 涂鸦）的控制参数是本地投影注入的，伪 specType 问云端只会拿回空
+        var acs = devices.Where(d => d.IsAc && d.AcSchema == null && !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
         if (acs.Count == 0) return;
 
         using var gate = new SemaphoreSlim(4);
@@ -2648,6 +2695,8 @@ HomeWatchTick();
         // 取数清单的规则都收在 DeviceStateReader 里：离线 / 抑制窗口 / 通道 / 窗帘 / 空调 / 温湿度 / 水表 / 抽屉外显
         // 开了「所有家庭的数据源」时，额外拉进来的设备也要一起回读，卡片才有实时读数
         var query = DeviceStateReader.BuildQuery(TrendDevices, DrawerDevice, includeMetrics, now);
+        // 联动规则的触发属性也要每拍读到，否则条件永远等不到变化
+        AppendLinkageQueryKeys(query);
         if (query.Count == 0) return;
 
         Dictionary<(string Did, int Siid, int Piid), object?> map;
@@ -2666,6 +2715,7 @@ HomeWatchTick();
             return;
         }
         if (_client == null) return;
+        await FillLegacySocketPowerAsync(map);
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             // 每拍的回填是轮询里唯一占 UI 线程的一段（122 台设备时可达几百毫秒），
@@ -2676,6 +2726,7 @@ HomeWatchTick();
             {
                 ApplyStates(map, includeMetrics, now);
                 ApplyExtraSourceStates(map, includeMetrics, now);
+                EvaluateLinkage(map);
             }
             finally
             {
@@ -2685,6 +2736,52 @@ HomeWatchTick();
                         $"states.apply {applySw.ElapsedMilliseconds}ms 设备={_allDevices.Count} metrics={includeMetrics}");
             }
         });
+    }
+
+    /// <summary>老插座旧协议读功率失败后的退避截止时刻（按 did 记，避免局域网不通时每拍都等超时）。</summary>
+    private readonly Dictionary<string, long> _legacyPowerRetryAt = new(StringComparer.Ordinal);
+    private const long LegacyPowerRetryMs = 30_000;
+
+    /// <summary>
+    /// 老款 Wi-Fi 插座（米家智能插座增强版 chuangmi.plug.v3）的规格里没有功率属性，
+    /// 实时功率只能走旧 miIO 局域网协议直接问设备（get_power，0.01W）。
+    /// 读到的瓦数按虚拟读数键 (did, 0, 0) 并进这一拍的读数表，
+    /// 卡片副标题、详情读数卡和本地用电采样照常按规格里的「功率」读数消费。
+    /// 局域网不通时只跳过这台并退避 30 秒，不拖慢云端轮询。
+    /// </summary>
+    private async Task FillLegacySocketPowerAsync(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        var now = Environment.TickCount64;
+        var targets = new List<(string Did, string Ip, string Token)>();
+        foreach (var d in _allDevices)
+        {
+            if (!d.IsOnline || d.PendingUntilMs > now || !LegacyMiioPower.Supports(d.Model)) continue;
+            if (!LegacyMiioPower.IsUsableToken(d.MiiToken)) continue;
+            var ip = (d.LocalIp ?? "").Trim();
+            if (ip.Length == 0) continue;
+            var did = d.TargetDid;
+            if (_legacyPowerRetryAt.TryGetValue(did, out var retryAt) && now < retryAt) continue;
+            targets.Add((did, ip, d.MiiToken));
+        }
+        if (targets.Count == 0) return;
+
+        var results = await Task.WhenAll(targets.Select(async t =>
+        {
+            var watts = await LegacyMiioPower.ReadPowerWattsAsync(t.Ip, t.Token, TimeSpan.FromMilliseconds(1200));
+            return (t.Did, Watts: watts);
+        }));
+        foreach (var (did, watts) in results)
+        {
+            if (watts is { } w)
+            {
+                map[(did, 0, 0)] = w;
+                _legacyPowerRetryAt.Remove(did);
+            }
+            else
+            {
+                _legacyPowerRetryAt[did] = Environment.TickCount64 + LegacyPowerRetryMs;
+            }
+        }
     }
 
     /// <summary>
@@ -2817,8 +2914,12 @@ HomeWatchTick();
                 if (personal != null) _sharedDevices = personal;
                 var changed = 0;
                 foreach (var d in _allDevices)
-                    if (!string.IsNullOrEmpty(d.Did) && byDid.TryGetValue(d.Did, out var state)
-                        && d.SetOnlineFromPoll(state.IsOnline, state.LocalIp)) changed++;
+                    if (!string.IsNullOrEmpty(d.Did) && byDid.TryGetValue(d.Did, out var state))
+                    {
+                        // 顺带带上旧协议要用的 token 与最新局域网地址（老插座读功率靠它）
+                        d.ApplyLegacyMiioInfo(state.LocalIp, state.MiiToken);
+                        if (d.SetOnlineFromPoll(state.IsOnline, state.LocalIp)) changed++;
+                    }
                 if (changed == 0) return;
                 Log($"在线状态已对齐：{changed} 台设备状态变化");
                 // 组里某盏灯掉线 / 重连：组卡角标在「部分离线」和正常之间切
@@ -3047,6 +3148,8 @@ HomeWatchTick();
 
                 // 浴霸常用功能状态（模式枚举 / bool）回填，顶部按钮与列表页同步
                 if (d.IsBathHeater) d.ApplyBathStates(map);
+                // 电子围栏：设备群与成员设备的在线状态 / 时长回填
+                if (d.FenceSchema is { Valid: true }) d.ApplyFenceStates(map);
 
                 if (includeMetrics)
                 {
@@ -3058,7 +3161,9 @@ HomeWatchTick();
                     foreach (var c in d.Consumables)
                     {
                         if (!map.TryGetValue((d.TargetDid, c.Siid, c.Piid), out var cv) || cv == null) continue;
-                        var pct = Math.Clamp(ToInt(cv), 0, 100);
+                        // 负数（-1）是第三方离线时「这一项读不到」的哨兵：清回未知，不能当成 0% 或沿用旧值
+                        var rawPercent = ToInt(cv);
+                        var pct = rawPercent < 0 ? -1 : Math.Clamp(rawPercent, 0, 100);
                         if (c.Percent != pct)
                         {
                             c.Percent = pct;
@@ -3135,7 +3240,11 @@ HomeWatchTick();
         Dictionary<(string Did, int Siid, int Piid), object?> map)
     {
         var spec = d.Spec;
-        if (spec == null) return false;
+        if (spec == null)
+        {
+            // 第三方扫地机没有米家规格：卡片只挂本地回读的电量，别的读数一概没有
+            return d.IsVacuum && RebuildCardSubtitle(d);
+        }
         var names = CardMetricsCatalog.EffectiveNames(d);
         var changed = false;
 
@@ -3264,6 +3373,8 @@ HomeWatchTick();
         foreach (var name in ordered)
             if (d.CardMetricTexts.TryGetValue(name, out var t) && t.Length > 0)
                 parts.Add(t);
+        // 扫地机卡片排在最前挂电量：米家与第三方的电量都汇总在 BatteryPercent，第三方没有规格也得能看见
+        if (d.IsVacuum && d.BatteryPercent >= 0) parts.Insert(0, $"电量 {d.BatteryPercent}%");
 
         // 卡片副标题只有一行，段间用「·」紧连（两边不留空格）—— 只用于悬停提示与旧口径；
         // 卡面上真正逐枚排的是 CardMetricTags，标签换行时整枚下移，不会把读数截成两半
@@ -3754,7 +3865,26 @@ HomeWatchTick();
         var thirdParty = devices.Where(d => ThirdPartyHub.Instance.Handles(d.Did)).ToList();
         if (thirdParty.Count == 0) return;
 
-        // 1) 云端逐台图优先：同一张图按 URL 分组，一次取多台共用
+        // 1) 先铺品类通用产品图（格力空调、涂鸦灯 / 插座 / 开关 / 风扇等）：图随包内置、按品类常驻内存缓存，
+        //    不等云端逐台图下载，开关按通道数取单开 / 双开 / 三开 / 四开的图；非开关品类建投影时已经铺过
+        var artApplied = 0;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            foreach (var d in thirdParty)
+            {
+                var isSwitch = string.Equals(d.ThirdPartyCategory, "switch", StringComparison.OrdinalIgnoreCase);
+                if (!isSwitch && d.Icon != null) continue;
+                var art = isSwitch
+                    ? ThirdPartyCategoryArt.GetSwitch(d.Channels.Count)
+                    : ThirdPartyCategoryArt.Get(d.ThirdPartyCategory);
+                if (art is null || ReferenceEquals(d.Icon, art)) continue;
+                d.Icon = art;
+                artApplied++;
+            }
+        });
+
+        // 2) 云端逐台图优先：品牌云端下发了逐台图片就用它（有磁盘缓存），同一张图按 URL 分组一次取多台共用；
+        //    下载回来后覆盖品类图
         var byUrl = thirdParty
             .Where(d => !string.IsNullOrWhiteSpace(d.ThirdPartyIconUrl))
             .GroupBy(d => d.ThirdPartyIconUrl, StringComparer.OrdinalIgnoreCase)
@@ -3787,22 +3917,6 @@ HomeWatchTick();
             }
         }
 
-        // 2) 没有云端图时按品类铺一张通用产品图（格力空调、涂鸦灯 / 插座 / 开关 / 风扇等）
-        var artApplied = 0;
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            foreach (var d in thirdParty)
-            {
-                if (d.Icon != null) continue;
-                // 开关按通道数取单开 / 双开 / 三开 / 四开的图，其余按品类
-                var art = string.Equals(d.ThirdPartyCategory, "switch", StringComparison.OrdinalIgnoreCase)
-                    ? ThirdPartyCategoryArt.GetSwitch(d.Channels.Count)
-                    : ThirdPartyCategoryArt.Get(d.ThirdPartyCategory);
-                if (art is null) continue;
-                d.Icon = art;
-                artApplied++;
-            }
-        });
         Services.RuntimeDiagnostics.Note($"thirdparty icons devices={thirdParty.Count} cloud={byUrl.Count} art={artApplied}");
     }
 
@@ -4305,6 +4419,9 @@ HomeWatchTick();
         var names = RoomIndex.Build(CloudRoomNames(),
             _cardDevices.Where(d => d.RoomName != ThirdPartyProjection.ThirdPartyRoomName).Select(d => d.RoomName),
             _roomOrder);
+        // 「未分配房间」不是米家房间表里的真实房间：里面没有看得到的设备了（比如最后一台刚被删除 / 隐藏）就整行收起
+        if (!_cardDevices.Any(d => !d.IsHidden && string.Equals(d.RoomName, "未分配房间", StringComparison.Ordinal)))
+            names.Remove("未分配房间");
         if (!names.Contains(_selectedRoom)) _selectedRoom = "全部";
 
         // 房间没变化就不重建侧栏 chip：重建同样会触发文本重排
@@ -4420,6 +4537,7 @@ HomeWatchTick();
 
         _visibleDevices = _allDevices.Where(d =>
         {
+            if (IsDeletedDevice(d)) return false;
             if (groupMembers.Contains(d.Did)) return false;
             if (d.IsSplitChild)
             {
@@ -4480,6 +4598,31 @@ HomeWatchTick();
         // 上屏清单最后一步再决定要不要按「一路一张卡」铺开：控制与统计仍用物理设备
         RefreshGroupPartialOffline(byDid);
         RebuildChannelCards();
+        RefreshDeletedDevices();
+    }
+
+    /// <summary>这台设备（含多键拆出的子键）是否已被用户删除。</summary>
+    private bool IsDeletedDevice(MijiaDevice device) =>
+        !string.IsNullOrEmpty(device.Did) &&
+        (_deletedDids.Contains(device.Did) ||
+         (device.IsSplitChild && !string.IsNullOrEmpty(device.TargetDid) && _deletedDids.Contains(device.TargetDid)));
+
+    /// <summary>刷新设置页的「已移除设备」清单：只列云端清单里还找得到的已移除设备，按名称排序。</summary>
+    private void RefreshDeletedDevices()
+    {
+        var deleted = _allDevices
+            .Where(d => !string.IsNullOrEmpty(d.Did) && _deletedDids.Contains(d.Did))
+            .GroupBy(d => d.Did, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .OrderBy(d => d.CardSortName, DeviceNameComparer)
+            .ToList();
+        if (!SameSequence(DeletedDevices, deleted))
+        {
+            DeletedDevices.Clear();
+            foreach (var d in deleted) DeletedDevices.Add(d);
+        }
+        HasDeletedDevices = DeletedDevices.Count > 0;
+        DeletedDevicesHint = HasDeletedDevices ? $"已移除 {DeletedDevices.Count} 台设备" : "暂无已移除设备";
     }
 
     /// <summary>按每台自己的选择把上屏设备摊成按键卡；没开的仍是整台一张卡。家庭面板在这套里跟多键开关一样。</summary>
@@ -4607,6 +4750,8 @@ HomeWatchTick();
         // 选中房间或搜索词变了，房间页的「场景」区跟着换一批
         OnPropertyChanged(nameof(RoomSceneItems));
         OnPropertyChanged(nameof(HasRoomScenes));
+        OnPropertyChanged(nameof(RoomScenesHidden));
+        OnPropertyChanged(nameof(ShowRoomScenes));
         var bannerStarted = Environment.TickCount64;
         UpdateBanner();
         var bannerMs = Environment.TickCount64 - bannerStarted;
@@ -4831,6 +4976,7 @@ HomeWatchTick();
 
         foreach (var d in _allDevices)
         {
+            if (IsDeletedDevice(d)) continue;
             if (d.IsGroup)
             {
                 foreach (var m in d.GroupMembers)
@@ -4927,7 +5073,9 @@ HomeWatchTick();
             return;
         }
 
-        foreach (var d in _visibleDevices)
+        // 按上屏卡算：多键开关拆成一路一张卡后，某一路按房间归到客厅，灯就算在客厅头上，
+        // 不再跟着开关这台物理设备所在的走廊走
+        foreach (var d in _cardDevices)
         {
             if (!d.IsOnline || d.IsHidden || string.IsNullOrEmpty(d.RoomName)) continue;
             // 一盏灯一盏灯地数：多键墙开只算标了灯的键，插座 / 通断器按整台标注算
@@ -5064,7 +5212,7 @@ HomeWatchTick();
             {
                 if (string.IsNullOrEmpty(did) || !seen.Add(did)) continue;
                 if (!byDid.TryGetValue(did, out var member)) continue;
-                if (member.IsHidden) continue;
+                if (IsDeletedDevice(member) || member.IsHidden) continue;
                 if (member.IsOnline && !allMembers) continue;
                 if (!member.IsLightLike && !member.CanStandInForLight) continue;
                 // 已经单独铺成卡（按键独立）的成员不重复列
@@ -5098,7 +5246,7 @@ HomeWatchTick();
             {
                 if (string.IsNullOrEmpty(did) || !seen.Add(did)) continue;
                 if (!byDid.TryGetValue(did, out var member)) continue;
-                if (member.IsOnline) continue;                 // 组在线：只补掉线的那一盏
+                if (IsDeletedDevice(member) || member.IsOnline) continue;                 // 组在线：只补掉线的那一盏
                 if (_hiddenDids.Contains(did)) continue;
                 if (!member.IsLightLike && !member.CanStandInForLight) continue;
                 // 组关系没展开、已经单独铺成卡的不重复列
@@ -5376,7 +5524,7 @@ HomeWatchTick();
         // 环境概览只统计温湿度读数；插座外显的功率不算环境读数；
         // 热水器/净水器的 temperature 是水温，也不进室温口径
         var readings = _allDevices
-            .Where(d => !d.IsWaterDevice && (d.TemperatureC.HasValue || d.Humidity.HasValue))
+            .Where(d => !IsDeletedDevice(d) && !d.IsWaterDevice && (d.TemperatureC.HasValue || d.Humidity.HasValue))
             .ToList();
         HasEnvironment = readings.Count > 0;
 
@@ -5397,14 +5545,14 @@ HomeWatchTick();
         EnvReadingsCountText = readings.Count > 0 ? $"{readings.Count} 台设备" : "";
 
         var source = _allDevices.FirstOrDefault(d =>
-            d.IsOnline && !d.IsWaterDevice && d.TemperatureC.HasValue && d.Humidity.HasValue);
+            !IsDeletedDevice(d) && d.IsOnline && !d.IsWaterDevice && d.TemperatureC.HasValue && d.Humidity.HasValue);
         double? temp = source?.TemperatureC;
         double? hum = source?.Humidity;
         if (source == null)
         {
-            var temps = _allDevices.Where(d => !d.IsWaterDevice && d.TemperatureC.HasValue)
+            var temps = _allDevices.Where(d => !IsDeletedDevice(d) && !d.IsWaterDevice && d.TemperatureC.HasValue)
                 .Select(d => d.TemperatureC!.Value).ToList();
-            var hums = _allDevices.Where(d => !d.IsWaterDevice && d.Humidity.HasValue)
+            var hums = _allDevices.Where(d => !IsDeletedDevice(d) && !d.IsWaterDevice && d.Humidity.HasValue)
                 .Select(d => d.Humidity!.Value).ToList();
             temp = temps.Count > 0 ? temps.Average() : null;
             hum = hums.Count > 0 ? hums.Average() : null;
@@ -5496,6 +5644,8 @@ HomeWatchTick();
     {
         var items = new List<ConsumableItem>();
         foreach (var d in _allDevices)
+        {
+            if (IsDeletedDevice(d)) continue;
             foreach (var c in d.Consumables.Where(c => c.HasValue))
                 items.Add(new ConsumableItem
                 {
@@ -5505,6 +5655,7 @@ HomeWatchTick();
                     Percent = c.Percent,
                     IsLow = c.IsLow
                 });
+        }
 
         items.Sort((a, b) =>
         {
@@ -5977,7 +6128,7 @@ HomeWatchTick();
 
         if (e.Scope == CustomIconStore.TimerScope)
         {
-            foreach (var card in TimerItems)
+            foreach (var card in TimerItems.Concat(LinkageItems))
                 if (string.Equals(card.Timer.Id, e.Key, StringComparison.Ordinal))
                     card.ReloadCustomIcon();
             if (TimerEditor is { } timerEditor &&

@@ -29,12 +29,20 @@ public static class AiFeatures
     public const string DeviceControl = "device_control";
     public const string SceneEdit = "scene_edit";
     public const string IconSearch = "icon_search";
+    public const string Skills = "skills";
     public const string AiDraw = "ai_draw";
+    public const string FloorPlanAi = "floorplan_ai";
     public const string ProactiveWatch = "proactive_watch";
     public const string VoiceInput = "voice_input";
+    public const string ThirdPartyAiPanel = "thirdparty_ai_panel";
 
     /// <summary>跟着「允许 AI 控制设备」总开关走的两个子能力：总开关关掉时它们也一并不可用。</summary>
     public static bool IsControlScoped(string key) => key is DeviceControl or SceneEdit;
+
+    /// <summary>
+    /// 是否给用户一个开关：只有控制权限这三项需要开关，其余能力只做展示、始终可用。
+    /// </summary>
+    public static bool IsSwitchable(string key) => key is AllowControl or DeviceControl or SceneEdit;
 
     public static IReadOnlyList<AiFeatureGroup> Groups { get; } =
     [
@@ -55,9 +63,12 @@ public static class AiFeatures
         new("更多能力", "常驻与创作类功能",
         [
             new(IconSearch, "网上搜图换图标", "搜一屏候选图，点选后才替换原图标"),
+            new(Skills, "技能（SKILL.md）", "在 GitHub 搜索并安装提示型技能，需要时按技能说明办事"),
             new(AiDraw, "AI 绘图", "在同一个窗口里写描述生成图片"),
-            new(ProactiveWatch, "主动巡检提醒", "发现离线或低电量时弹托盘提醒，每天最多一次"),
+            new(FloorPlanAi, "AI 生成户型", "发一张户型图，自动生成墙、门窗与房间骨架"),
+            new(ProactiveWatch, "主动巡检提醒", "发现离线或低电量时在右下角弹提示并收进消息中心，每天最多一次"),
             new(VoiceInput, "语音输入", "按麦克风说话变文字，需先在「语音识别」配好引擎"),
+            new(ThirdPartyAiPanel, "AI 生成第三方控制面板", "按设备上报的协议字段生成控件与中文名，失败时用通用控件"),
         ]),
     ];
 
@@ -78,6 +89,7 @@ public static class AiFeatures
         "lookup_device_model" => DeviceIdentify,
         "capture_camera_frame" => CameraFrame,
         "search_icon_from_web" => IconSearch,
+        "list_skills" or "search_skill" or "load_skill" or "read_skill_file" or "install_skill" => Skills,
         "set_power" or "set_light" or "set_ac" or "set_curtain" or "run_scene" or "run_device_action" => DeviceControl,
         "create_scene" or "create_automation" or "update_scene" => SceneEdit,
         _ => null,
@@ -90,6 +102,10 @@ public static class AiFeatures
     public static IReadOnlyList<AiToolSpec> FilterTools(bool allowControl, Func<string, bool> featureEnabled)
     {
         var list = new List<AiToolSpec>();
+
+        // 通用能力（日常问答 / 读链接）不跟家里的功能开关走，全关也保留
+        list.AddRange(AiHomeTools.GeneralSpecs);
+
         foreach (var spec in AiHomeTools.Specs)
         {
             var feature = ToolFeature(spec.Name);
@@ -97,6 +113,7 @@ public static class AiFeatures
         }
 
         if (featureEnabled(IconSearch)) list.AddRange(AiHomeTools.IconSpecs);
+        if (featureEnabled(Skills)) list.AddRange(AiHomeTools.SkillSpecs);
 
         if (allowControl)
         {

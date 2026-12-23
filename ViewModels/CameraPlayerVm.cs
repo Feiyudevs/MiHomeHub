@@ -37,8 +37,11 @@ public partial class CameraPlayerVm : ObservableObject
     private MijiaDevice _device;
     private readonly Action<string> _log;
 
-    /// <summary>回看下拉的候选来源：宿主注入（当前家庭的摄像头清单），打开下拉时现取。</summary>
+    /// <summary>回看下拉的候选来源：宿主注入（当前家庭 + 开着「监控显示所有家庭」时其他家庭的摄像头），打开下拉时现取。</summary>
     private readonly Func<IReadOnlyList<MijiaDevice>>? _cameras;
+
+    /// <summary>下拉候选那行弱色标注：宿主注入，本家庭写房间、其他家庭补上家庭名。</summary>
+    private readonly Func<MijiaDevice, string?>? _cameraMeta;
 
     /// <summary>
     /// 这一路打开画面时要不要先静音。
@@ -47,12 +50,16 @@ public partial class CameraPlayerVm : ObservableObject
     /// </summary>
     public bool StartMuted { get; set; }
 
+    /// <summary>界面刷新与解码转帧的间隔（毫秒）。独立窗 / 抽屉默认 40（25fps）；大屏格子、托盘预览设成 66 左右（约 15fps）省 CPU。</summary>
+    public int FrameIntervalMs { get; set; } = 40;
+
     public CameraPlayerVm(MijiaDevice device, Action<string> log, bool muteOnOpen, bool? startMuted = null,
-        Func<IReadOnlyList<MijiaDevice>>? cameras = null)
+        Func<IReadOnlyList<MijiaDevice>>? cameras = null, Func<MijiaDevice, string?>? cameraMeta = null)
     {
         _device = device;
         _log = log;
         _cameras = cameras;
+        _cameraMeta = cameraMeta;
         StartMuted = startMuted ?? muteOnOpen;
         // 还没接上音轨时，声音键先按预置值落一次：停着的这一路也能看出下次开播出不出声
         CameraSoundOn = !StartMuted;
@@ -60,6 +67,9 @@ public partial class CameraPlayerVm : ObservableObject
         // 云台转向只认正在播的那条会话；方向盘按这台自己的选择决定露不露
         Viewpoints = new CameraViewpointsVm(Ptz, log, CaptureViewpointFrame);
         Ptz.Log = log;
+        // 云台 / 变焦命令要发到这一路实际在播的流（拆两格固定主镜头时带 -lens1，不能拿 did 直接发）
+        Ptz.ResolveSource = () => StreamName;
+        Zoom.ResolveSource = () => StreamName;
         Ptz.Configure(device);
         Viewpoints.Configure(device);
         Zoom.Log = log;
@@ -465,6 +475,8 @@ public partial class CameraPlayerVm : ObservableObject
     private protected bool RecoverOnNetworkChange { get; private set; }
     private CameraAudioSource? _audio;
     private CameraAudioPlayer? _audioPlayer;
+    /// <summary>用户在界面上点声音键触发的那一次重接还没跑完：别叠着连开好几条 RTSP。</summary>
+    private volatile bool _audioRetrying;
     private CameraMp4Recorder? _recorder;
     private CameraWavRecorder? _wavRecorder;
     private DispatcherTimer? _recordTimer;
@@ -550,6 +562,7 @@ public partial class CameraPlayerVm : ObservableObject
             _playback = new CameraReconnect(device, ensure.baseUrl, token, secondLens, pinnedFirst)
             {
                 FrameReady = QueueFrame,
+                MinFrameIntervalMs = FrameIntervalMs,
                 LinkChanged = (value, active) => Dispatcher.UIThread.Post(() =>
                 {
                     if (active.IsCancellationRequested) return;
@@ -670,6 +683,9 @@ public partial class CameraPlayerVm : ObservableObject
     private void StartAudio(CancellationToken token)
     {
         if (_streamVideoOnly) return;
+        // 默认静音的启动（大屏格子、托盘预览大多如此）：连音轨都不接，省掉一条 RTSP 线程和整条音频解码 / 清洗链。
+        // 用户点声音键或开始对讲时再按需接上。
+        if (StartMuted) return;
         var rtsp = CameraGo2Rtc.RtspUrl;
         var name = StreamName;
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(name)) return;
@@ -763,6 +779,20 @@ public partial class CameraPlayerVm : ObservableObject
         {
             CameraSoundOn = !CameraSoundOn;
             StartMuted = !CameraSoundOn;
+            // 开播时音轨没接上（画面源刚起来会掐 RTSP / 设备出音轨慢）：想听时再试一次，而不是只记个预置
+            if (CameraSoundOn && IsCameraLive && !_audioRetrying)
+            {
+                var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
+                if (!token.IsCancellationRequested)
+                {
+                    _audioRetrying = true;
+                    _ = Task.Run(() =>
+                    {
+                        try { StartAudio(token); }
+                        finally { _audioRetrying = false; }
+                    });
+                }
+            }
             _log(CameraSoundOn ? "独立窗声音：开" : "独立窗声音：静音");
             return;
         }
@@ -776,8 +806,15 @@ public partial class CameraPlayerVm : ObservableObject
             if (!token.IsCancellationRequested) Task.Run(() => StartAudio(token));
             return;
         }
-        _audioPlayer.Muted = !CameraSoundOn;
-        _log(CameraSoundOn ? "独立窗声音：开" : "独立窗声音：静音");
+        if (!CameraSoundOn)
+        {
+            // 静音就把音轨整条停掉：不再占着 RTSP 连接，也不再白跑音频解码与清洗链；想听时再按需重接
+            StopAudio();
+            _log("独立窗声音：静音");
+            return;
+        }
+        _audioPlayer.Muted = false;
+        _log("独立窗声音：开");
     }
 
     // ===== 对讲：点击开关 =====
@@ -927,13 +964,17 @@ public partial class CameraPlayerVm : ObservableObject
             _audioPlayer.Muted = false;
             return;
         }
-
-        if (_audio != null && !_audio.IsRunning)
+        // 开播时是静音的、音轨根本没接：对讲临时把音轨接上
+        var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
+        if (token.IsCancellationRequested || !IsCameraLive) return;
+        if (_audio != null) StopAudio();
+        if (_audioRetrying) return;
+        _audioRetrying = true;
+        _ = Task.Run(() =>
         {
-            var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
-            StopAudio();
-            if (!token.IsCancellationRequested) Task.Run(() => StartAudio(token));
-        }
+            try { StartAudio(token); }
+            finally { _audioRetrying = false; }
+        });
     }
 
     // ===== 回看里的摄像头下拉 =====
@@ -962,7 +1003,8 @@ public partial class CameraPlayerVm : ObservableObject
                 CameraPicks.Add(new CameraPickItem
                 {
                     Label = cam.Name,
-                    Meta = cam.RoomName is { Length: > 0 } room && room != "未分配房间" ? room : null,
+                    Meta = _cameraMeta?.Invoke(cam)
+                           ?? (cam.RoomName is { Length: > 0 } room && room != "未分配房间" ? room : null),
                     Did = cam.Did,
                     IsCurrent = string.Equals(cam.Did, _device.Did, StringComparison.Ordinal),
                     IsOnline = cam.IsOnline,
@@ -1285,19 +1327,20 @@ public partial class CameraPlayerVm : ObservableObject
 
     // ===== 解码 =====
 
-    /// <summary>只留最新一帧。停播后到达的旧帧不能覆盖下一次连接的画面。</summary>
-    private void QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
+    /// <summary>只留最新一帧。交给界面的是解码线程刚写好的整块缓冲，换回上一帧腾出来的那块继续写，不再整帧拷贝。</summary>
+    private byte[] QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
     {
         lock (_frameLock)
         {
-            if (token.IsCancellationRequested) return;
-            var need = w * h * 4;
-            if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
-            Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
+            if (token.IsCancellationRequested) return bgra;
+            var recycle = _frameBuf;
+            _frameBuf = bgra;
             _frameWidth = w;
             _frameHeight = h;
             _frameToken = token;
             _frameDirty = true;
+            var need = w * h * 4;
+            return recycle != null && recycle.Length >= need ? recycle : new byte[Math.Max(need, 1)];
         }
     }
 
@@ -1382,11 +1425,12 @@ public partial class CameraPlayerVm : ObservableObject
         });
     }
 
-    /// <summary>界面侧 25fps 取帧：只画最新一帧，解码再快也不会把消息队列灌满。</summary>
+    /// <summary>界面侧按 <see cref="FrameIntervalMs"/> 取帧：只画最新一帧，解码再快也不会把消息队列灌满。</summary>
     private void StartFramePump()
     {
         _uiTimer?.Stop();
-        _uiTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Render, (_, _) => PumpFrame());
+        _uiTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(Math.Clamp(FrameIntervalMs, 20, 200)),
+            DispatcherPriority.Render, (_, _) => PumpFrame());
         _uiTimer.Start();
     }
 

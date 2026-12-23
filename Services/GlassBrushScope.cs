@@ -43,10 +43,17 @@ public static class GlassBrushScope
         ("Text2Brush", "#B8FFFFFF", "#990F172A"),
         ("Text3Brush", "#8FFFFFFF", "#660F172A"),
         ("MenuTextBrush", "#F5FFFFFF", "#F20F172A"),
+        // 标题栏图标：深色实色档那支蓝灰（#99A1B3）压在玻璃上发灰，浅背景下几乎看不出来，
+        // 和次级文字一样改成纯白带透明度；悬停再提亮到 TextBrush
+        ("TitleIconBrush", "#D9FFFFFF", "#E60F172A"),
 
         // 外壳与一级面板（对齐 Zonex：Rail #33101018、Content 轻一层）
         ("BgBrush", "#33101018", "#80E9EDF5"),
         ("PanelBrush", "#17101018", "#8FF6F8FC"),
+
+        // 监控画面舞台：毛玻璃下没出画面时别压一块死黑，换成桌面监控卡同款淡玻璃，
+        // 让背后的磨砂透出来；真出画面时各视图自己切回黑底（Border.CamStage.play）
+        ("CamStageBrush", "#12FFFFFF", "#0D0B1220"),
 
         // 卡片与次级块（对齐 Zonex Card #12FFFFFF / CardBorder #1FFFFFFF）
         ("CardBrush", "#12FFFFFF", "#A6FFFFFF"),
@@ -87,6 +94,11 @@ public static class GlassBrushScope
         ("SurfaceBrush", "#0FFFFFFF", "#0D0F172A"),
         ("Surface4Brush", "#0AFFFFFF", "#0C0F172A"),
         ("Surface5Brush", "#14FFFFFF", "#140F172A"),
+        // 快捷键键帽：实色主题那套深紫→深蓝渐变直接压在玻璃卡片上会变成一块近黑的色块，
+        // 毛玻璃下换成白色薄霜底 + 淡紫字，和同页其他玻璃胶囊保持同一档通透感
+        ("KeyCapBgBrush", "#2BFFFFFF", "#F2FFFFFF"),
+        ("KeyCapLineBrush", "#38FFFFFF", "#240F172A"),
+        ("KeyCapInkBrush", "#E6DEFF", "#5B4BD6"),
         ("ScrollBarThumbFill", "#2EFFFFFF", "#66808A9D"),
         ("ScrollBarThumbFillPointerOver", "#4AFFFFFF", "#99737D92"),
         ("ScrollBarThumbFillPressed", "#66FFFFFF", "#B3667084"),
@@ -236,6 +248,17 @@ public static class GlassBrushScope
         if (visual is null) return false;
         if (TopLevel.GetTopLevel(visual) is not MainWindow) return false;
         return visual.FindAncestorOfType<FloorPlanWorkspaceView>() is null;
+    }
+
+    /// <summary>
+    /// 毛玻璃主题下任何挂了玻璃背板的弹层 / 下拉宿主都算（主窗口与独立玻璃浮窗）：
+    /// 下拉 / Popup 在独立 HWND 里拿不到窗口级模糊，需要用抓屏磨砂，这个判断决定它们是否切到玻璃档。
+    /// </summary>
+    public static bool IsGlassHost(Visual? visual)
+    {
+        if (visual is null || !ThemeStore.Glass) return false;
+        if (IsMainGlassHost(visual)) return true;
+        return TopLevel.GetTopLevel(visual) is SurfaceWindow { UseGlassBackdrop: true };
     }
 
     /// <summary>

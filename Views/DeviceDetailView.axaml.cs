@@ -29,6 +29,15 @@ public partial class DeviceDetailView : UserControl
         InitializeComponent();
     }
 
+    /// <summary>移除设备：先弹强确认弹窗，勾选「我已知晓」并确认后才真的从列表里移除。</summary>
+    private async void OnRemoveDeviceClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || vm.DrawerDevice is not { } device) return;
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (await ConfirmDeleteWindow.AskAsync(owner, vm.BuildRemoveDeviceConfirm(device)))
+            vm.RemoveDeviceConfirmed(device);
+    }
+
     /// <summary>窗帘动画时长气泡：开合状态同步给主 VM，点外面时先收气泡、再关详情。</summary>
     private void OnCurtainPopoverOpened(object? sender, EventArgs e)
         => (DataContext as MainViewModel)?.SetDrawerPopoverOpen(true);

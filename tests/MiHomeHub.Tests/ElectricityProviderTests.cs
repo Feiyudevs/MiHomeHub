@@ -90,6 +90,29 @@ public class ElectricityProviderTests
 
     // ---------- 南网：登录与抓取回放 ----------
 
+    [Fact]
+    public void Csg_ParseAnnualTier_MapsCurrentTierAndLadderPrices()
+    {
+        var tier = CsgUtilityProvider.ParseAnnualTier(Parse("""
+        {"businessDate":"2026-12-21","totalElectricityOfYear":"2665",
+         "currentGear":"2","currentElectricityPrice":"0.5056","gearPowerLeft":"999999",
+         "ladderInfoList":[
+           {"ladderName":"第一档","threshholdBottom":"1","threshholdTop":"2400","priceValue":"0.4556"},
+           {"ladderName":"第三档","threshholdBottom":"4801","threshholdTop":"999999","priceValue":"0.7556"}
+         ]}
+        """), out var yearUsage);
+
+        Assert.NotNull(tier);
+        Assert.Equal(2, tier!.Tier);
+        Assert.Equal(0.5056, tier.UnitPrice);
+        Assert.Null(tier.TierRemainingKwh); // 最高档哨兵值不显示剩余电量
+        Assert.Equal(2665, yearUsage);
+        Assert.Equal(2, tier.Tiers?.Count);
+        Assert.Equal("第一档", tier.Tiers?[0].Name);
+        Assert.Equal(2400, tier.Tiers?[0].ToKwh);
+        Assert.Null(tier.Tiers?[1].ToKwh);
+    }
+
     private static HttpResponseMessage CsgResponder(HttpRequestMessage request, string body)
     {
         var path = request.RequestUri?.AbsolutePath ?? "";
@@ -129,6 +152,19 @@ public class ElectricityProviderTests
               "electricAndChargeList":[
                 {"yearMonth":"202611","actualTotalAmount":"88.80","billingElectricity":"123.4"},
                 {"yearMonth":"2026-10","actualTotalAmount":"70.10","billingElectricity":"99"}
+              ]
+            }}
+            """);
+        if (path.EndsWith("/charge/queryAnnualElectricityTierInfo", StringComparison.Ordinal))
+            return Json("""
+            {"sta":"00","message":"成功","data":{
+              "businessDate":"2026-12-21","totalElectricityOfYear":"2665",
+              "currentGear":"2","currentElectricityPrice":"0.5056","gearPowerLeft":"735",
+              "startDate":"2026-01-01","endDate":"2026-12-31",
+              "ladderInfoList":[
+                {"ladderName":"第一档","threshholdBottom":"1","threshholdTop":"2400","priceValue":"0.4556"},
+                {"ladderName":"第二档","threshholdBottom":"2401","threshholdTop":"4800","priceValue":"0.5056"},
+                {"ladderName":"第三档","threshholdBottom":"4801","threshholdTop":"999999","priceValue":"0.7556"}
               ]
             }}
             """);
@@ -179,7 +215,14 @@ public class ElectricityProviderTests
         Assert.Contains(snapshot.DailyUsages!, u => u.Date == new DateOnly(2026, 12, 15) && u.Kwh == 3.2 && u.AvgTemperature == 12.5);
         Assert.Contains("南网在线", snapshot.Note);
         Assert.Equal(0.7196, snapshot.Tariff?.AveragePrice);
-        Assert.Contains("综合电价", snapshot.Note);
+        Assert.Equal(2, snapshot.Tariff?.Tier);
+        Assert.Equal(0.5056, snapshot.Tariff?.UnitPrice);
+        Assert.Equal(735, snapshot.Tariff?.TierRemainingKwh);
+        Assert.Equal(2665, snapshot.YearUsageKwh);
+        Assert.Equal(3, snapshot.Tariff?.Tiers?.Count);
+        Assert.Equal(0.4556, snapshot.Tariff?.Tiers?[0].PricePerKwh);
+        Assert.Null(snapshot.Tariff?.Tiers?[2].ToKwh);
+        Assert.Contains("阶梯电价", snapshot.Note);
 
         var surplusCall = handler.Calls.Last(c => c.Path.EndsWith("/queryUserAccountNumberSurplus", StringComparison.Ordinal));
         Assert.Equal("csg-token-123", surplusCall.Headers["x-auth-token"]);

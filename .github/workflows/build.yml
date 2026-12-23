@@ -88,6 +88,23 @@ jobs:
           if (-not ${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} = "C:\Program Files (x86)" }
           .\scripts\publish-sc.ps1 -Rid "${{ matrix.rid }}" -Configuration Release
 
+      - name: Fetch previous test notes snapshot
+        if: steps.ver.outputs.channel == 'test'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $label = "${{ steps.ver.outputs.label }}"
+          $dir = Join-Path $PWD "publish\release\$label"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $ok = $false
+          try {
+            & gh release download test --pattern test-snapshot.json --dir $dir --clobber *> $null
+            $ok = ($LASTEXITCODE -eq 0)
+          } catch { $ok = $false }
+          if ($ok) { Write-Host "已取到上一个测试包快照" } else { Write-Host "没有上一个测试包快照（本次首次生成）" }
+          $global:LASTEXITCODE = 0
+
       - name: Build installer (self-contained shell + payload) + update manifest
         shell: pwsh
         run: |
@@ -236,7 +253,7 @@ jobs:
           $label = "${{ steps.ver.outputs.label }}"
           $dir = Join-Path $PWD "publish\release\$label"
           $files = @(Get-ChildItem -LiteralPath $dir -File |
-            Where-Object { $_.Name -like "MiHomeHub-Setup-*.exe" -or $_.Name -like "SHA256SUMS*.txt" -or $_.Name -eq "update.json" -or $_.Name -eq "update-arm64.json" } |
+            Where-Object { $_.Name -like "MiHomeHub-Setup-*.exe" -or $_.Name -like "SHA256SUMS*.txt" -or $_.Name -eq "update.json" -or $_.Name -eq "update-arm64.json" -or $_.Name -eq "TEST-NOTES.md" -or $_.Name -eq "test-snapshot.json" } |
             ForEach-Object { $_.FullName })
           if ($files.Count -eq 0) { throw "test channel artifacts not found in $dir" }
           gh release view test *> $null

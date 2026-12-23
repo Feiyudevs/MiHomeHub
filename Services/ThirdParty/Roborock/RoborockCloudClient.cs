@@ -16,11 +16,7 @@ namespace MiHomeHub.Services.ThirdParty.Roborock;
 /// <summary>石头云返回的一句话错误（带官方错误码），界面直接展示。</summary>
 internal sealed class RoborockCloudException : Exception
 {
-    public RoborockCloudException(string message, bool credentialError = false) : base(message) =>
-        IsCredentialError = credentialError;
-
-    /// <summary>账号 / 密码本身不对：换区域重试没有意义，应立即停手，省下登录配额。</summary>
-    public bool IsCredentialError { get; }
+    public RoborockCloudException(string message) : base(message) { }
 }
 
 /// <summary>邮箱归属的服务器与区域：后面所有登录 / 设备请求都发到 <see cref="BaseUrl"/>。</summary>
@@ -41,9 +37,13 @@ internal sealed class RoborockUserData
     public bool IsComplete => Token.Length > 0 && U.Length > 0 && S.Length > 0 && H.Length > 0 && A.Length > 0;
 }
 
-/// <summary>云端设备清单里的一台石头设备（本地控制只需要 duid + localKey + IP）。</summary>
+/// <summary>
+/// 云端设备清单里的一台石头设备（本地控制只需要 duid + localKey + IP）。
+/// <paramref name="Category"/> 来自 <c>products[].category</c>：区分扫地机与洗地机（A01，不走本地 58867）。
+/// </summary>
 internal sealed record RoborockCloudDevice(
-    string Duid, string Name, string LocalKey, string Model, string Pv, bool Online, JsonObject? Status);
+    string Duid, string Name, string LocalKey, string Model, string Pv, bool Online, JsonObject? Status,
+    string Category = "");
 
 /// <summary>
 /// 石头云客户端：邮箱 → 区域 → 验证码登录 → 家庭 id → 设备清单。
@@ -248,87 +248,7 @@ internal static class RoborockCloudClient
         return ParseUserData(data, region.BaseUrl);
     }
 
-    /// <summary>
-    /// 账号 + 密码登录（石头账号支持手机号或邮箱）：<c>/api/v1/login</c>。
-    /// <para>
-    /// 邮箱账号先按 <c>getUrlByEmail</c> 定位区域；手机号账号没有这个提示，直接按
-    /// 「中国 → 欧洲 → 美国 → 俄区」逐个试，命中即停。只有「密码错」才立刻停手，
-    /// 「账号不在这个区域」继续换区（海外账号会落在后两个区域）。
-    /// </para>
-    /// </summary>
-    public static async Task<RoborockUserData> LoginWithPasswordAsync(
-        string account, string password, CancellationToken ct)
-    {
-        var candidates = new List<string>();
-        if (account.Contains('@'))
-        {
-            try
-            {
-                candidates.Add((await GetRegionAsync(account, ct)).BaseUrl);
-            }
-            catch (RoborockCloudException ex)
-                when (!ex.Message.StartsWith("连不上石头云", StringComparison.Ordinal))
-            {
-                // 问区域失败不影响后面直接试服务器
-            }
-        }
-        foreach (var url in BaseUrls)
-            if (!candidates.Contains(url, StringComparer.OrdinalIgnoreCase))
-                candidates.Add(url);
-
-        var errors = new List<string>();
-        foreach (var baseUrl in candidates)
-        {
-            try
-            {
-                return await PasswordLoginAtAsync(baseUrl, account, password, ct);
-            }
-            catch (RoborockCloudException ex)
-            {
-                // 密码错 / 密码错太多次 / 网络不通：换区域没有意义
-                if (ex.IsCredentialError || ex.Message.StartsWith("连不上石头云", StringComparison.Ordinal))
-                    throw;
-                errors.Add($"{RegionName(baseUrl)}：{ex.Message}");
-            }
-        }
-        throw new RoborockCloudException(errors.Count > 0
-            ? Clip(string.Join("；", errors))
-            : "没有找到账号对应的服务器");
-    }
-
-    /// <summary>区域服务器的中文简称，错误信息里给用户看。</summary>
-    private static string RegionName(string baseUrl) => baseUrl.Contains("cniot", StringComparison.OrdinalIgnoreCase)
-        ? "中国区"
-        : baseUrl.Contains("euiot", StringComparison.OrdinalIgnoreCase)
-            ? "欧洲区"
-            : baseUrl.Contains("usiot", StringComparison.OrdinalIgnoreCase) ? "美洲区" : "俄区";
-
-    private static async Task<RoborockUserData> PasswordLoginAtAsync(
-        string baseUrl, string account, string password, CancellationToken ct)
-    {
-        var response = await RequestAsync(HttpMethod.Post, baseUrl, "/api/v1/login",
-            new Dictionary<string, string>
-            {
-                ["username"] = account,
-                ["password"] = password,
-                ["needtwostepauth"] = "false",
-            }, account, ct)
-            ?? throw new RoborockCloudException("云端没有响应");
-
-        var code = Code(response);
-        if (code != 200)
-        {
-            // 2008「账号不存在」只说明不在这个区域，要继续换区；2013/2027 才是真的密码问题
-            var credentialError = code is 2013 or 2027;
-            throw new RoborockCloudException(DescribeLoginError(response, code), credentialError);
-        }
-
-        if (response["data"] is not JsonObject data)
-            throw new RoborockCloudException("登录回包缺少用户数据");
-        return ParseUserData(data, baseUrl);
-    }
-
-    /// <summary>把登录回包里的 <c>data</c> 解成凭据；验证码登录与密码登录共用同一形状。</summary>
+    /// <summary>把验证码登录回包里的 <c>data</c> 解成凭据。</summary>
     private static RoborockUserData ParseUserData(JsonObject data, string baseUrl)
     {
         var rriot = data["rriot"] as JsonObject;
@@ -345,21 +265,6 @@ internal static class RoborockCloudClient
         if (!user.IsComplete) throw new RoborockCloudException("登录回包缺少 rriot 凭据");
         return user;
     }
-
-    private static string DescribeLoginError(JsonObject response, int code) => code switch
-    {
-        1002 => "云端参数错误（1002）：这次登录请求缺字段，请把这行发我",
-        2003 => "账号格式不对",
-        2008 => "这个账号没有注册过石头账号",
-        2012 => "账号或密码不对（手机号账号请改用邮箱 + 验证码）",
-        2013 => "密码不对",
-        2018 => "验证码不对或已过期，重新发一封再试",
-        2027 => "密码错误次数过多，稍后再试",
-        3006 => "该账号不能这样登录（可能是米家账号，或协议版本过期）",
-        3009 => "还没在石头 App 里同意用户协议",
-        9002 => "登录请求太频繁，稍后再试",
-        _ => Describe(response),
-    };
 
     /// <summary>取默认家庭 id（多家庭账号只取默认那一个，列表页按这个家庭挂设备）。</summary>
     public static async Task<int> GetHomeIdAsync(
@@ -391,19 +296,22 @@ internal static class RoborockCloudClient
         return ParseDevices(result);
     }
 
-    /// <summary>把 v3 家庭回包里的 devices 解成设备表（型号从 products[] 反查）。</summary>
+    /// <summary>把 v3 家庭回包里的 devices 解成设备表（型号与品类从 products[] 反查）。</summary>
     internal static List<RoborockCloudDevice> ParseDevices(JsonObject result)
     {
         // v3 的设备清单是驼峰命名（localKey / productId），型号在 products[] 里按 productId 对应；
         // 老接口是下划线命名，两个都认，避免两边固件/网关版本差异导致整批设备被跳过。
-        var models = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (result["products"] is JsonArray products)
+        // category 同样在 products[] 里（扫地机 robot.vacuum.cleaner / 洗地机 roborock.wetdryvac），
+        // 老接口缺这个字段时按型号前缀兜底，不至于把洗地机认成扫地机。
+        var products = new Dictionary<string, (string Model, string Category)>(StringComparer.Ordinal);
+        if (result["products"] is JsonArray productNodes)
         {
-            foreach (var product in products.OfType<JsonObject>())
+            foreach (var product in productNodes.OfType<JsonObject>())
             {
                 var id = Str(product, "id");
                 var model = Str(product, "model");
-                if (id.Length > 0 && model.Length > 0) models[id] = model;
+                if (id.Length > 0 && model.Length > 0)
+                    products[id] = (model, RoborockCategories.Normalize(Str(product, "category"), model));
             }
         }
 
@@ -415,7 +323,17 @@ internal static class RoborockCloudClient
             var localKey = FirstNonEmpty(Str(node, "localKey"), Str(node, "local_key"));
             if (duid.Length == 0 || localKey.Length == 0) continue;
             var productId = FirstNonEmpty(Str(node, "productId"), Str(node, "product_id"));
-            var model = models.TryGetValue(productId, out var name) ? name : productId;
+            string model, category;
+            if (products.TryGetValue(productId, out var product))
+            {
+                model = product.Model;
+                category = product.Category;
+            }
+            else
+            {
+                model = productId;
+                category = RoborockCategories.Normalize("", productId);
+            }
             list.Add(new RoborockCloudDevice(
                 duid,
                 Str(node, "name"),
@@ -423,7 +341,8 @@ internal static class RoborockCloudClient
                 model,
                 Str(node, "pv"),
                 node["online"] is JsonValue online && online.TryGetValue<bool>(out var isOnline) && isOnline,
-                node["deviceStatus"] as JsonObject));
+                node["deviceStatus"] as JsonObject,
+                category));
         }
         return list;
     }
@@ -485,7 +404,7 @@ internal static class RoborockCloudClient
                 return request;
             }, ct);
             var text = await response.Content.ReadAsStringAsync(ct);
-            return $"HTTP {(int)response.StatusCode}\n{(text.Length <= 4000 ? text : text[..4000] + "…")}";
+            return $"HTTP {(int)response.StatusCode}\n{(text.Length <= 20000 ? text : text[..20000] + "…")}";
         }
         catch (Exception ex) when (ex is RoborockCloudException or HttpRequestException or TaskCanceledException)
         {
@@ -549,29 +468,41 @@ internal static class RoborockCloudClient
     }
 
     /// <summary>
-    /// 先直连，失败再回退系统代理；都不行就把最内层的真实原因带出来
-    /// （TLS 握手失败、DNS 污染这类问题，外层消息只有一句英文，不给内层没法查）。
+    /// 先直连；失败（常见于代理节点断掉长连接后复用到的陈旧连接，报 EOF）延迟后重试一次直连，
+    /// 仍不行再回退系统代理；都不行就把最内层的真实原因带出来并提示检查代理。
     /// </summary>
     private static async Task<HttpResponseMessage> SendAsync(
         Func<HttpRequestMessage> factory, CancellationToken ct)
     {
-        try
-        {
-            using var request = factory();
-            return await Direct.SendAsync(request, ct);
-        }
-        catch (HttpRequestException direct)
+        HttpRequestException? directError = null;
+        for (var attempt = 0; attempt < 2; attempt++)
         {
             try
             {
                 using var request = factory();
-                return await WithSystemProxy.SendAsync(request, ct);
+                return await Direct.SendAsync(request, ct);
             }
-            catch (HttpRequestException proxied)
+            catch (HttpRequestException ex)
             {
-                throw new RoborockCloudException(
-                    $"连不上石头云：{RootMessage(proxied)}（直连：{RootMessage(direct)}）");
+                directError = ex;
+                if (attempt == 0) await Task.Delay(200, ct);
             }
+        }
+
+        try
+        {
+            using var request = factory();
+            return await WithSystemProxy.SendAsync(request, ct);
+        }
+        catch (HttpRequestException proxied)
+        {
+            var directReason = RootMessage(directError!);
+            var proxiedReason = RootMessage(proxied);
+            var reason = proxiedReason == directReason
+                ? directReason
+                : $"{proxiedReason}（直连：{directReason}）";
+            throw new RoborockCloudException(
+                $"连不上石头云：{reason}。已自动重试，若是开着代理 / VPN，请把 roborock.com 设为直连或暂时关闭再试");
         }
     }
 

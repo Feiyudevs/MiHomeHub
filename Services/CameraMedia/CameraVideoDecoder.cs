@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -100,6 +101,10 @@ public sealed class CameraVideoDecoder : IDisposable
     internal Action<CancellationToken>? BeforeRemoteOpen { get; init; }
     internal Action? BeforeQualityReopen { get; init; }
     internal CameraQualitySession? SharedQuality { get; init; }
+    /// <summary>转成 BGRA 的最小帧间隔（毫秒）；大屏小格、桌面小卡这类小画面用它跳过中间帧的转换。
+    /// 解码本身照常跑（预测帧不能跳），省的是 YUV→BGRA、补边和后面的整帧拷贝。0 = 每帧都转。</summary>
+    internal int MinFrameIntervalMs { get; init; }
+    private long _nextConvertAt;
     private bool _remoteStarted;
     internal CameraOpenHistory OpenHistory { get; private set; }
     /// <summary>这一路的 did：换码流档位要按它改画面源的源地址。</summary>
@@ -897,6 +902,10 @@ public sealed class CameraVideoDecoder : IDisposable
         var uvStride = info.UsrData.Stride1;
         if (yStride <= 0 || uvStride <= 0) return false;
 
+        // 降帧的小画面：这一帧已经解完（参考帧照常更新），只是不转 BGRA 不上屏。
+        if (MinFrameIntervalMs > 0 && _frameCount > 0 && Environment.TickCount64 < _nextConvertAt)
+            return false;
+
         var need = w * h * 4;
         if (bgra.Length < need) bgra = new byte[need];
 
@@ -916,6 +925,7 @@ public sealed class CameraVideoDecoder : IDisposable
         if (Debug && _frameCount < 5)
             Console.WriteLine($"[dec] avc frame {_frameCount} {w}x{h} y={yStride} uv={uvStride}");
         _frameCount++;
+        if (MinFrameIntervalMs > 0) _nextConvertAt = Environment.TickCount64 + MinFrameIntervalMs;
         return true;
     }
 
@@ -927,6 +937,10 @@ public sealed class CameraVideoDecoder : IDisposable
 
         try
         {
+            // 降帧的小画面：没到节拍的整帧只释放、不转换（参考帧已经解完，不影响后续解码）。
+            if (MinFrameIntervalMs > 0 && _frameCount > 0 && Environment.TickCount64 < _nextConvertAt)
+                return false;
+
             var w = de265_get_image_width(img, 0);
             var h = de265_get_image_height(img, 0);
             if (w <= 0 || h <= 0) return false;
@@ -972,6 +986,7 @@ public sealed class CameraVideoDecoder : IDisposable
             if (Debug && _frameCount < 5)
                 Console.WriteLine($"[dec] frame {_frameCount} {w}x{h} y={yStride} u={uStride} v={vStride}");
             _frameCount++;
+            if (MinFrameIntervalMs > 0) _nextConvertAt = Environment.TickCount64 + MinFrameIntervalMs;
             return true;
         }
         finally
@@ -986,34 +1001,33 @@ public sealed class CameraVideoDecoder : IDisposable
     /// <summary>
     /// 转 BGRA 之前按色度平面统计：空白区域占比（U/V 都是 0）、离群色度占比（离中性灰过远的非空白采样点）。
     /// 随机色花屏的色度值接近均匀分布，离群占比会明显高于真实画面；大片没解出来的区域则空白占比很高。
+    /// 隔行隔列抽样（约为全扫的 1/4）：缺块和整帧花屏都是大面积特征，抽样统计足够稳，省掉每帧上百万次判断。
     /// </summary>
     private static unsafe void MeasurePlanes(IntPtr uPlane, int uStride, IntPtr vPlane, int vStride, int w, int h, out double voidRatio, out double crazyRatio)
     {
         var cw = (w + 1) / 2;
         var ch = (h + 1) / 2;
-        long voids = 0, crazy = 0, sampled = 0;
+        long voids = 0, crazy = 0, total = 0;
         var u = (byte*)uPlane;
         var v = (byte*)vPlane;
-        for (var row = 0; row < ch; row++)
+        const int step = 2;
+        for (var row = 0; row < ch; row += step)
         {
             var ur = u + row * uStride;
             var vr = v + row * vStride;
-            for (var col = 0; col < cw; col++)
+            for (var col = 0; col < cw; col += step)
             {
+                total++;
                 var uu = ur[col];
                 var vv = vr[col];
                 if (uu == 0 && vv == 0) { voids++; continue; }
-                if ((row & 1) == 0 && (col & 1) == 0)
-                {
-                    sampled++;
-                    var du = Math.Abs(uu - 128);
-                    var dv = Math.Abs(vv - 128);
-                    if (du * du + dv * dv > 4900) crazy++;
-                }
+                var du = Math.Abs(uu - 128);
+                var dv = Math.Abs(vv - 128);
+                if (du * du + dv * dv > 4900) crazy++;
             }
         }
-        voidRatio = (double)voids / (cw * ch);
-        crazyRatio = sampled == 0 ? 0 : (double)crazy / sampled;
+        voidRatio = total == 0 ? 0 : (double)voids / total;
+        crazyRatio = total == 0 ? 0 : (double)crazy / total;
     }
 
     /// <summary>
@@ -1215,7 +1229,7 @@ public sealed class CameraVideoDecoder : IDisposable
         _patchReady = true;
     }
 
-    /// <summary>BT.709 limited range 的 4:2:0 8bit → BGRA，按行并行。</summary>
+    /// <summary>BT.709 limited range 的 4:2:0 8bit → BGRA，按行并行；4 像素一组走 SIMD，数学和逐像素版本完全一致。</summary>
     private static unsafe void ConvertYuv420(byte* yPlane, int yStride, byte* uPlane, int uStride,
         byte* vPlane, int vStride, byte[] bgra, int w, int h)
     {
@@ -1229,7 +1243,46 @@ public sealed class CameraVideoDecoder : IDisposable
                 var rowU = uPlane + (y >> 1) * uStride;
                 var rowV = vPlane + (y >> 1) * vStride;
                 var rowD = d0 + y * dstStride;
-                for (var x = 0; x < w; x++)
+                var x = 0;
+
+                // 4 像素 = 2 对色度采样（4:2:0 每 2 像素共用一组 U/V），正好落进一个 128 位向量
+                var c298 = Vector128.Create(298);
+                var c409 = Vector128.Create(409);
+                var c100 = Vector128.Create(100);
+                var c208 = Vector128.Create(208);
+                var c516 = Vector128.Create(516);
+                var c128 = Vector128.Create(128);
+                var c255 = Vector128.Create(255);
+                var zero = Vector128<int>.Zero;
+                // Narrow 之后的字节顺序是 b0..b3 g0..g3 r0..r3 255×4，按 BGRA 交错
+                var bgraOrder = Vector128.Create((byte)0, 4, 8, 15, 1, 5, 9, 15,
+                    2, 6, 10, 15, 3, 7, 11, 15);
+                for (; x + 3 < w; x += 4)
+                {
+                    var yv = Vector128.Create(rowY[x] - 16, rowY[x + 1] - 16,
+                        rowY[x + 2] - 16, rowY[x + 3] - 16);
+                    var c = x >> 1;
+                    var u0 = rowU[c] - 128;
+                    var u1 = rowU[c + 1] - 128;
+                    var v0 = rowV[c] - 128;
+                    var v1 = rowV[c + 1] - 128;
+                    var uv = Vector128.Create(u0, u0, u1, u1);
+                    var vv = Vector128.Create(v0, v0, v1, v1);
+
+                    var r = Vector128.ShiftRightArithmetic(c298 * yv + c409 * vv + c128, 8);
+                    var g = Vector128.ShiftRightArithmetic(c298 * yv - c100 * uv - c208 * vv + c128, 8);
+                    var b = Vector128.ShiftRightArithmetic(c298 * yv + c516 * uv + c128, 8);
+                    r = Vector128.Min(Vector128.Max(r, zero), c255);
+                    g = Vector128.Min(Vector128.Max(g, zero), c255);
+                    b = Vector128.Min(Vector128.Max(b, zero), c255);
+
+                    // 无符号窄化：int → ushort → byte（有符号版本在大值上有饱和歧义，这里先按 uint 看）
+                    var bg = Vector128.Narrow(Vector128.AsUInt32(b), Vector128.AsUInt32(g));
+                    var ra = Vector128.Narrow(Vector128.AsUInt32(r), Vector128.Create(255u));
+                    var bytes = Vector128.Narrow(bg, ra);
+                    *(Vector128<byte>*)(rowD + x * 4) = Vector128.Shuffle(bytes, bgraOrder);
+                }
+                for (; x < w; x++)
                 {
                     var yy = rowY[x] - 16;
                     var u = rowU[x >> 1] - 128;

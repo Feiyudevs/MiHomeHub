@@ -953,6 +953,18 @@
             <Setter Property="BorderBrush" Value="{DynamicResource TrendScaleBrush}" />
             <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
         </Style>
+        <!-- 电网卡上的账户余额 / 欠费：平时收起，指针压到卡片才浮现 -->
+        <Style Selector="TextBlock.GridBalanceHint">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.TrendCard:pointerover TextBlock.GridBalanceHint">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
         <!-- 用电卡标题旁的倍率入口：和「查看详情」同一套——平时完全收起，指针压到卡片才浮现，
              不常显、不抢读数；点开就是「电量统计」弹窗。外形照着卡角的数据来源下拉（24 高小胶囊、
              同款底与细边），宽度随内容走，地方够写「电量校准」，挤了只留「校准」两个字
@@ -1630,6 +1642,7 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="MaxWidth" Value="200" />
         </Style>
         <!-- 「查看详情」：只给强调色文字，悬停浮一层浅底，够得上但不如主按钮抢眼 -->
         <Style Selector="Button.UpdateBannerLink">
@@ -1706,5 +1719,36 @@
                     <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
                 </Transitions>
             </Setter>
+        </Style>
+
+        <!-- ======== 标题栏紧凑形态（Grid.TitleBar.compact）========
+             窗口变窄、整排文字胶囊放不下时（MainWindow 按画布宽度切换），
+             胶囊只留图标：文字与开发徽标收起，内边距归零收成 32×32 圆钮，
+             把空间让给最右侧的窗口按钮，关闭按钮不会再被挤出窗口。
+             家庭胶囊只留头像（绿点 / 下拉箭头由 TitleBarCompact 绑定一起收起），
+             更新提示条的文字也在紧凑态收窄一档，给窗口按钮多留余量。 -->
+        <Style Selector="Grid.TitleBar.compact TextBlock.CapLabel,
+                        Grid.TitleBar.compact ContentControl.DevBadge">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Grid.TitleBar.compact Button.XiaoAiCapsule,
+                        Grid.TitleBar.compact Button.Home3DCapsule,
+                        Grid.TitleBar.compact Button.AiCapsule,
+                        Grid.TitleBar.compact Button.MusicCapsule:not(.playing)">
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Width" Value="32" />
+        </Style>
+        <Style Selector="Grid.TitleBar.compact Button.XiaoAiCapsule Border.CapTint,
+                        Grid.TitleBar.compact Button.Home3DCapsule Border.CapTint,
+                        Grid.TitleBar.compact Button.AiCapsule Border.CapTint,
+                        Grid.TitleBar.compact Button.MusicCapsule:not(.playing) Border.CapTint">
+            <Setter Property="Margin" Value="0" />
+        </Style>
+        <Style Selector="Grid.TitleBar.compact Button.AccountChip">
+            <Setter Property="Padding" Value="5,0" />
+        </Style>
+        <Style Selector="Grid.TitleBar.compact TextBlock.UpdateBannerText">
+            <Setter Property="MaxWidth" Value="90" />
         </Style>
         </Styles>

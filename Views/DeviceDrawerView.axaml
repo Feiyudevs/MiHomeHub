@@ -133,7 +133,7 @@
                                 </Grid>
 <!-- 一排胶囊靠右：先摆读数校准入口（这台设备有哪类读数就只出哪一颗，
                                      点了直接落到读数校准的对应页），再是「编辑」弹名称 / 房间 / 图标、
-                                     「桌面」把设备放上桌面、「隐藏 / 恢复」把它从房间宫格收进列表末尾的「已隐藏」区；
+                                     「桌面」把设备放上桌面；隐藏 / 删除已挪到底部「设备信息」卡里；
                                      从灯组点进组内单灯时，左边先出一颗「返回」胶囊 -->
                                 <Grid Margin="0,8,4,0" ColumnDefinitions="*,Auto">
                                     <Button Grid.Column="0" Classes="IconPill" VerticalAlignment="Top"
@@ -160,7 +160,7 @@
                                     <Button Classes="IconPill"
                                             IsVisible="{Binding DeveloperEntriesVisible}"
                                             Command="{Binding AskAiAboutDrawerDeviceCommand}"
-                                            ToolTip.Tip="问 AI：查这台设备的型号、规格与能控制什么">
+                                            ToolTip.Tip="问 AI：打开对话，查这台设备的型号、规格与能控制什么">
                                         <StackPanel Orientation="Horizontal" Spacing="4">
                                             <Viewbox Width="11" Height="11" Stretch="Uniform"
                                                      HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -235,31 +235,6 @@
                                                 </Panel>
                                             </Viewbox>
                                             <TextBlock Text="桌面" FontSize="11" VerticalAlignment="Center"
-                                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                        </StackPanel>
-                                    </Button>
-                                    <!-- 隐藏 / 恢复：未隐藏时是划掉的眼睛 + 「隐藏」，隐藏后同一颗钮变回眼睛 + 「恢复」，
-                                         就地可撤销，不用再去列表末尾找 -->
-                                    <Button Classes="IconPill"
-                                            Command="{Binding HideDeviceCommand}"
-                                            CommandParameter="{Binding DrawerDevice}"
-                                            ToolTip.Tip="{Binding DrawerDevice.IsHidden, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='取消隐藏，放回原房间宫格|隐藏后从房间宫格收起，可在列表末尾「已隐藏」里找回'}">
-                                        <StackPanel Orientation="Horizontal" Spacing="4">
-                                            <Viewbox Width="11" Height="11" Stretch="Uniform"
-                                                     HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                <Panel Width="24" Height="24">
-                                                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
-                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                                          IsVisible="{Binding !DrawerDevice.IsHidden}"
-                                                          Data="M2,12 C5,7 8.5,5 12,5 C15.5,5 19,7 22,12 C19,17 15.5,19 12,19 C8.5,19 5,17 2,12 Z M12,8.6 A3.4,3.4 0 1,1 11.99,8.6 M4,4 L20,20" />
-                                                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
-                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                                          IsVisible="{Binding DrawerDevice.IsHidden}"
-                                                          Data="M2,12 C5,7 8.5,5 12,5 C15.5,5 19,7 22,12 C19,17 15.5,19 12,19 C8.5,19 5,17 2,12 Z M12,8.6 A3.4,3.4 0 1,1 11.99,8.6" />
-                                                </Panel>
-                                            </Viewbox>
-                                            <TextBlock FontSize="11" VerticalAlignment="Center"
-                                                       Text="{Binding DrawerDevice.IsHidden, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='恢复|隐藏'}"
                                                        Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                         </StackPanel>
                                     </Button>

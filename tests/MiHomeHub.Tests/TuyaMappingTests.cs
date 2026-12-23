@@ -98,7 +98,13 @@ public class TuyaMappingTests
     [InlineData("kj", "air-purifier")]
     [InlineData("fs", "fan")]
     [InlineData("cwwsq", "feeder")]
-    [InlineData("weird-category", "switch")]
+    [InlineData("cl", "smart-curtain")]
+    [InlineData("rs", "water-heater")]
+    [InlineData("xy", "washing-machine")]
+    [InlineData("wsdcg", "thermo-hygrometer")]
+    [InlineData("yb", "bathroom-heater")]
+    [InlineData("sd", "robot-vacuum")]
+    [InlineData("weird-category", "tuya-device")]
     public void Category_IsNormalized(string tuya, string expected) =>
         Assert.Equal(expected, TuyaSpecBuilder.NormalizeCategory(tuya));
 
@@ -334,6 +340,79 @@ public class TuyaMappingTests
         Assert.True(dev.ShowPowerCard);
         Assert.Equal(2, dev.PowerSiid);
         Assert.Equal(1, dev.PowerPiid);
+    }
+
+    /// <summary>涂鸦官方品类码表：见过的品类都认成品类 + 中文名，7 个已接专用面板的记 Implemented。</summary>
+    [Theory]
+    [InlineData("cl", "smart-curtain", "窗帘", false)]
+    [InlineData("rs", "water-heater", "热水器", false)]
+    [InlineData("xy", "washing-machine", "洗衣机", false)]
+    [InlineData("wsdcg", "thermo-hygrometer", "温湿度传感器", false)]
+    [InlineData("yb", "bathroom-heater", "浴霸", false)]
+    [InlineData("sd", "robot-vacuum", "扫地机器人", false)]
+    [InlineData("ms", "smart-lock", "家用门锁", false)]
+    [InlineData("sp", "ip-camera", "智能摄像机", false)]
+    [InlineData("kt", "air-conditioner", "空调", true)]
+    [InlineData("cwwsq", "feeder", "宠物喂食器", true)]
+    public void Catalog_RecognizesTuyaCategories(string code, string category, string typeName, bool implemented)
+    {
+        var info = TuyaDeviceCatalog.Of(code);
+
+        Assert.Equal(category, info.Category);
+        Assert.Equal(typeName, info.TypeName);
+        Assert.Equal(implemented, info.Support == TuyaSupport.Implemented);
+        // 幂等：归一化后的品类名再查还是一样的结果
+        Assert.Equal(category, TuyaDeviceCatalog.Of(category).Category);
+    }
+
+    [Fact]
+    public void Catalog_UnknownCodeStaysGenericInsteadOfSwitch()
+    {
+        Assert.Equal(TuyaDeviceCatalog.GenericCategory, TuyaDeviceCatalog.Normalize("weird-category"));
+        Assert.Equal(TuyaDeviceCatalog.GenericCategory, TuyaDeviceCatalog.Normalize(TuyaDeviceCatalog.GenericCategory));
+        Assert.Equal("设备", TuyaDeviceCatalog.TypeNameOf("weird-category"));
+        Assert.False(TuyaDeviceCatalog.IsImplemented("weird-category"));
+    }
+
+    /// <summary>
+    /// 认出来但没做专用面板的品类（如窗帘）：不套「开关」绑定、不落回空调，凭自己的功能点表生成通用控件。
+    /// </summary>
+    [Fact]
+    public void UnimplementedCategory_DoesNotPretendSwitchOrAc()
+    {
+        var functions = JsonNode.Parse("""
+        [{"code":"switch","type":"Boolean","values":"{}"},
+         {"code":"percent_control","type":"Integer","values":"{\"min\":0,\"max\":100,\"scale\":0,\"step\":1}"}]
+        """)!.AsArray();
+
+        var layout = TuyaSpecBuilder.Build("cl", functions, new JsonArray());
+
+        Assert.Equal("smart-curtain", layout.Category);
+        Assert.Equal("urn:miot-spec-v2:device:smart-curtain:0000A000:tuya:1", layout.SpecType);
+        Assert.Null(layout.Find(2, 1));   // 没有假开关绑定
+        Assert.NotEmpty(layout.Spec.Properties);
+        Assert.All(layout.Spec.Properties, p => Assert.Equal("extra-control", p.ServiceName));
+
+        var dev = ThirdPartyProjection.Create(new MiHomeHub.Services.ThirdParty.ThirdPartyDevice
+        {
+            Brand = "tuya",
+            Id = "6cf14f92e0e6819f3fedia",
+            Category = layout.Category,
+            Model = "tuya.CURTAIN-1",
+        }, "home-1");
+
+        Assert.Equal("涂鸦窗帘", dev.Name);
+        Assert.False(dev.IsAc);
+        Assert.Null(dev.AcSchema);
+        Assert.False(dev.HasPower);
+        Assert.Equal("device", dev.IconKey);
+        Assert.Equal(layout.SpecType, dev.SpecType);
+
+        // 通用控件也要进轮询清单，云端状态才会回填到滑杆 / 按钮上
+        dev.ApplySpec(layout.Spec);
+        var query = MiHomeHub.Services.DeviceState.DeviceStateReader.BuildQuery(
+            new[] { dev }, drawerDevice: null, includeMetrics: false, now: 1000);
+        Assert.Contains(query, k => k.Did == dev.TargetDid && k.Siid == 9 && k.Piid == 1);
     }
 
     [Fact]

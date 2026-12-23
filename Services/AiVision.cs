@@ -44,8 +44,8 @@ public static class AiVision
             || name.StartsWith("hunyuan") || name.StartsWith("baichuan"))
             return false;
 
-        // DeepSeek 只有推理型号还是纯文本，4.x 起（含 flash）都收图
-        if (name.StartsWith("deepseek") && (name.Contains("r1") || name.Contains("reasoner")))
+        // DeepSeek 只有推理型号和 v4-pro 是纯文本，4.x 里的 flash 收图
+        if (name.StartsWith("deepseek") && (name.Contains("r1") || name.Contains("reasoner") || name.Contains("v4-pro")))
             return false;
 
         if (name.Contains("qwen-max") || name.Contains("qwen-plus") || name.Contains("qwen-turbo")

@@ -22,7 +22,7 @@ public partial class MainViewModel
 
     private CameraEventWatch? _cameraEventWatch;
 
-    /// <summary>设置里「哪些摄像头弹告警提示」的候选：家里每台摄像头一项，房间做行尾弱色。</summary>
+    /// <summary>设置里「哪些摄像头弹告警提示」的候选：家里每台摄像头一项（开着「监控显示所有家庭」时含其他家庭），房间 / 家庭做行尾弱色。</summary>
     public ObservableCollection<OptionItem> CameraAlertPickOptions { get; } = new();
 
     /// <summary>家里没有摄像头时整行收起：摆一个只能选「全部」的空下拉没有意义。</summary>
@@ -34,14 +34,14 @@ public partial class MainViewModel
     /// <summary>按当前设备表重建候选（设备增删后调用）：值仍是 did，勾选口径留给下拉自己按 SelectedValue 还原。</summary>
     private void ReloadCameraAlertPick()
     {
-        var cameras = OrderDevices(_allDevices.Where(d => d.IsCamera)).ToList();
+        var cameras = OrderDevices(CameraSwitchPool.Where(d => d.IsCamera && !IsDeletedDevice(d))).ToList();
         CameraAlertPickOptions.Clear();
         foreach (var c in cameras)
             CameraAlertPickOptions.Add(new OptionItem
             {
                 Label = c.Name,
                 Value = c.Did,
-                Meta = SpeakerRoom(c),
+                Meta = CameraPickMeta(c),
                 Device = c,
             });
         OnPropertyChanged(nameof(HasCameraAlertPick));
@@ -73,7 +73,7 @@ public partial class MainViewModel
 
         // 只把这台用户勾上的摄像头交给轮询：没勾上的连事件都不查，也不会占着一张缩略图
         _cameraEventWatch = new CameraEventWatch(
-            () => _allDevices.Where(IsCameraAlertAllowed).ToList(),
+            () => CameraSwitchPool.Where(d => !IsDeletedDevice(d) && IsCameraAlertAllowed(d)).ToList(),
             () => IsLoggedIn && CameraEventAlerts,
             Log,
             OnCameraAlert,
@@ -119,7 +119,7 @@ public partial class MainViewModel
     private void OpenAlertWindow(MijiaDevice device, CameraCloudEvent? ev)
     {
         // 事件上报后设备表可能已换代，按 did 取当前实例
-        var d = _allDevices.FirstOrDefault(x => x.Did == device.Did) ?? device;
+        var d = CameraSwitchPool.FirstOrDefault(x => x.Did == device.Did) ?? device;
         if (!d.IsCamera) return;
 
         HookCameraWindowHost();
@@ -151,7 +151,7 @@ public partial class MainViewModel
     {
         // 按「告警摄像头」勾选口径挑一台：只勾了某几台时测试提醒就弹勾中的那台，
         // 不能拿设备表里排在最前面的摄像头（比如带镜头的家庭屏）凑数
-        var cameras = _allDevices.Where(d => d.IsCamera).ToList();
+        var cameras = CameraSwitchPool.Where(d => d.IsCamera && !IsDeletedDevice(d)).ToList();
         var cam = cameras.FirstOrDefault(IsCameraAlertAllowed);
         if (cam is null && cameras.Count > 0)
         {
@@ -189,7 +189,7 @@ public partial class MainViewModel
     private void OpenCloudReviewFromAlert(MijiaDevice device, CameraCloudEvent? ev)
     {
         // 事件上报后设备表可能已换代，按 did 取当前实例
-        var d = _allDevices.FirstOrDefault(x => x.Did == device.Did) ?? device;
+        var d = CameraSwitchPool.FirstOrDefault(x => x.Did == device.Did) ?? device;
         if (!d.IsCamera) return;
 
         // 云回看读的是云端录像，不占本地 P2P 会话；但抽屉/桌面卡还在播这台实时流，

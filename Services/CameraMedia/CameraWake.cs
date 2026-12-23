@@ -119,6 +119,10 @@ public static class CameraWake
             }
         }
 
+        // 规格已完整解析且本来就没有任何动作时跳过：这类设备没有云端唤醒能力，
+        // 再发必然被拒的 wakeup 只会白等一次失败、拖慢开流。
+        if (group.SpecResolved && group.Actions.Length == 0) return false;
+
         // 旧锁未公开猫眼动作，或规格里的动作都被设备拒绝时，仍按猫眼同款 wakeup 叫一次。
         return device.IsDoorLockCamera && await WakeRpcAsync(device, auth, "wakeup", ct).ConfigureAwait(false);
     }
@@ -333,6 +337,18 @@ public static class CameraWake
         if (known.Length > 0) return known;
         lock (Gate)
             if (group.SpecResolved) return group.Actions;
+
+        // 规格已经加载且明确声明了摄像头服务（p2p-stream / video-doorbell 等）：DoorCameraActions
+        // 没找到任何唤醒动作，说明这台规格里本来就没有，不必再联网查一遍拖慢首轮连接。
+        if (device.Spec?.HasCamera == true)
+        {
+            lock (Gate)
+            {
+                group.Actions = [];
+                group.SpecResolved = true;
+            }
+            return [];
+        }
 
         // 查规格最多等 4 秒：这一步只是「顺手叫一声」，不能把开播本身拖住
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

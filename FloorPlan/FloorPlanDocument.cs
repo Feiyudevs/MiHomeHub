@@ -36,7 +36,7 @@ public sealed class FloorPlanDocument
     /// <summary>旧方案文件里的磨砂开关：读入时保留，3D 画布不再使用。</summary>
     public bool WallBlur { get; set; } = true;
 
-    /// <summary>大门门扇颜色：false 浅色（白），true 深色（黑）。室内门不受影响。</summary>
+    /// <summary>老方案的大门门扇开关：false 浅色（白），true 深色（黑）。新方案每扇门自己的颜色记在 OpeningDto.Tone，这里只给没写 Tone 的旧数据兜底。</summary>
     public bool DarkMainDoor { get; set; }
 
     /// <summary>改一扇门窗的宽度时，自动把同样的宽度同步到其他同类（大门 / 室内门 / 窗户各算一类）。</summary>
@@ -138,6 +138,25 @@ public sealed class FloorPlanDocument
 
         /// <summary>窗帘是否铺满整面墙：null = 老方案没写过，按只盖洞口处理。</summary>
         public bool? CurtainFullWall { get; set; }
+
+        /// <summary>3D 门扇配色：Brown / Black / White / Gray；空 = 老方案没选过，按大门开关与默认白色回退。窗户忽略。</summary>
+        public string? Tone { get; set; }
+
+        /// <summary>取这扇门的 3D 门扇配色：新字段优先；老方案的大门沿用 DarkMainDoor，其余默认白色。</summary>
+        public string ResolveDoorTone(bool darkMainDoor = false)
+        {
+            var t = (Tone ?? "").Trim().ToLowerInvariant();
+            var tone = t switch
+            {
+                "brown" => "Brown",
+                "black" => "Black",
+                "white" => "White",
+                "gray" => "Gray",
+                _ => null
+            };
+            if (tone is not null) return tone;
+            return darkMainDoor && ResolveCategory() == CategoryMainDoor ? "Black" : "White";
+        }
 
         /// <summary>这扇窗要不要挂帘：没选过的一律算要。</summary>
         [JsonIgnore]
@@ -598,7 +617,8 @@ public sealed class FloorPlanDocument
                     Kind = o.Kind.ToString(),
                     WindowStyle = o.WindowStyle,
                     HasCurtain = o.HasCurtain,
-                    CurtainFullWall = o.CurtainFullWall
+                    CurtainFullWall = o.CurtainFullWall,
+                    Tone = string.IsNullOrWhiteSpace(o.Tone) ? null : o.Tone
                 };
                 opening.Category = o.IsMainDoor ? OpeningDto.CategoryMainDoor : opening.ResolveCategory();
                 dto.Openings.Add(opening);
@@ -1141,7 +1161,8 @@ public sealed class FloorPlanDocument
                     o.ResolveCategory() == OpeningDto.CategoryMainDoor,
                     o.ResolveWindowStyle(),
                     o.HasCurtain,
-                    o.CurtainFullWall);
+                    o.CurtainFullWall,
+                    o.ResolveDoorTone(DarkMainDoor));
             }
             scene.Walls.Add(new WallSpec(
                 wall.AlongX, wall.At, wall.From, wall.To,

@@ -518,6 +518,85 @@
                 </Panel>
             </Border>
         </DataTemplate>
+        <!-- 电网卡：登录南网 / 国网后的户号逐日用电，柱状图按用电程度 5 档上色（和「电网」页月历同一套）；没登录铺示例数据 -->
+        <DataTemplate x:Key="TrendGridCardTemplate" x:DataType="vm:MainViewModel">
+            <Border Classes="TrendCard">
+                <Panel>
+                    <Grid RowDefinitions="Auto,Auto,*">
+                        <ctl:TitleActionRow VerticalAlignment="Top">
+                            <Viewbox ctl:TitleActionRow.Role="Leading" Width="13" Height="13" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Classes="StatIc" Stroke="{DynamicResource TrendGridBrush}"
+                                          Data="{StaticResource GeoGridTower}" />
+                                </Panel>
+                            </Viewbox>
+                            <Grid ctl:TitleActionRow.Role="Title" ColumnDefinitions="*,Auto"
+                                  Margin="6,0,6,0" VerticalAlignment="Center" ClipToBounds="True">
+                                <TextBlock Classes="TrendLab" Text="{Binding GridTitle}"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <Button Grid.Column="1" Classes="TrendPreviewTag" Margin="6,0,0,0"
+                                        VerticalAlignment="Center" IsVisible="{Binding IsGridPreview}"
+                                        Command="{Binding OpenTrendPreviewNoticeCommand}" CommandParameter="grid"
+                                        ToolTip.Tip="未登录水电燃气 · 显示示例数据；在「水电燃气」页登录后自动显示真实用电">
+                                    <TextBlock Text="预览" FontSize="10"
+                                               Foreground="{DynamicResource AmberTextBrush}" />
+                                </Button>
+                            </Grid>
+                            <Button ctl:TitleActionRow.Role="Action" Classes="TrendDetailBtn"
+                                    Margin="0,0,6,0" VerticalAlignment="Center"
+                                    Content="查看详情"
+                                    Command="{Binding OpenGridDetailCommand}"
+                                    ToolTip.Tip="查看当前户号的电网账单与逐日用电明细" />
+                            <ctl:OptionPicker ctl:TitleActionRow.Role="Action"
+                                              ctl:TitleActionRow.Shrink="True"
+                                              ctl:TitleActionRow.ShrinkMinWidth="48"
+                                              Classes="TrendPick wide" Compact="True" Pill="True" ShowMeta="False"
+                                              MaxWidth="112" Margin="0,0,6,0" VerticalAlignment="Center"
+                                              IsVisible="{Binding CanPickGridAccount}"
+                                              Options="{Binding GridAccountOptions}"
+                                              SelectedValue="{Binding SelectedGridAccountKey, Mode=TwoWay}"
+                                              ToolTip.Tip="切换要查看的电网户号，和「水电燃气」页同步" />
+                            <ctl:OptionPicker ctl:TitleActionRow.Role="Action"
+                                              Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
+                                              MaxWidth="84" VerticalAlignment="Center"
+                                              IsVisible="{Binding CanPickGridRange}"
+                                              Options="{Binding GridRangeOptions}"
+                                              SelectedValue="{Binding SelectedGridRange, Mode=TwoWay}"
+                                              ToolTip.Tip="看近 7 天、近 30 天、本月、半年的逐日用电，或全年的逐月用电" />
+                        </ctl:TitleActionRow>
+                        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
+                            <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
+                                       Text="{Binding GridTrendValue}"
+                                       Foreground="{DynamicResource TrendGridBrush}" />
+                            <TextBlock Grid.Column="1" Classes="TrendUnit" Text="kWh（度）" />
+                            <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                        Spacing="2" Margin="0,0,0,5">
+                                <TextBlock Classes="TrendNote" Text="{Binding GridTrendNow}" Margin="0" />
+                                <TextBlock Classes="TrendFoot GridBalanceHint" Text="{Binding GridBalanceText}"
+                                           HorizontalAlignment="Right"
+                                           IsVisible="{Binding ShowGridChart}" />
+                            </StackPanel>
+                        </Grid>
+                        <Panel Grid.Row="2" MinHeight="48" Margin="0,8,0,0">
+                            <ctl:TrendChart Values="{Binding GridTrendSeries}"
+                                            IsBars="True" IsDailyBars="True"
+                                            HighlightIndex="{Binding GridTrendFocus}"
+                                            BarBrushes="{Binding GridBarBrushes}"
+                                            XLabels="{Binding GridXLabels}"
+                                            Stroke="{DynamicResource TrendGridBrush}"
+                                            Fill="{DynamicResource TrendGridFill}"
+                                            GridBrush="{DynamicResource LineBrush}"
+                                            UnitText="{Binding GridChartUnit}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
+                                            TipForeground="{DynamicResource TextBrush}"
+                                            IsVisible="{Binding ShowGridChart}" />
+                            <TextBlock Classes="TrendStub" Text="{Binding GridTrendPlaceholder}"
+                                       IsVisible="{Binding !ShowGridChart}" />
+                        </Panel>
+                    </Grid>
+                </Panel>
+            </Border>
+        </DataTemplate>
         <!-- 用水卡：与用电卡同构（今日逐小时 / 7 天逐日），热水器按吨、净水器按升；水表来源只列热水器与净水器 -->
         <DataTemplate x:Key="WaterCardTemplate" x:DataType="vm:MainViewModel">
             <Border Classes="TrendCard">
@@ -1287,6 +1366,11 @@
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                                 ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="power"
                                 IsVisible="{Binding PowerCardShown}" />
+                <!-- 电网：登录南网 / 国网后的逐日用电柱状图，没登录时铺预览数据 -->
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TrendGridCardTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="grid"
+                                IsVisible="{Binding GridCardShown}" />
                 <!-- 用水：燃气/电热水器的用水升数，或净水器的累计制水；追加在数据看板列表末尾 -->
                 <ContentControl Content="{Binding}" ContentTemplate="{StaticResource WaterCardTemplate}"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
@@ -1449,10 +1533,8 @@
         <!-- 首次拉取：先铺骨架宫格，设备一到就整块换成真卡片 -->
         <StackPanel IsVisible="{Binding ShowSkeleton}">
             <StackPanel Orientation="Horizontal" Spacing="10" Margin="8,26,0,12">
-                <Path Classes="Spinner" Width="15" Height="15" Stretch="Uniform"
-                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.4"
-                  StrokeLineCap="Round" Data="{StaticResource GeoSpinner}"
-                  Classes.run="{Binding ShowSkeleton}" />
+                <ctl:LoadingSpinner Size="15" IsRunning="{Binding ShowSkeleton}"
+                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.4" />
                 <TextBlock Classes="SecTitle" Margin="0" Text="正在从米家云端获取设备…" />
             </StackPanel>
             <ItemsControl ItemsSource="{Binding SkeletonSlots}"

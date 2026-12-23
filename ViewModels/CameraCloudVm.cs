@@ -45,6 +45,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
     private bool _playEnded;
     /// <summary>用户想不想听云端片段的声音；换一条事件重建音轨时沿用。</summary>
     private bool _soundWanted;
+    private string _lastAudioError = "";
     /// <summary>打开时就要定位并播放的事件（从告警提示跳过来）。</summary>
     private CameraCloudEvent? _focusEvent;
     /// <summary>同一条事件的定位只跑一遍，别让日期切换与「进回看」两条路各跑一遍。</summary>
@@ -85,6 +86,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
         _player.AudioChanged += OnAudioChanged;
 
         _soundWanted = !AppSettingsStore.CameraMuteOnOpen;
+        CameraSoundOn = _soundWanted;
         _player.Muted = !_soundWanted;
 
         _frameTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Render,
@@ -133,7 +135,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
 
     // ===== 声音 =====
 
-    /// <summary>这一段有没有把音轨接出来；没接上时声音键置灰，不假装能响。</summary>
+    /// <summary>这一段有没有把音轨接出来：只描述现状，不决定声音键能不能点。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
     private bool _cameraSoundAvailable;
@@ -142,7 +144,10 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
     private bool _cameraSoundOn;
 
-    public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";
+    /// <summary>声音键永远能点：没有声音通路的设备才置灰，没播 / 没加载完时点的是下次出声的预置。</summary>
+    public bool CanToggleSound => !_device.IsCameraVideoOnly;
+
+    public string CameraSoundLabel => CameraSoundOn ? "声音" : "静音";
 
     [ObservableProperty] private string _toast = "";
     [ObservableProperty] private string? _toastFolder;
@@ -197,6 +202,16 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
             CameraSoundAvailable = _player.AudioAvailable;
             CameraSoundOn = _soundWanted;
             _player.Muted = !_soundWanted;
+            var audioError = _player.AudioError;
+            if (!string.IsNullOrEmpty(audioError) && audioError != _lastAudioError)
+            {
+                _lastAudioError = audioError;
+                _log($"{_device.Name} 云回看没有声音：{audioError}");
+            }
+            else if (audioError.Length == 0)
+            {
+                _lastAudioError = "";
+            }
         });
     }
 

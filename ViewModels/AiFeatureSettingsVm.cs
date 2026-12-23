@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -29,6 +30,9 @@ public sealed class AiFeatureSwitchVm : ObservableObject
     public string Title { get; }
 
     public string Detail { get; }
+
+    /// <summary>不设开关的内置能力只展示标题与说明，界面不画开关。</summary>
+    public bool HasSwitch => AiFeatures.IsSwitchable(Key);
 
     /// <summary>跟着总开关走的两项在总开关关掉时置灰，悬停说明原因。</summary>
     public string UnavailableTip => "先打开上方的「允许 AI 控制设备」";
@@ -84,6 +88,71 @@ public sealed class AiFeatureGroupVm
     public IReadOnlyList<AiFeatureSwitchVm> Items { get; }
 }
 
+/// <summary>已安装技能的一行：名称、用途、来源，带启停开关与移除。</summary>
+public sealed partial class AiSkillItemVm : ObservableObject
+{
+    private readonly Action<AiSkillItemVm, bool> _onToggled;
+    private readonly Action<AiSkillItemVm> _onRemoved;
+    private bool _syncing;
+
+    public AiSkillItemVm(AiSkill skill, Action<AiSkillItemVm, bool> onToggled, Action<AiSkillItemVm> onRemoved)
+    {
+        Id = skill.Id;
+        Name = skill.Name;
+        Description = Brief(skill.Description, 110);
+        SourceShort = ShortSource(skill.Source);
+        _onToggled = onToggled;
+        _onRemoved = onRemoved;
+        Set(skill.Enabled);
+    }
+
+    public string Id { get; }
+
+    public string Name { get; }
+
+    public string Description { get; }
+
+    public string SourceShort { get; }
+
+    public bool HasSource => SourceShort.Length > 0;
+
+    private bool _isOn;
+    public bool IsOn
+    {
+        get => _isOn;
+        set
+        {
+            if (_isOn == value) return;
+            _isOn = value;
+            OnPropertyChanged();
+            if (!_syncing) _onToggled(this, value);
+        }
+    }
+
+    /// <summary>回填开关状态时不触发写库。</summary>
+    public void Set(bool on)
+    {
+        _syncing = true;
+        try { IsOn = on; }
+        finally { _syncing = false; }
+    }
+
+    [RelayCommand]
+    private void Remove() => _onRemoved(this);
+
+    private static string Brief(string? text, int max)
+    {
+        var t = (text ?? "").Replace('\n', ' ').Trim();
+        return t.Length > max ? t[..max] + "…" : t;
+    }
+
+    private static string ShortSource(string? url)
+    {
+        var t = (url ?? "").Trim().Replace("https://", "").Replace("http://", "");
+        return t.Length > 64 ? t[..64] + "…" : t;
+    }
+}
+
 /// <summary>
 /// AI 管家窗口里的「功能」设置页：把管家能做的事一项项列出来，每项一个开关；
 /// 既是开关页，也是能力清单。改动即时落盘，回到对话就按新开关发工具。
@@ -100,6 +169,13 @@ public sealed partial class AiFeatureSettingsVm : ObservableObject
     }
 
     public IReadOnlyList<AiFeatureGroupVm> Groups { get; }
+
+    /// <summary>已安装的提示型技能（SKILL.md），可单独启停或移除。</summary>
+    public ObservableCollection<AiSkillItemVm> Skills { get; } = new();
+
+    public bool HasSkills => Skills.Count > 0;
+
+    public bool NoSkills => Skills.Count == 0;
 
     /// <summary>AI 管家窗口里的功能设置浮层是否展开。</summary>
     [ObservableProperty] private bool _isConfigOpen;
@@ -154,6 +230,41 @@ public sealed partial class AiFeatureSettingsVm : ObservableObject
     {
         AiConfigStore.RefreshFromDisk();
         Sync();
+        ReloadSkills();
+    }
+
+    private void ReloadSkills()
+    {
+        AiSkillStore.Reload();
+        Skills.Clear();
+        foreach (var skill in AiSkillStore.All())
+            Skills.Add(new AiSkillItemVm(skill, OnSkillToggled, OnSkillRemoved));
+        OnPropertyChanged(nameof(HasSkills));
+        OnPropertyChanged(nameof(NoSkills));
+    }
+
+    private void OnSkillToggled(AiSkillItemVm item, bool enabled)
+    {
+        if (AiSkillStore.SetEnabled(item.Id, enabled))
+        {
+            ErrorText = "";
+            Changed?.Invoke();
+            return;
+        }
+        item.Set(!enabled);
+        ErrorText = "技能开关保存失败";
+    }
+
+    private void OnSkillRemoved(AiSkillItemVm item)
+    {
+        if (!AiSkillStore.Remove(item.Id))
+        {
+            ErrorText = "移除技能失败";
+            return;
+        }
+        ErrorText = "";
+        ReloadSkills();
+        Changed?.Invoke();
     }
 
     private void Sync()

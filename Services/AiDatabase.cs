@@ -14,7 +14,7 @@ namespace MiHomeHub.Services;
 /// </summary>
 internal static class AiDatabase
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 4;
 
     private static readonly object InitGate = new();
     private static bool _ready;
@@ -193,6 +193,27 @@ internal static class AiDatabase
                         name TEXT NOT NULL,
                         data BLOB NOT NULL,
                         PRIMARY KEY (session_id, name)
+                    );
+                    CREATE TABLE IF NOT EXISTS thirdparty_ai_panels (
+                        cache_key TEXT PRIMARY KEY,
+                        brand TEXT NOT NULL DEFAULT '',
+                        category TEXT NOT NULL DEFAULT '',
+                        model TEXT NOT NULL DEFAULT '',
+                        payload TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS thirdparty_ai_applied (
+                        did TEXT PRIMARY KEY,
+                        cache_key TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS ai_skills (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL DEFAULT '',
+                        description TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT '',
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        installed_at INTEGER NOT NULL DEFAULT 0
                     );
                     """;
                 cmd.ExecuteNonQuery();

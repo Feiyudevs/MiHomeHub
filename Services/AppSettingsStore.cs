@@ -60,6 +60,9 @@ public static class AppSettingsStore
     /// <summary>桌面监控分区绑定的摄像头 did；空串表示自动取第一台摄像头。</summary>
     public static string CameraDid { get; private set; } = "";
 
+    /// <summary>水电网当前选中的户号 id（含南方电网 / 国家电网 / 贵州燃气）；空串表示还没选过，启动时取第一个。</summary>
+    public static string UtilitySelectedAccountId { get; private set; } = "";
+
     /// <summary>true = 卡片带投影；false = 扁平无投影。</summary>
     public static bool CardShadow { get; private set; } = true;
 
@@ -95,17 +98,17 @@ public static class AppSettingsStore
     public static bool HoverExpandEnabled { get; private set; } = true;
 
     /// <summary>
-    /// 开发模式：关于页版本号连点 5 次开启，开启后才显示第三方、3D Home 等入口。
-    /// 默认关闭，只记在本机。
+    /// 开发模式：关于页版本号连点 5 次开启 / 关闭，开启时显示第三方、3D Home 等开发入口。
+    /// 默认开启（默认显示所有开发功能），只记在本机。
     /// </summary>
-    public static bool DeveloperMode { get; private set; }
+    public static bool DeveloperMode { get; private set; } = true;
 
     /// <summary>
-    /// 开发模式入口总开关：false = 本版完全不展示第三方、3D Home 与 AI 小爱管家等开发模式入口
-    /// （关于页版本号连点 5 次也不生效），留到下一版再把值改回 true；
-    /// true = 按开发模式显隐：默认隐藏，关于页版本号连点 5 次开启开发模式后才显示。
+    /// 开发模式入口总开关：false = 完全不展示第三方、3D Home 与 AI 小爱管家等开发模式入口
+    /// （关于页版本号连点 5 次也不生效）；
+    /// true = 按开发模式显隐：默认开启，关于页版本号连点 5 次可随时开启 / 关闭。
     /// </summary>
-    public const bool DeveloperModeEntryEnabled = false;
+    public const bool DeveloperModeEntryEnabled = true;
 
     /// <summary>
     /// 「一键智能排序」优先排在哪块屏：存那块屏的签名（设备名 + 边界）。
@@ -221,6 +224,28 @@ public static class AppSettingsStore
 
     /// <summary>用户单独隐藏的设备 did：主列表里折到末尾的「已隐藏」区，控制与场景不受影响。</summary>
     public static string[] HiddenDids { get; private set; } = Array.Empty<string>();
+
+    /// <summary>用户移除的设备 did：整台从设备列表、房间与统计里拿掉，可在设置「已移除设备」里恢复。</summary>
+    public static string[] DeletedDids { get; private set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 本机关闭了顶部场景区显示的房间：key = 家庭 id + 换行 + 房间名（「全部」也按同一套记）。
+    /// 场景本身仍按米家「显示在房间页」同步，这里只是每个房间自己的收起选择。
+    /// </summary>
+    private static HashSet<string> _hiddenRoomScenes = new(StringComparer.Ordinal);
+
+    private static string RoomSceneKey(string homeId, string room) => $"{homeId}\n{room}";
+
+    public static bool IsRoomScenesHidden(string homeId, string room) =>
+        _hiddenRoomScenes.Contains(RoomSceneKey(homeId ?? "", room));
+
+    public static void SetRoomScenesHidden(string homeId, string room, bool hidden)
+    {
+        if (string.IsNullOrEmpty(room)) return;
+        var key = RoomSceneKey(homeId ?? "", room);
+        var changed = hidden ? _hiddenRoomScenes.Add(key) : _hiddenRoomScenes.Remove(key);
+        if (changed) Save();
+    }
 
     /// <summary>直播和 SD 卡回看只允许局域网直连。默认关闭，按当前网络自动连接。</summary>
     public static bool CameraLanOnly { get; private set; }
@@ -675,6 +700,9 @@ public static class AppSettingsStore
     /// <summary>温湿度卡放开多设备叠加后的迁移标记：老配置里的单个 did 清一次，回到「全部设备（叠加）」。</summary>
     private static bool _envTrendsOverlayMigrated;
 
+    /// <summary>「监控显示所有家庭」默认打开的迁移标记：旧版默认关会把它落盘成 false，升级后按新默认打开一次。</summary>
+    private static bool _cameraWallAllHomesDefaulted;
+
     /// <summary>首页趋势卡的显示开关：key = temp / hum / power / water / gas / tds；
     /// 缺键表示还没选过，默认全部铺出来（没有设备的卡展示预览数据）。</summary>
     private static Dictionary<string, bool> _trendCards = new(StringComparer.Ordinal);
@@ -698,10 +726,10 @@ public static class AppSettingsStore
     public static bool DataBoardAllHomes { get; private set; }
 
     /// <summary>
-    /// 「监控大屏显示所有家庭」：打开后大屏把其他家庭的摄像头也一起铺出来，
-    /// 每路标出所属家庭，方便一个账号下几个家同时看。默认关闭，只看当前家庭。
+    /// 「监控显示所有家庭」：打开后监控大屏、桌面监控卡、回看换台、告警与 AI 抓拍
+    /// 都能选到账号下其他家庭的摄像头，每路标出所属家庭。默认打开，只有一个家庭时不生效。
     /// </summary>
-    public static bool CameraWallAllHomes { get; private set; }
+    public static bool CameraWallAllHomes { get; private set; } = true;
 
     /// <summary>
     /// 「数据看板」自己的重算间隔（分钟）：0 = 跟随设备轮询（约 40 秒一次），1 / 5 / 15 = 隔这么久才重算读数与曲线。
@@ -1027,6 +1055,20 @@ public static class AppSettingsStore
                         dids.Add(did);
                 HiddenDids = dids.ToArray();
             }
+            if (root.TryGetProperty("deletedDids", out var dd) && dd.ValueKind == JsonValueKind.Array)
+            {
+                var dids = new List<string>();
+                foreach (var item in dd.EnumerateArray())
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } did)
+                        dids.Add(did);
+                DeletedDids = dids.ToArray();
+            }
+            if (root.TryGetProperty("hiddenRoomScenes", out var hrs) && hrs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in hrs.EnumerateArray())
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } key)
+                        _hiddenRoomScenes.Add(key);
+            }
             if (root.TryGetProperty("cardMetrics", out var cm) && cm.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in cm.EnumerateObject())
@@ -1046,6 +1088,8 @@ public static class AppSettingsStore
                         item.Value.GetString() is { Length: > 0 } did)
                         _trendSources[item.Name] = did;
             }
+            if (root.TryGetProperty("utilitySelectedAccountId", out var usaid) && usaid.ValueKind == JsonValueKind.String)
+                UtilitySelectedAccountId = usaid.GetString() ?? "";
             if (root.TryGetProperty("envTrendsOverlayMigrated", out var etom))
                 _envTrendsOverlayMigrated = etom.ValueKind == JsonValueKind.True;
             if (!_envTrendsOverlayMigrated)
@@ -1075,6 +1119,14 @@ public static class AppSettingsStore
                 DataBoardAllHomes = dbah.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("cameraWallAllHomes", out var cwah))
                 CameraWallAllHomes = cwah.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("cameraWallAllHomesDefaulted", out var cwahd))
+                _cameraWallAllHomesDefaulted = cwahd.ValueKind == JsonValueKind.True;
+            if (!_cameraWallAllHomesDefaulted)
+            {
+                // 旧版这项默认关闭，落盘里多半是旧默认的 false：升级后按新默认打开一次，之后用户自己关掉就照用户选择
+                CameraWallAllHomes = true;
+                _cameraWallAllHomesDefaulted = true;
+            }
             if (root.TryGetProperty("dataBoardRefreshMinutes", out var dbrm) && dbrm.ValueKind == JsonValueKind.Number)
             {
                 var minutes = (int)Math.Round(dbrm.GetDouble());
@@ -1792,6 +1844,12 @@ public static class AppSettingsStore
         Save();
     }
 
+    public static void SetDeletedDids(IEnumerable<string> dids)
+    {
+        DeletedDids = dids.Where(d => d.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+        Save();
+    }
+
     /// <summary>记住当前选中的家庭，下次启动直接显示这个家的设备。</summary>
     public static void SetHomeId(string? id)
     {
@@ -1920,7 +1978,7 @@ public static class AppSettingsStore
     public static string GetHubIp(string did) =>
         string.IsNullOrWhiteSpace(did) ? "" : (_hubIps.TryGetValue(did, out var ip) ? ip : "");
 
-    /// <summary>趋势卡选中的数据来源；<paramref name="key"/> 取 temp / hum / power / water / gas / tds。</summary>
+    /// <summary>趋势卡选中的数据来源；<paramref name="key"/> 取 temp / hum / power / water / gas / tds / gridRange 等。</summary>
     public static string GetTrendSource(string key) =>
         _trendSources.TryGetValue(key, out var did) ? did : "";
 
@@ -1952,12 +2010,12 @@ public static class AppSettingsStore
     /// <summary>首页趋势卡当前的排列顺序；空数组表示还没拖过，按默认顺序走。</summary>
     public static IReadOnlyList<string> GetTrendCardOrder() => _trendCardOrder;
 
-    /// <summary>记住用户拖出来的卡片顺序。去重并只留前 12 个 key（七张大卡 + 五枚空气小卡），顺序没变就不重复写盘。</summary>
+    /// <summary>记住用户拖出来的卡片顺序。去重并只留前 14 个 key（九张大卡 + 五枚空气小卡），顺序没变就不重复写盘。</summary>
     public static void SetTrendCardOrder(IEnumerable<string> keys)
     {
         var next = keys.Where(k => !string.IsNullOrWhiteSpace(k))
             .Distinct(StringComparer.Ordinal)
-            .Take(12)
+            .Take(14)
             .ToList();
         if (next.Count == 0 || _trendCardOrder.SequenceEqual(next)) return;
 
@@ -2028,9 +2086,10 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>记住「监控大屏显示所有家庭」开关：下次启动仍按上次的选择加载。</summary>
+    /// <summary>记住「监控显示所有家庭」开关：下次启动仍按上次的选择加载。</summary>
     public static void SetCameraWallAllHomes(bool all)
     {
+        _cameraWallAllHomesDefaulted = true;
         if (CameraWallAllHomes == all) return;
         CameraWallAllHomes = all;
         Save();
@@ -2109,6 +2168,26 @@ public static class AppSettingsStore
     /// <summary>记住用气卡看今天、近几天、本月还是近半年。</summary>
     public static void SetGasRange(string range) =>
         SetTrendSource("gasRange", range is "7" or "30" or "180" or "month" ? range : "0");
+
+    /// <summary>电网卡选中的范围：7 / 30 / 180 / 365 = 近几天逐日，month = 本月；没选过先按近 30 天。</summary>
+    public static string GetGridRange()
+    {
+        var raw = GetTrendSource("gridRange");
+        return raw is "7" or "30" or "180" or "365" or "month" ? raw : "30";
+    }
+
+    /// <summary>记住电网卡看近几天、本月、半年还是全年。</summary>
+    public static void SetGridRange(string range) =>
+        SetTrendSource("gridRange", range is "7" or "30" or "180" or "365" or "month" ? range : "30");
+
+    /// <summary>记住水电网 / 电网卡当前选中的户号 id，重启后恢复到同一个户号。</summary>
+    public static void SetUtilitySelectedAccountId(string? id)
+    {
+        var raw = (id ?? "").Trim();
+        if (raw.Length == 0 || string.Equals(UtilitySelectedAccountId, raw, StringComparison.Ordinal)) return;
+        UtilitySelectedAccountId = raw;
+        Save();
+    }
 
     /// <summary>卡片外显参数按设备类型写入；空数组表示这类设备一张读数都不外显。</summary>
     public static void SetCardMetrics(string typeKey, IEnumerable<string> names)
@@ -2280,6 +2359,7 @@ public static class AppSettingsStore
                || _channelBinds.ContainsKey(did)
                || _hubIps.ContainsKey(did)
                || HiddenDids.Contains(did, StringComparer.Ordinal)
+               || DeletedDids.Contains(did, StringComparer.Ordinal)
                || string.Equals(DefaultSpeakerDid, did, StringComparison.Ordinal)
                || string.Equals(DesktopAcDid, did, StringComparison.Ordinal)
                || string.Equals(CameraDid, did, StringComparison.Ordinal)
@@ -2311,6 +2391,7 @@ public static class AppSettingsStore
         foreach (var key in _channelBinds.Keys) set.Add(key);
         foreach (var key in _hubIps.Keys) set.Add(key);
         foreach (var did in HiddenDids) set.Add(did);
+        foreach (var did in DeletedDids) set.Add(did);
         if (!string.IsNullOrEmpty(DefaultSpeakerDid)) set.Add(DefaultSpeakerDid);
         if (!string.IsNullOrEmpty(DesktopAcDid)) set.Add(DesktopAcDid);
         if (!string.IsNullOrEmpty(CameraDid)) set.Add(CameraDid);
@@ -2362,6 +2443,9 @@ public static class AppSettingsStore
         if (HiddenDids.Contains(oldDid, StringComparer.Ordinal))
             HiddenDids = HiddenDids.Select(d => string.Equals(d, oldDid, StringComparison.Ordinal) ? newDid : d)
                                    .Distinct(StringComparer.Ordinal).ToArray();
+        if (DeletedDids.Contains(oldDid, StringComparer.Ordinal))
+            DeletedDids = DeletedDids.Select(d => string.Equals(d, oldDid, StringComparison.Ordinal) ? newDid : d)
+                                     .Distinct(StringComparer.Ordinal).ToArray();
 
         foreach (var key in _roomDeviceOrder.Keys.ToList())
             _roomDeviceOrder[key] = ReplaceInArray(_roomDeviceOrder[key], oldDid, newDid);
@@ -2416,6 +2500,8 @@ public static class AppSettingsStore
             channelBinds = _channelBinds,
             homeId = HomeId,
             hiddenDids = HiddenDids,
+            deletedDids = DeletedDids,
+            hiddenRoomScenes = _hiddenRoomScenes.ToArray(),
             roomOrder = RoomOrder,
             automationGroupByRoom = AutomationGroupByRoom,
             floorPlanPlan = FloorPlanPlan,
@@ -2475,12 +2561,14 @@ public static class AppSettingsStore
             cameraLens = _cameraLens,
             cardMetrics = _cardMetrics,
             trendSources = _trendSources,
+            utilitySelectedAccountId = UtilitySelectedAccountId,
             envTrendsOverlayMigrated = _envTrendsOverlayMigrated,
             trendCards = _trendCards,
             trendCardOrder = _trendCardOrder,
             dataBoardHidden = DataBoardHidden,
             dataBoardAllHomes = DataBoardAllHomes,
             cameraWallAllHomes = CameraWallAllHomes,
+            cameraWallAllHomesDefaulted = _cameraWallAllHomesDefaulted,
             dataBoardRefreshMinutes = DataBoardRefreshMinutes,
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
             pollIntervalSeconds = PollIntervalSeconds,

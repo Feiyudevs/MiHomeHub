@@ -15,6 +15,22 @@ namespace MiHomeHub.Tests;
 public class ImageModelCapabilitiesTests
 {
     [Fact]
+    public void Defaults_AreDeepSeekLatestChatAndOpenAiLatestImage()
+    {
+        var chat = AiPresets.Find(AiPresets.DefaultKey);
+        Assert.NotNull(chat);
+        Assert.Equal(AiPresets.DeepSeek, chat!.Key);
+        Assert.Equal("deepseek-flash", chat.Models[0]);
+        Assert.Equal("p:deepseek", AiPresets.DefaultProviderId);
+
+        var image = ImagePresets.Find(ImagePresets.DefaultKey);
+        Assert.NotNull(image);
+        Assert.Equal(ImagePresets.OpenAi, image!.Key);
+        Assert.Equal("gpt-image-2.6-sunburst", image.Models[0]);
+        Assert.Equal("p:openai", ImagePresets.DefaultProviderId);
+    }
+
+    [Fact]
     public void GrsaiPreset_IsRegistered()
     {
         var preset = ImagePresets.All.Single(p => p.Key == ImagePresets.Grsai);

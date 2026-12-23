@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Input;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -75,6 +76,9 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>主列表右键第三项：隐藏 / 恢复这台设备（藏起来后不再计入首页的类型卡与统计清单）。</summary>
     public ICommand? HideCardCommand => HideDeviceCommand;
 
+    /// <summary>主列表右键：移除设备（先弹强确认弹窗，确认后可在设置「已移除设备」里恢复）。</summary>
+    public ICommand? RemoveCardCommand => RemoveDeviceCommand;
+
     /// <summary>主列表右键：打开这台设备的抽屉，并把名称 / 房间 / 图标弹窗摆到窗口中央。</summary>
     public ICommand? EditCardInfoCommand => EditCardDeviceInfoCommand;
 
@@ -95,6 +99,7 @@ public partial class MainViewModel : IDeviceCardHost
         if (device.ChannelCardParent is { } cardParent) cardParent.IsHidden = hide;
         AppSettingsStore.SetHiddenDids(_hiddenDids);
 
+        RebuildRooms();
         ApplyFilter();
         // 类型卡数字与统计清单都按「没隐藏的」算：藏 / 放回来要当场跟着变，不必等下一拍轮询
         UpdateStats();
@@ -102,6 +107,85 @@ public partial class MainViewModel : IDeviceCardHost
         Log(hide
             ? $"已隐藏设备「{device.CardName}」，可在列表末尾的「已隐藏」里找回"
             : $"已取消隐藏「{device.CardName}」");
+    }
+
+    /// <summary>设备移除前的强确认弹窗内容：标题 / 对象 / 后果 / 勾选文案都按「可恢复的移除」来写。</summary>
+    public ConfirmDeleteVm BuildRemoveDeviceConfirm(MijiaDevice device)
+    {
+        var kind = string.IsNullOrEmpty(device.RoomName) ? device.Model : $"{device.RoomName} · {device.Model}";
+        return new ConfirmDeleteVm("移除设备", device.CardName, kind, new[]
+        {
+            "设备会从列表、房间与统计里移出，刷新和重开后也不会再出现",
+            "米家账号里的设备不受影响",
+            "想找回时到 设置 → 设备 → 已移除设备 点「恢复」"
+        }, acknowledgeText: "我已知晓，之后可在设置里恢复", confirmText: "确认移除");
+    }
+
+    /// <summary>设备卡右键「移除设备」：先交给宿主窗口弹强确认弹窗，确认后才真的移除。</summary>
+    [RelayCommand]
+    private void RemoveDevice(MijiaDevice? device)
+    {
+        if (device == null) return;
+        DeleteConfirmRequested?.Invoke(this, new ConfirmDeleteRequest(BuildRemoveDeviceConfirm(device), () =>
+        {
+            RemoveDeviceConfirmed(device);
+            return Task.CompletedTask;
+        }));
+    }
+
+    /// <summary>
+    /// 移除一台设备（调用前先经强确认弹窗确认）：按 did 从设备列表、房间宫格与统计里整台拿掉，
+    /// 写回 app.json 的 deletedDids，刷新 / 重启后也不会再出现；云端设备本身不动，可在设置「已移除设备」里恢复。
+    /// </summary>
+    public void RemoveDeviceConfirmed(MijiaDevice device)
+    {
+        var did = ResolveDevicePrefDid(device);
+        if (string.IsNullOrEmpty(did)) return;
+
+        // 移除优先于隐藏：顺手从隐藏清单里拿掉，恢复后直接回原房间，不会再留在「已隐藏」区
+        _hiddenDids.Remove(did);
+        _hiddenDids.Remove(device.Did);
+        _deletedDids.Add(did);
+        AppSettingsStore.SetHiddenDids(_hiddenDids);
+        AppSettingsStore.SetDeletedDids(_deletedDids);
+
+        if (IsDrawerOpen && (ReferenceEquals(DrawerDevice, device) || DrawerDevice?.Did == device.Did)) DismissDrawer();
+        if (IsDevicePanelOpen && DrawerDevice?.Did == device.Did) CloseDevicePanel();
+
+        RebuildVisibleDevices();
+        RebuildRooms();
+        ApplyFilter();
+        RebuildHomeGroups();
+        UpdateStats();
+        RefreshSpeakers();
+        Log($"已移除设备「{device.CardName}」，可在 设置 → 设备 → 已移除设备 恢复");
+    }
+
+    /// <summary>设置「已移除设备」里点「恢复」：把设备放回原来的房间，隐藏 / 统计跟着恢复。</summary>
+    [RelayCommand]
+    private void RestoreDeletedDevice(MijiaDevice? device)
+    {
+        if (device == null) return;
+        var did = ResolveDevicePrefDid(device);
+        var removed = _deletedDids.Remove(did);
+        removed |= _deletedDids.Remove(device.Did);
+        if (!removed) return;
+
+        AppSettingsStore.SetDeletedDids(_deletedDids);
+        RebuildVisibleDevices();
+        RebuildRooms();
+        ApplyFilter();
+        RebuildHomeGroups();
+        UpdateStats();
+        RefreshSpeakers();
+        Log($"已恢复设备「{device.CardName}」");
+    }
+
+    /// <summary>偏好 / 删除清单里记哪台设备：多键子键与拆出的子卡都归到父设备 did。</summary>
+    private static string ResolveDevicePrefDid(MijiaDevice device)
+    {
+        if (device.ChannelCardParent is { } parent && !string.IsNullOrEmpty(parent.Did)) return parent.Did;
+        return string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
     }
 
     /// <summary>展开 / 收起列表末尾的「已隐藏」区。</summary>

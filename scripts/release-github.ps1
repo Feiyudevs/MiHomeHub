@@ -7,6 +7,7 @@
 #   .\scripts\release-github.ps1 -Notes "修复了xxx"
 #   .\scripts\release-github.ps1 -NotesFile changelog.md
 #   .\scripts\release-github.ps1 -Channel test          # 发到滚动 tag test（pre-release，正式通道看不到）
+#   .\scripts\release-github.ps1 -Channel test -Label 1.1.8-beta.4   # 指定测试包目录（默认取最新一个）
 #
 # Prereqs:
 #   - artifacts already built: publish\release\<version>\ (via .\package.cmd [-Channel test])
@@ -16,7 +17,8 @@ param(
     [switch]$Draft,
     [string]$Notes,
     [string]$NotesFile,
-    [ValidateSet("stable", "test")][string]$Channel = "stable"
+    [ValidateSet("stable", "test")][string]$Channel = "stable",
+    [string]$Label
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,29 +51,54 @@ if ($Version) {
 } else {
     $targetVersion = Read-ProjectVersion $proj
 }
-$tag = if ($Channel -eq "test") { "test" } else { "v$targetVersion" }
+$isTestChannel = $Channel -eq "test"
+$tag = if ($isTestChannel) { "test" } else { "v$targetVersion" }
+
+# ---- release dir ----
+$releaseDir = Join-Path $root "publish\release\$targetVersion"
+if ($isTestChannel) {
+    # 测试包目录带阶段与序号（1.1.8-beta.4）：未指定 -Label 时取最新一个测试包目录
+    if (-not $Label) {
+        $releaseRoot = Join-Path $root "publish\release"
+        $latest = @(Get-ChildItem -LiteralPath $releaseRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$' } |
+            Sort-Object LastWriteTime -Descending)
+        if ($latest.Count -eq 0) { throw "测试包目录不存在：$releaseRoot\*-<stage>.N" }
+        $Label = $latest[0].Name
+    }
+    $releaseDir = Join-Path $root "publish\release\$Label"
+    Write-Host "Test package: $Label"
+}
 
 # ---- release notes: 版本目录里的 RELEASE-NOTES.md 优先，其次从 changelog/released.md 或未发布区生成 ----
-$releaseDir = Join-Path $root "publish\release\$targetVersion"
 $versionNotes = Join-Path $releaseDir "RELEASE-NOTES.md"
-if (-not $Notes -and -not $NotesFile -and (Test-Path -LiteralPath $versionNotes)) {
-    $NotesFile = $versionNotes
-    Write-Host "Release notes: 取自 $versionNotes"
-}
-# publish/ 不入库：本地没留版本目录时读 changelog/release-notes 里封存的那份
-$archivedNotes = Join-Path $root "changelog/release-notes/$targetVersion.md"
-if (-not $Notes -and -not $NotesFile -and (Test-Path -LiteralPath $archivedNotes)) {
-    $NotesFile = $archivedNotes
-    Write-Host "Release notes: 取自 $archivedNotes"
-}
-if (-not $Notes -and -not $NotesFile) {
-    $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
-    if (Test-Path -LiteralPath $changeScript) {
-        $tmpNotes = Join-Path ([System.IO.Path]::GetTempPath()) "mihomehub-release-notes-$targetVersion.md"
-        if (Test-Path -LiteralPath $tmpNotes) { Remove-Item -LiteralPath $tmpNotes -Force }
-        # Release 页面对两个平台都开放，取全部平台、按 Windows / macOS / 共用 分组
-        & $changeScript -Notes -Version $targetVersion -Format md -Platform all -OutFile $tmpNotes
-        if (Test-Path -LiteralPath $tmpNotes) { $NotesFile = $tmpNotes }
+if ($isTestChannel) {
+    # 测试包正文用 TEST-NOTES.md（与上一个测试包的更新差异）
+    $testNotes = Join-Path $releaseDir "TEST-NOTES.md"
+    if (-not $Notes -and -not $NotesFile -and (Test-Path -LiteralPath $testNotes)) {
+        $NotesFile = $testNotes
+        Write-Host "Release notes: 取自 $testNotes（测试包更新差异）"
+    }
+} else {
+    if (-not $Notes -and -not $NotesFile -and (Test-Path -LiteralPath $versionNotes)) {
+        $NotesFile = $versionNotes
+        Write-Host "Release notes: 取自 $versionNotes"
+    }
+    # publish/ 不入库：本地没留版本目录时读 changelog/release-notes 里封存的那份
+    $archivedNotes = Join-Path $root "changelog/release-notes/$targetVersion.md"
+    if (-not $Notes -and -not $NotesFile -and (Test-Path -LiteralPath $archivedNotes)) {
+        $NotesFile = $archivedNotes
+        Write-Host "Release notes: 取自 $archivedNotes"
+    }
+    if (-not $Notes -and -not $NotesFile) {
+        $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
+        if (Test-Path -LiteralPath $changeScript) {
+            $tmpNotes = Join-Path ([System.IO.Path]::GetTempPath()) "mihomehub-release-notes-$targetVersion.md"
+            if (Test-Path -LiteralPath $tmpNotes) { Remove-Item -LiteralPath $tmpNotes -Force }
+            # Release 页面对两个平台都开放，取全部平台、按 Windows / macOS / 共用 分组
+            & $changeScript -Notes -Version $targetVersion -Format md -Platform all -OutFile $tmpNotes
+            if (Test-Path -LiteralPath $tmpNotes) { $NotesFile = $tmpNotes }
+        }
     }
 }
 
@@ -81,22 +108,34 @@ if (-not (Test-Path -LiteralPath $releaseDir)) {
     throw ("Release dir not found: $releaseDir`nBuild it first with: .\package.cmd -Version $targetVersion")
 }
 
-$setups = @(Get-ChildItem -LiteralPath $releaseDir -Filter "MiHomeHub-Setup-$targetVersion-*.exe" -File -ErrorAction SilentlyContinue)
+$setupPattern = if ($isTestChannel) { "MiHomeHub-Setup-$Label-*.exe" } else { "MiHomeHub-Setup-$targetVersion-*.exe" }
+$setups = @(Get-ChildItem -LiteralPath $releaseDir -Filter $setupPattern -File -ErrorAction SilentlyContinue)
 # 校验清单按架构分：x64 是 SHA256SUMS.txt，arm64 是 SHA256SUMS-arm64.txt，两套都要发
 $sums = @(Get-ChildItem -LiteralPath $releaseDir -Filter "SHA256SUMS*.txt" -File -ErrorAction SilentlyContinue)
-# 更新清单：x64 的 update.json 必须有；arm64 的 update-arm64.json 有就一起发
-$manifests = @(Get-ChildItem -LiteralPath $releaseDir -Filter "update*.json" -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -notlike "update-macos-*" })
-$manifest = $manifests | Where-Object { $_.Name -eq "update.json" } | Select-Object -First 1
+# 更新清单：x64 的 update.json 必须有；arm64 的 update-arm64.json 有就一起发（测试包不出清单）
+$manifests = @()
+$manifest = $null
+if (-not $isTestChannel) {
+    $manifests = @(Get-ChildItem -LiteralPath $releaseDir -Filter "update*.json" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike "update-macos-*" })
+    $manifest = $manifests | Where-Object { $_.Name -eq "update.json" } | Select-Object -First 1
+}
 
 $artifacts = @()
 $artifacts += ($setups | ForEach-Object { $_.FullName })
 $artifacts += ($sums | ForEach-Object { $_.FullName })
-# App 的更新源就是这个固定地址：releases/latest/download/update.json，漏传等于自动更新失效
-if (-not $manifest) { throw "update.json missing in $releaseDir (rebuild with .\package.cmd)" }
-$artifacts += ($manifests | ForEach-Object { $_.FullName })
+if ($isTestChannel) {
+    $testNotesAsset = Join-Path $releaseDir "TEST-NOTES.md"
+    if (Test-Path -LiteralPath $testNotesAsset) { $artifacts += $testNotesAsset }
+    $snapshotAsset = Join-Path $releaseDir "test-snapshot.json"
+    if (Test-Path -LiteralPath $snapshotAsset) { $artifacts += $snapshotAsset }
+} else {
+    # App 的更新源就是这个固定地址：releases/latest/download/update.json，漏传等于自动更新失效
+    if (-not $manifest) { throw "update.json missing in $releaseDir (rebuild with .\package.cmd)" }
+    $artifacts += ($manifests | ForEach-Object { $_.FullName })
+}
 if ($artifacts.Count -eq 0) {
-    throw "No artifacts (MiHomeHub-Setup-$targetVersion-*.exe / SHA256SUMS.txt / update.json) in $releaseDir"
+    throw "No artifacts (MiHomeHub-Setup-*.exe / SHA256SUMS.txt / update.json) in $releaseDir"
 }
 
 Write-Host "Release $tag -> $releaseDir"
@@ -106,11 +145,13 @@ foreach ($file in $artifacts) {
 }
 
 # ---- 清单通道必须和发布通道一致，否则装上后 App 会拒绝这份清单 ----
-$manifestJson = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
-$manifestChannel = if ($manifestJson.channel) { [string]$manifestJson.channel } else { "stable" }
-if ($manifestChannel -ne $Channel) {
-    throw ("update.json 是 '$manifestChannel' 清单，与 -Channel $Channel 不符；" +
-        "先重新打包：.\package.cmd -Channel $Channel（版本号相同时加 -Version 覆盖）")
+if (-not $isTestChannel) {
+    $manifestJson = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+    $manifestChannel = if ($manifestJson.channel) { [string]$manifestJson.channel } else { "stable" }
+    if ($manifestChannel -ne $Channel) {
+        throw ("update.json 是 '$manifestChannel' 清单，与 -Channel $Channel 不符；" +
+            "先重新打包：.\package.cmd -Channel $Channel（版本号相同时加 -Version 覆盖）")
+    }
 }
 
 $releaseArgs = @()

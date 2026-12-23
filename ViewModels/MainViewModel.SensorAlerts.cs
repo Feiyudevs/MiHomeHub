@@ -25,6 +25,7 @@ public partial class MainViewModel
     private void ApplySafetyAlerts(MijiaDevice d,
         Dictionary<(string Did, int Siid, int Piid), object?> map)
     {
+        if (IsDeletedDevice(d)) return;
         if (d.Spec is not { } spec) return;
         foreach (var metricKey in CardMetricsCatalog.SafetyStateMetrics)
         {
@@ -70,6 +71,7 @@ public partial class MainViewModel
         var alarmText = "检测到漏水";
         foreach (var d in _allDevices)
         {
+            if (IsDeletedDevice(d)) continue;
             if (d.Spec is not { } spec) continue;
             var matched = false;
             foreach (var metricKey in CardMetricsCatalog.SafetyStateMetrics)

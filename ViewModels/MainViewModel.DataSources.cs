@@ -54,6 +54,30 @@ public partial class MainViewModel
     /// <summary>两个开关任一打开就需要这份其他家庭设备池。</summary>
     private bool NeedAllHomesSources => DataBoardAllHomes || CameraWallAllHomes;
 
+    /// <summary>
+    /// 监控相关的设备池：当前家庭，加上开着「监控显示所有家庭」时拉进来的其他家庭设备。
+    /// 桌面监控卡、回看换台、告警与 AI 抓拍都用这一份，跨家庭口径保持一致。
+    /// </summary>
+    private IEnumerable<MijiaDevice> CameraSwitchPool
+        => CameraWallAllHomes && _extraSourceDevices.Count > 0
+            ? _allDevices.Concat(_extraSourceDevices)
+            : _allDevices;
+
+    /// <summary>
+    /// 监控候选里的那行弱色标注：本家庭只写房间，其他家庭在打开「监控显示所有家庭」时补上家庭名，
+    /// 一眼分出哪台是哪个家的。
+    /// </summary>
+    public string? CameraPickMeta(MijiaDevice camera)
+    {
+        var room = string.IsNullOrWhiteSpace(camera.RoomName) || camera.RoomName == "未分配房间"
+            ? ""
+            : camera.RoomName.Trim();
+        if (!CameraWallAllHomes || IsHomeDevice(camera))
+            return room.Length == 0 ? null : room;
+        var home = HomeLabelOf(camera);
+        return room.Length == 0 ? home : $"{home} · {room}";
+    }
+
     /// <summary>这台设备是不是当前家庭列表里的（用来区分额外加载的数据源，界面据此补家庭名）。</summary>
     private bool IsHomeDevice(MijiaDevice d) => _allDevices.Contains(d);
 
@@ -89,10 +113,12 @@ public partial class MainViewModel
                 _extraSourcesHomeId = "";
             }
             RaiseAllHomesSourcesChanged();
+            RefreshDesktopCameras();
             return;
         }
 
         RaiseAllHomesSourcesChanged();
+        RefreshDesktopCameras();
         _ = LoadAllHomesSourceDevicesAsync();
     }
 
@@ -115,6 +141,7 @@ public partial class MainViewModel
         _extraSourceDevices.Clear();
         _extraSourcesHomeId = "";
         RaiseAllHomesSourcesChanged();
+        RefreshDesktopCameras();
     }
 
     private async Task LoadAllHomesSourceDevicesAsync()
@@ -165,6 +192,7 @@ public partial class MainViewModel
                 _extraSourcesHomeId = homeId;
                 CameraHubRelay.Register(_allDevices.Concat(_extraSourceDevices));
                 RaiseAllHomesSourcesChanged();
+                RefreshDesktopCameras();
                 RefreshTrendCards();
                 Log(extras.Count == 0
                     ? "其他家庭没有可用的数据源设备"

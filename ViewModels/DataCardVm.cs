@@ -67,6 +67,7 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Temp => Geometry.Parse("M14,4 V14.6 A2.6,2.6 0 1 1 10,14.6 V4 A2,2 0 1 1 14,4"),
         DataCardCatalog.Hum => Geometry.Parse("M12,3 C12,3 17.5,9.4 17.5,13.8 A5.5,5.5 0 0 1 6.5,13.8 C6.5,9.4 12,3 12,3 Z"),
         DataCardCatalog.Power => Geometry.Parse("M13,2 L4,14 L11,14 L10,22 L19,10 L12,10 Z"),
+        DataCardCatalog.Grid => Geometry.Parse("M12,2.5 L7.5,21 M12,2.5 L16.5,21 M9.4,9 H14.6 M8.2,14.5 H15.8 M5,21 H19"),
         DataCardCatalog.Water => Geometry.Parse("M5.5,5 H18.5 L17.2,20 H6.8 Z M6.2,10.5 H17.8 M9,16.5 Q12,14.5 15,16.5"),
         DataCardCatalog.Gas => Geometry.Parse("M12,3 C12,3 7.4,8.5 7.4,12.8 A4.6,4.6 0 0 0 16.6,12.8 C16.6,8.5 12,3 12,3 Z M12,9.5 C12,9.5 10.1,11.9 10.1,14 A1.9,1.9 0 0 0 13.9,14 C13.9,11.9 12,9.5 12,9.5 Z"),
         DataCardCatalog.Tds => Geometry.Parse("M12,3 C12,3 17.5,9.4 17.5,13.8 A5.5,5.5 0 0 1 6.5,13.8 C6.5,9.4 12,3 12,3 Z M9.2,13.6 L11.2,15.6 L15,11.8"),
@@ -114,6 +115,7 @@ public partial class DataCardVm : DesktopZoneVm
             DataCardCatalog.Temp => "TrendTempBrush",
             DataCardCatalog.Hum => "TrendHumBrush",
             DataCardCatalog.Power => "TrendPowerBrush",
+            DataCardCatalog.Grid => "TrendGridBrush",
             DataCardCatalog.Water => "TrendWaterBrush",
             DataCardCatalog.Gas => "TrendGasBrush",
             DataCardCatalog.Tds => "TrendQualityBrush",
@@ -141,6 +143,7 @@ public partial class DataCardVm : DesktopZoneVm
             DataCardCatalog.Temp => "TrendTempFill",
             DataCardCatalog.Hum => "TrendHumFill",
             DataCardCatalog.Power => "TrendPowerFill",
+            DataCardCatalog.Grid => "TrendGridFill",
             DataCardCatalog.Water => "TrendWaterFill",
             DataCardCatalog.Gas => "TrendGasFill",
             DataCardCatalog.Tds => "TrendQualityFill",
@@ -166,6 +169,7 @@ public partial class DataCardVm : DesktopZoneVm
     public bool CanPickRange => _def.Key switch
     {
         DataCardCatalog.Power => Main.CanPickPowerRange,
+        DataCardCatalog.Grid => Main.CanPickGridRange,
         DataCardCatalog.Water => Main.CanPickWaterRange,
         DataCardCatalog.Gas => Main.CanPickGasRange,
         DataCardCatalog.Scale => Main.CanPickScaleRange,
@@ -175,6 +179,7 @@ public partial class DataCardVm : DesktopZoneVm
     public IReadOnlyList<OptionItem> RangeOptions => _def.Key switch
     {
         DataCardCatalog.Power => Main.PowerRangeOptions,
+        DataCardCatalog.Grid => Main.GridRangeOptions,
         DataCardCatalog.Water => Main.WaterRangeOptions,
         DataCardCatalog.Gas => Main.GasRangeOptions,
         DataCardCatalog.Scale => Main.ScaleRangeOptions,
@@ -186,6 +191,7 @@ public partial class DataCardVm : DesktopZoneVm
         get => _def.Key switch
         {
             DataCardCatalog.Power => Main.SelectedPowerRange,
+            DataCardCatalog.Grid => Main.SelectedGridRange,
             DataCardCatalog.Water => Main.SelectedWaterRange,
             DataCardCatalog.Gas => Main.SelectedGasRange,
             DataCardCatalog.Scale => Main.SelectedScaleRange,
@@ -197,6 +203,7 @@ public partial class DataCardVm : DesktopZoneVm
             switch (_def.Key)
             {
                 case DataCardCatalog.Power: Main.SelectedPowerRange = value; break;
+                case DataCardCatalog.Grid: Main.SelectedGridRange = value; break;
                 case DataCardCatalog.Water: Main.SelectedWaterRange = value; break;
                 case DataCardCatalog.Gas: Main.SelectedGasRange = value; break;
                 case DataCardCatalog.Scale: Main.SelectedScaleRange = value; break;
@@ -213,12 +220,18 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Gas => Main.CanPickGasSource,
         DataCardCatalog.Tds => Main.CanPickWaterQualitySource,
         DataCardCatalog.Scale => Main.CanPickScaleMember,
+        DataCardCatalog.Grid => Main.CanPickGridAccount,
         "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.CanPickSource ?? false,
         _ => false,
     };
 
     /// <summary>体重卡的成员下拉和首页一样显示成员备注；其余来源下拉只显示设备名。</summary>
     public bool SourceShowMeta => _def.Key == DataCardCatalog.Scale;
+
+    /// <summary>来源下拉的悬浮说明；电网卡这里选的是户号。</summary>
+    public string SourceTip => _def.Key == DataCardCatalog.Grid
+        ? "切换电网户号，和首页「数据看板」同步"
+        : "切换数据来源，和首页「数据看板」同步";
 
     /// <summary>每张卡是否多选：温湿度按设备叠加曲线，用电 / 用水 / 用气按设备叠加数值。</summary>
     public bool SourceMulti => _def.Key is DataCardCatalog.Temp or DataCardCatalog.Hum
@@ -255,6 +268,7 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Gas => Main.GasSources,
         DataCardCatalog.Tds => Main.WaterQualitySources,
         DataCardCatalog.Scale => Main.ScaleSources,
+        DataCardCatalog.Grid => Main.GridAccountOptions,
         "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.SourceOptions ?? Array.Empty<OptionItem>(),
         _ => Array.Empty<OptionItem>(),
     };
@@ -270,6 +284,7 @@ public partial class DataCardVm : DesktopZoneVm
             DataCardCatalog.Gas => Main.SelectedGasSource,
             DataCardCatalog.Tds => Main.SelectedWaterQualitySource,
             DataCardCatalog.Scale => Main.SelectedScaleMember,
+            DataCardCatalog.Grid => Main.SelectedGridAccountKey,
             "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.SelectedSource ?? "",
             _ => "",
         };
@@ -296,6 +311,7 @@ public partial class DataCardVm : DesktopZoneVm
                 case DataCardCatalog.Power: Main.SelectedPowerSource = value; break;
                 case DataCardCatalog.Water: Main.SelectedWaterSource = value; break;
                 case DataCardCatalog.Gas: Main.SelectedGasSource = value; break;
+                case DataCardCatalog.Grid: Main.SelectedGridAccountKey = value; break;
                 case DataCardCatalog.Tds: Main.SelectedWaterQualitySource = value; break;
                 case DataCardCatalog.Scale: Main.SelectedScaleMember = value; break;
                 case "pm25": case "pm10": case "hcho": case "tvoc": case "co2":
@@ -512,10 +528,13 @@ public partial class DataCardVm : DesktopZoneVm
 
     [ObservableProperty] private IReadOnlyList<string>? _xLabels;
 
-    /// <summary>体重按天称重（一格式 = 一天），用水 / 用气按小时，其余曲线 5 分钟一格。</summary>
+    /// <summary>逐柱配色：电网卡的柱子按用电程度分 5 档上色（和首页同一份）。</summary>
+    [ObservableProperty] private IReadOnlyList<IBrush?>? _barBrushes;
+
+    /// <summary>体重按天称重（一格式 = 一天），电网按天，用水 / 用气按小时，其余曲线 5 分钟一格。</summary>
     public double ChartTimeStep => _def.Key switch
     {
-        DataCardCatalog.Scale => 1440,
+        DataCardCatalog.Scale or DataCardCatalog.Grid => 1440,
         DataCardCatalog.Water or DataCardCatalog.Gas => 60,
         _ => 5,
     };
@@ -624,6 +643,7 @@ public partial class DataCardVm : DesktopZoneVm
         => name.StartsWith("Temp", StringComparison.Ordinal)
            || name.StartsWith("Hum", StringComparison.Ordinal)
            || name.StartsWith("Power", StringComparison.Ordinal)
+           || name.StartsWith("Grid", StringComparison.Ordinal)
            || name.StartsWith("Water", StringComparison.Ordinal)
            || name.StartsWith("Gas", StringComparison.Ordinal)
            || name.StartsWith("Scale", StringComparison.Ordinal)
@@ -633,7 +653,7 @@ public partial class DataCardVm : DesktopZoneVm
            || name is "IsTrendPreview" or "ShowEnvTrend" or "EnvTrendCaption"
                or "SelectedTempPrimary" or "SelectedHumPrimary"
                or "IsTempPreview" or "IsHumPreview" or "IsPowerPreview" or "IsWaterPreview"
-               or "IsGasPreview" or "IsQualityPreview" or "IsScalePreview";
+               or "IsGasPreview" or "IsQualityPreview" or "IsScalePreview" or "IsGridPreview";
 
     /// <summary>
     /// 大卡对应的指标家里有没有真设备：缺设备时首页铺示例数据，桌面这张也铺同一份，
@@ -644,6 +664,7 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Temp => m.IsTempPreview,
         DataCardCatalog.Hum => m.IsHumPreview,
         DataCardCatalog.Power => m.IsPowerPreview,
+        DataCardCatalog.Grid => m.IsGridPreview,
         DataCardCatalog.Water => m.IsWaterPreview,
         DataCardCatalog.Gas => m.IsGasPreview,
         DataCardCatalog.Tds => m.IsQualityPreview,
@@ -736,6 +757,24 @@ public partial class DataCardVm : DesktopZoneVm
                 HighlightIndex = m.PowerTrendFocus;
                 SetChart(m.PowerTrendSeries, m.ShowPowerChart, m.PowerTrendPlaceholder,
                     isBars: m.PowerIsBars, isDailyBars: m.PowerIsDailyBars);
+                break;
+
+            case DataCardCatalog.Grid:
+                HasValue = true;
+                TitleText = m.GridTitle;
+                CaptionText = "电网用电";
+                ValueText = m.GridTrendValue;
+                UnitText = "kWh（度）";
+                ChartUnit = m.GridChartUnit;
+                DeltaText = "";
+                HasDelta = false;
+                NoteText = m.GridTrendNow;
+                FootLeft = m.GridTrendRange;
+                HighlightIndex = m.GridTrendFocus;
+                SetChart(m.GridTrendSeries, m.ShowGridChart, m.GridTrendPlaceholder,
+                    isBars: true, isDailyBars: true);
+                XLabels = m.GridXLabels;
+                BarBrushes = m.GridBarBrushes;
                 break;
 
             case DataCardCatalog.Water:
@@ -857,6 +896,8 @@ public partial class DataCardVm : DesktopZoneVm
         Series = null;
         Lines = null;
         MarkedIndices = null;
+        XLabels = null;
+        BarBrushes = null;
         NoteText = "";
         DeltaText = "";
         HasDelta = false;
@@ -872,6 +913,8 @@ public partial class DataCardVm : DesktopZoneVm
     {
         Series = series;
         Lines = null;
+        XLabels = null;
+        BarBrushes = null;
         IsBars = isBars;
         IsDots = isDots;
         IsDailyBars = isDailyBars;

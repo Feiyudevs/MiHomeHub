@@ -204,6 +204,7 @@ public partial class MainWindow
             WireFloorPlanWorkspace();
             WirePageTopFade();
             ApplyPlatformCaptionButtons();
+            ApplyTitleBarCompact(UiScaleCanvas.Width);
             MiHomeHub.Services.DesktopLog.Write("[content] main content tree built");
             Dispatcher.UIThread.Post(() =>
             {
@@ -372,6 +373,12 @@ public partial class MainWindow
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!IsMainContentLoaded) return;
+        // 更新提示条占一大截标题栏：出现 / 收起都会改变整排能不能放下，按新阈值重新收放胶囊
+        if (e.PropertyName == nameof(MainViewModel.IsUpdateBannerVisible))
+        {
+            ApplyTitleBarCompact(UiScaleCanvas.Width);
+            return;
+        }
         // 入口被隐藏时顺带退出 3D 户型工作区，避免停在已隐藏入口打开的页面里
         if (e.PropertyName == nameof(MainViewModel.DeveloperMode) && Vm?.DeveloperEntriesVisible != true)
         {

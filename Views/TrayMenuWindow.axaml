@@ -136,14 +136,10 @@
                 </Transitions>
             </Setter>
         </Style>
-        <!-- 媒体骨架的转圈：托盘卡只有 ~216px 宽，底托和半环都收一档 -->
+        <!-- 媒体骨架的转圈底托：托盘卡只有 ~216px 宽，底托和半环都收一档 -->
         <Style Selector="Border.TraySpinnerBox">
             <Setter Property="Width" Value="38"/>
             <Setter Property="Height" Value="38"/>
-        </Style>
-        <Style Selector="Path.TraySpinner">
-            <Setter Property="Width" Value="24"/>
-            <Setter Property="Height" Value="24"/>
         </Style>
 
         <!-- ======== 监控卡（常用里的摄像头） ======== -->
@@ -1101,9 +1097,35 @@
                                                         <TextBlock Text="{Binding OfflineBadgeText}" />
                                                     </Border>
                                                 </Grid>
-                                                <TextBlock Classes="DevMeta" Text="{Binding RoomName}" FontSize="11"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           IsVisible="{Binding ShowCardRoom}" />
+                                                <Grid ColumnDefinitions="Auto,*" ToolTip.Tip="{Binding CardSubtitleTooltip}">
+                                                    <TextBlock Grid.Column="0" Classes="DevMeta" Text="{Binding RoomName}" FontSize="11"
+                                                               Margin="0,0,6,2" VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               IsVisible="{Binding ShowCardRoomText}" />
+                                                    <Border Grid.Column="0" CornerRadius="8" Padding="6,1.5" Margin="0,0,6,2"
+                                                            VerticalAlignment="Center"
+                                                            Background="{DynamicResource PurpleSoftBrush}"
+                                                            IsVisible="{Binding ShowThirdPartyBadge}"
+                                                            ToolTip.Tip="{Binding ThirdPartyTip}">
+                                                        <TextBlock Text="第三方" FontSize="9.5" FontWeight="Normal"
+                                                                   Foreground="{DynamicResource PurpleBrush}" />
+                                                    </Border>
+                                                    <ItemsControl Grid.Column="1" ItemsSource="{Binding CardMetricTags}"
+                                                                  VerticalAlignment="Center">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <WrapPanel />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="x:String">
+                                                                <Border Classes="MiniTag" Margin="0,0,4,2">
+                                                                    <TextBlock Classes="DevMeta" Text="{Binding}" FontSize="10.5" />
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </Grid>
                                             </StackPanel>
                                             <!-- 右列：有开关的画电源键（TwoWay 先翻状态，命令再下发） -->
                                             <Grid Grid.Column="2" MinWidth="32">
@@ -1303,9 +1325,16 @@
                                                         <TextBlock Text="{Binding OfflineBadgeText}" />
                                                     </Border>
                                                 </Grid>
-                                                <TextBlock Classes="DevMeta" Text="{Binding RoomName}"
-                                                           TextTrimming="CharacterEllipsis" MaxLines="1"
-                                                           IsVisible="{Binding ShowCardRoom}" />
+                                                <!-- 双列小卡一行只放得下一样：有读数就先给读数，房间让位（完整内容在悬停提示里） -->
+                                                <Grid ColumnDefinitions="Auto,*" ToolTip.Tip="{Binding CardSubtitleTooltip}">
+                                                    <TextBlock Grid.Column="0" Classes="DevMeta" Text="{Binding RoomName}"
+                                                               TextTrimming="CharacterEllipsis" MaxLines="1"
+                                                               VerticalAlignment="Center" Margin="0,0,4,1"
+                                                               IsVisible="{Binding ShowQuickCardRoom}" />
+                                                    <TextBlock Grid.Column="1" Classes="DevMeta" Text="{Binding MetricsText}"
+                                                               TextTrimming="CharacterEllipsis" MaxLines="1"
+                                                               VerticalAlignment="Center" Margin="0,0,0,1" />
+                                                </Grid>
                                             </StackPanel>
                                             <Grid Grid.Column="2" MinWidth="26">
                                                 <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
@@ -1456,10 +1485,9 @@
                         <!-- 转圈只在骨架真的显示时跑，收起后动画不能跟着常驻（无限动画会让合成器满帧空转） -->
                         <Border Classes="SkelSpinnerBox TraySpinnerBox"
                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        <Path Classes="SkelSpinner TraySpinner"
-                              Data="{StaticResource GeoSpinner}"
-                              Classes.run="{Binding TraySpeakerPending}"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <ctl:LoadingSpinner Size="24" IsRunning="{Binding TraySpeakerPending}"
+                                                 Stroke="{DynamicResource AccentBrush}"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Grid>
                 </Panel>
 

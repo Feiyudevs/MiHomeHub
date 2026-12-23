@@ -515,7 +515,14 @@ function addOpeningDetails(
 
   const category = (o.Category || '').toLowerCase();
   const isMain = category === 'maindoor' || (!category && o.Top >= 2.08);
-  const doorColor = isMain && darkMainDoor ? '#d7dfe8' : '#e8edf3';
+  // 门扇颜色跟着每扇门自己的 Tone 走（白 / 黑 / 棕 / 灰）；老方案没写 Tone 时，
+  // 黑色大门沿用 DarkMainDoor，其余和门白同色
+  const tone = (o.Tone || '').toLowerCase();
+  const doorColor = tone === 'black' ? '#1b1f25'
+    : tone === 'brown' ? '#c8a388'
+      : tone === 'gray' ? '#9aa0a8'
+        : tone === 'white' ? '#e8edf3'
+          : isMain && darkMainDoor ? '#1b1f25' : '#e8edf3';
   const doorMat = materials.door(doorColor);
 
   // 门洞补墙：关掉「显示门」时把洞口填成一段墙，视觉上就是一道完整的墙

@@ -44,3 +44,13 @@ public interface IUtilityDailyHistoryProvider
     Task<IReadOnlyList<UtilityDailyUsage>> FetchDailyMonthAsync(UtilityAccount account, ProviderSession session,
         DateOnly month, CancellationToken ct = default);
 }
+
+/// <summary>
+/// 支持按年补拉月度账单历史的适配器实现这个接口：
+/// 账单翻月跨到本地还没有数据的年份时按需补拉，不用每次刷新把所有年份都请求一遍。
+/// </summary>
+public interface IUtilityBillHistoryProvider
+{
+    Task<UtilityBillYear> FetchBillYearAsync(UtilityAccount account, ProviderSession session,
+        int year, CancellationToken ct = default);
+}

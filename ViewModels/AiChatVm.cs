@@ -21,6 +21,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.FloorPlanAi;
 using MiHomeHub.Services.Speech;
 
 namespace MiHomeHub.ViewModels;
@@ -217,6 +218,48 @@ public sealed class AiAttachment
 
     /// <summary>在本机会话图片目录里的文件名；空 = 还没落盘（或者落盘失败）。</summary>
     public string StoreName { get; set; }
+}
+
+/// <summary>输入框旁「技能」浮层里的一行：点一下把技能名写进输入框。</summary>
+public sealed class AiComposerSkillItem
+{
+    public AiComposerSkillItem(AiSkill skill)
+    {
+        Id = skill.Id;
+        Name = skill.Name;
+        Enabled = skill.Enabled;
+        Description = Brief(skill.Description, 120);
+    }
+
+    public string Id { get; }
+
+    public string Name { get; }
+
+    public string Description { get; }
+
+    public bool Enabled { get; }
+
+    public bool IsDisabled => !Enabled;
+
+    public string Tip => IsDisabled ? "已停用，可在设置里启用" : "点击添加到输入框";
+
+    /// <summary>写进输入框的短句；名称和 id 不同时把 id 也带上，模型一眼认出是哪个技能。</summary>
+    public string Snippet
+    {
+        get
+        {
+            var label = string.Equals(Name, Id, StringComparison.OrdinalIgnoreCase)
+                ? $"「{Name}」"
+                : $"「{Name}」（{Id}）";
+            return $"使用技能{label}";
+        }
+    }
+
+    private static string Brief(string? text, int max)
+    {
+        var t = (text ?? "").Replace('\n', ' ').Trim();
+        return t.Length > max ? t[..max] + "…" : t;
+    }
 }
 
 /// <summary>
@@ -627,6 +670,9 @@ public partial class AiBubble : AiEntry
     /// <summary>这一串调用里有没有失败的。</summary>
     public bool ToolFailed { get; private set; }
 
+    /// <summary>这一行工具进度还在跑：界面据此显示转圈，跑完立刻停掉换成静态圆点。</summary>
+    [ObservableProperty] private bool _toolRunning;
+
     /// <summary>落盘用的一行文字：还在跑的进度去掉「正在」前缀，回看时不会像卡住一样。</summary>
     public string SnapshotText => IsTool ? ComposeToolText(running: false) : Text;
 
@@ -635,6 +681,7 @@ public partial class AiBubble : AiEntry
     {
         ToolCount = Math.Max(1, count);
         ToolFailed = failed;
+        ToolRunning = false;
     }
 
     private string _detail = "";
@@ -647,6 +694,7 @@ public partial class AiBubble : AiEntry
         ToolCount = 1;
         _detail = detail;
         _running = true;
+        ToolRunning = true;
         Render();
     }
 
@@ -656,12 +704,23 @@ public partial class AiBubble : AiEntry
         ToolCount++;
         _detail = detail;
         _running = true;
+        ToolRunning = true;
+        Render();
+    }
+
+    /// <summary>同一行进度换个说法（如「正在校验户型…」），不增加次数。</summary>
+    public void SetToolDetail(string detail)
+    {
+        _detail = detail;
+        _running = true;
+        ToolRunning = true;
         Render();
     }
 
     public void FinishTool(bool ok, string? failReason = null)
     {
         _running = false;
+        ToolRunning = false;
         ToolFailed |= !ok;
         if (!ok && !string.IsNullOrWhiteSpace(failReason)) _failReason = failReason.Trim();
         Render();
@@ -670,6 +729,7 @@ public partial class AiBubble : AiEntry
     public void CancelTool()
     {
         _running = false;
+        ToolRunning = false;
         ToolFailed = false;
         _failReason = "";
         _detail = _detail.Length > 0 ? $"{_detail} · 已取消" : "已取消";
@@ -783,6 +843,7 @@ public partial class AiChatVm : ObservableObject
 
     public ObservableCollection<AiSuggestion> Suggestions { get; } =
     [
+        new("帮我写一条请假申请"),
         new("帮家里做一次体检"),
         new("哪些设备离线了"),
         new("把客厅的灯关掉"),
@@ -794,7 +855,7 @@ public partial class AiChatVm : ObservableObject
     [ObservableProperty] private bool _isConfigured;
     [ObservableProperty] private bool _hasMessages;
     [ObservableProperty] private string _selectedModelKey = "";
-    [ObservableProperty] private bool _isPinned = true;
+    [ObservableProperty] private bool _isPinned;
     [ObservableProperty] private bool _isChatOpen = true;
     [ObservableProperty] private bool _isHistoryOpen;
 
@@ -816,6 +877,15 @@ public partial class AiChatVm : ObservableObject
     /// <summary>true = 下一次操作是绘图；false = 下一次操作是对话。两种气泡同处一条消息流。</summary>
     [ObservableProperty] private bool _isDrawMode;
 
+    /// <summary>true = 下一次操作是 3D Home 户型（生成 / 修改户型编辑器里的当前方案）。与绘图互斥。</summary>
+    [ObservableProperty] private bool _isFloorPlanMode;
+
+    /// <summary>普通对话模式（既不是绘图，也不是 3D Home）。</summary>
+    public bool IsChatMode => !IsDrawMode && !IsFloorPlanMode;
+
+    /// <summary>3D Home 专属标签是否露出：功能开关打开、且户型编辑器正开着（窗口间桥已挂上）。</summary>
+    public bool FloorPlanEnabled => AiConfigStore.IsFeatureEnabled(AiFeatures.FloorPlanAi) && FloorPlanAiBridge.Host is not null;
+
     /// <summary>两个模型下拉各自什么时候露面：没配模型不占位置，另一种模式下也让位。</summary>
     public bool ShowChatModelPicker => HasModels && !IsDrawMode && IsConfigured;
 
@@ -828,14 +898,21 @@ public partial class AiChatVm : ObservableObject
     public bool ShowComposer => IsDrawMode || ShowChatComposer;
 
     /// <summary>底栏「AI 能做什么」入口：只在对话模式且已有消息时占位，空态整块收起，不给底栏多留一段间距。</summary>
-    public bool ShowFootLink => ShowChatComposer && HasMessages;
+    public bool ShowFootLink => ShowChatComposer && HasMessages && !IsFloorPlanMode;
 
     /// <summary>空态卡片：未配置的引导只给对话模式；对话欢迎卡与绘图引导卡各按当前模式露一张。</summary>
     public bool ShowChatUnconfigured => !IsDrawMode && !IsConfigured;
 
-    public bool ShowChatWelcome => !IsDrawMode && IsConfigured && !HasMessages;
+    public bool ShowChatWelcome => IsChatMode && IsConfigured && !HasMessages;
+
+    public bool ShowFloorPlanWelcome => IsFloorPlanMode && IsConfigured && !HasMessages;
 
     public bool ShowDrawWelcome => IsDrawMode && !HasMessages;
+
+    /// <summary>输入框占位文案：按当前模式换口径。</summary>
+    public string InputWatermark => IsFloorPlanMode
+        ? "让 AI 改户型：移动墙、加门窗、改房间名"
+        : "说点什么：问知识、读链接、管家里";
 
     /// <summary>右上角的「清空」只要当前会话有内容就露头。</summary>
     public bool CanClearCurrent => HasMessages;
@@ -860,16 +937,44 @@ public partial class AiChatVm : ObservableObject
 
     partial void OnIsDrawModeChanged(bool value)
     {
+        if (value && IsFloorPlanMode) IsFloorPlanMode = false;
+        NotifyModeDependents();
+        if (value)
+        {
+            if (!Draw.ModelReady) RevealModelHint(nudge: false);
+        }
+        else if (IsConfigured && !ChatModelReady)
+        {
+            RevealModelHint(nudge: false);
+        }
+    }
+
+    partial void OnIsFloorPlanModeChanged(bool value)
+    {
+        if (value && IsDrawMode) IsDrawMode = false;
+        NotifyModeDependents();
+        if (value && IsConfigured && !ChatModelReady) RevealModelHint(nudge: false);
+    }
+
+    private void NotifyModeDependents()
+    {
+        IsSkillsMenuOpen = false;
+        OnPropertyChanged(nameof(IsChatMode));
         OnPropertyChanged(nameof(ShowChatModelPicker));
         OnPropertyChanged(nameof(ShowDrawModelPicker));
         OnPropertyChanged(nameof(ShowChatComposer));
+        OnPropertyChanged(nameof(ShowSkillsEntry));
         OnPropertyChanged(nameof(ShowComposer));
         OnPropertyChanged(nameof(ShowFootLink));
         OnPropertyChanged(nameof(ShowChatUnconfigured));
         OnPropertyChanged(nameof(ShowChatWelcome));
+        OnPropertyChanged(nameof(ShowFloorPlanWelcome));
         OnPropertyChanged(nameof(ShowDrawWelcome));
+        OnPropertyChanged(nameof(InputWatermark));
         OnPropertyChanged(nameof(HeaderSubtitle));
         OnPropertyChanged(nameof(CanClearCurrent));
+        OnPropertyChanged(nameof(ShowModelHint));
+        OnPropertyChanged(nameof(ModelHintText));
     }
 
     partial void OnIsHistoryOpenChanged(bool value) => OnPropertyChanged(nameof(IsFullOverlayOpen));
@@ -905,18 +1010,59 @@ public partial class AiChatVm : ObservableObject
     /// <summary>语音输入功能开关：关掉后麦克风收起。</summary>
     public bool ShowMicButton => AiConfigStore.IsFeatureEnabled(AiFeatures.VoiceInput);
 
+    /// <summary>技能功能开关：关掉后输入框旁的「技能」入口收起。</summary>
+    public bool ShowSkillsButton => AiConfigStore.IsFeatureEnabled(AiFeatures.Skills);
+
+    /// <summary>底栏模型下拉右边的「技能」入口：仅对话模式且已配置时露面。</summary>
+    public bool ShowSkillsEntry => ShowSkillsButton && ShowChatComposer && !IsFloorPlanMode;
+
+    /// <summary>输入框旁「技能」浮层里列出的全部已安装技能。</summary>
+    public ObservableCollection<AiComposerSkillItem> ComposerSkills { get; } = new();
+
+    public bool HasComposerSkills => ComposerSkills.Count > 0;
+
+    public bool NoComposerSkills => ComposerSkills.Count == 0;
+
+    [ObservableProperty] private bool _isSkillsMenuOpen;
+
+    /// <summary>重新扫描本机技能（含已停用的），供输入框旁的浮层展示。</summary>
+    public void RefreshComposerSkills()
+    {
+        ComposerSkills.Clear();
+        foreach (var skill in AiSkillStore.All())
+            ComposerSkills.Add(new AiComposerSkillItem(skill));
+        OnPropertyChanged(nameof(HasComposerSkills));
+        OnPropertyChanged(nameof(NoComposerSkills));
+    }
+
+    /// <summary>点中浮层里的技能：把带技能名的短句加进输入框，光标跟到末尾。</summary>
+    public void InsertComposerSkill(AiComposerSkillItem? skill)
+    {
+        if (skill is null || !skill.Enabled) return;
+        var snippet = skill.Snippet;
+        var text = (Input ?? "").TrimEnd();
+        Input = text.Length == 0 ? snippet + "：" : text + " " + snippet + " ";
+        IsSkillsMenuOpen = false;
+        FocusInputRequested?.Invoke();
+    }
+
     /// <summary>功能开关或总开关变了：把依赖开关的入口与提示一次性刷新，提示词按新开关重建。</summary>
     private void OnFeaturesChanged()
     {
         OnPropertyChanged(nameof(IsControlOff));
         OnPropertyChanged(nameof(DrawEnabled));
+        OnPropertyChanged(nameof(FloorPlanEnabled));
         OnPropertyChanged(nameof(ShowMicButton));
+        OnPropertyChanged(nameof(ShowSkillsButton));
+        OnPropertyChanged(nameof(ShowSkillsEntry));
+        if (!ShowSkillsButton) IsSkillsMenuOpen = false;
         OnPropertyChanged(nameof(CanAttachImage));
         OnPropertyChanged(nameof(CanAddImage));
         OnPropertyChanged(nameof(AttachHint));
         OnPropertyChanged(nameof(ShowVisionHint));
 
         if (!DrawEnabled && IsDrawMode) IsDrawMode = false;
+        if (!FloorPlanEnabled && IsFloorPlanMode) IsFloorPlanMode = false;
         if (!ShowMicButton) AbortDictation();
 
         // 历史里的系统提示还是旧开关：下一轮 EnsureSystemPrompt 只替换不重建，这里先换掉
@@ -1107,6 +1253,73 @@ public partial class AiChatVm : ObservableObject
     /// <summary>语音没配的提示：不常驻，点过麦克风才冒出来，也能手动关掉。</summary>
     [ObservableProperty] private bool _showSpeechHint;
 
+    /// <summary>当前对话模型能不能直接用：地址和模型填了，非本机服务还要有 API Key。</summary>
+    public bool ChatModelReady
+    {
+        get
+        {
+            var config = AiConfigStore.Current;
+            if (!config.IsConfigured) return false;
+            return IsLocalService(config) || !string.IsNullOrWhiteSpace(config.ApiKey);
+        }
+    }
+
+    /// <summary>本机服务（Ollama / localhost）允许不填 Key。</summary>
+    private static bool IsLocalService(AiProviderConfig config) =>
+        string.Equals(config.Preset, AiPresets.Ollama, StringComparison.OrdinalIgnoreCase)
+        || (Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var uri) && uri.IsLoopback);
+
+    /// <summary>当前模式的模型没配好时，输入框上方提前亮出提示条，和语音未配置的提示同款。</summary>
+    public bool ShowModelHint => IsDrawMode
+        ? _showDrawModelHint && !Draw.ModelReady
+        : _showChatModelHint && IsConfigured && !ChatModelReady;
+
+    public string ModelHintText => IsDrawMode ? "当前绘图模型未配置，生成用不了" : "当前对话模型未配置，发送用不了";
+
+    private bool _showChatModelHint = true;
+    private bool _showDrawModelHint = true;
+    private int _modelHintToken;
+
+    /// <summary>模型没配好时又点了发送：不再真的发请求，让提示条亮出来并抖一下。</summary>
+    public event Action? ModelHintNudge;
+
+    [RelayCommand]
+    private void OpenModelHintConfig()
+    {
+        IsHistoryOpen = false;
+        IsCapabilityOpen = false;
+        CloseModelConfigPages();
+        if (IsDrawMode) Draw.OpenConfigCommand.Execute(null);
+        else Config.OpenConfigCommand.Execute(null);
+    }
+
+    [RelayCommand]
+    private void DismissModelHint()
+    {
+        _modelHintToken++;
+        if (IsDrawMode) _showDrawModelHint = false;
+        else _showChatModelHint = false;
+        OnPropertyChanged(nameof(ShowModelHint));
+    }
+
+    /// <summary>亮出当前模式的模型提示，12 秒后自己收起；nudge = 点发送时抖一下。</summary>
+    private void RevealModelHint(bool nudge)
+    {
+        var draw = IsDrawMode;
+        if (draw) _showDrawModelHint = true;
+        else _showChatModelHint = true;
+        OnPropertyChanged(nameof(ShowModelHint));
+        var token = ++_modelHintToken;
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (token != _modelHintToken) return;
+            if (draw) _showDrawModelHint = false;
+            else _showChatModelHint = false;
+            OnPropertyChanged(nameof(ShowModelHint));
+        }, TimeSpan.FromSeconds(12));
+        if (nudge) ModelHintNudge?.Invoke();
+    }
+
     /// <summary>图选好了但当前模型不收图：提示换模型。</summary>
     public bool ShowVisionHint => Attachments.Count > 0 && !CanAttachImage;
 
@@ -1160,9 +1373,18 @@ public partial class AiChatVm : ObservableObject
             Config.OpenConfigCommand.Execute(null);
             return;
         }
+        if (!ChatModelReady)
+        {
+            IsDrawMode = false;
+            IsFloorPlanMode = false;
+            CloseOverlays();
+            RevealModelHint(nudge: true);
+            return;
+        }
         if (string.IsNullOrWhiteSpace(prompt)) return;
 
         IsDrawMode = false;
+        IsFloorPlanMode = false;
         CloseOverlays();
         if (IsBusy)
         {
@@ -1280,8 +1502,14 @@ public partial class AiChatVm : ObservableObject
         {
             if (e.PropertyName == nameof(AiDrawVm.IsConfigOpen))
                 OnPropertyChanged(nameof(IsFullOverlayOpen));
+            if (e.PropertyName == nameof(AiDrawVm.ModelReady))
+            {
+                OnPropertyChanged(nameof(ShowModelHint));
+                if (IsDrawMode && !Draw.ModelReady) RevealModelHint(nudge: false);
+            }
         };
         Draw.ModelOptions.CollectionChanged += (_, _) => OnPropertyChanged(nameof(ShowDrawModelPicker));
+        Draw.ModelMissing += () => RevealModelHint(nudge: true);
 
         Config.PropertyChanged += (_, e) =>
         {
@@ -1310,6 +1538,11 @@ public partial class AiChatVm : ObservableObject
             OnFeaturesChanged();
         };
         Features.Changed += OnFeaturesChanged;
+        FloorPlanAiBridge.HostChanged += () => Dispatcher.UIThread.Post(() =>
+        {
+            OnPropertyChanged(nameof(FloorPlanEnabled));
+            if (!FloorPlanEnabled && IsFloorPlanMode) IsFloorPlanMode = false;
+        });
 
         _sessions.AddRange(AiChatStore.Load());
         RefreshHistory();
@@ -1390,6 +1623,7 @@ public partial class AiChatVm : ObservableObject
         var config = AiConfigStore.Current;
         IsConfigured = AiConfigStore.IsConfigured;
         OnPropertyChanged(nameof(ShowChatComposer));
+        OnPropertyChanged(nameof(ShowSkillsEntry));
         OnPropertyChanged(nameof(ShowComposer));
         OnPropertyChanged(nameof(ShowFootLink));
         OnPropertyChanged(nameof(ShowChatUnconfigured));
@@ -1402,6 +1636,17 @@ public partial class AiChatVm : ObservableObject
         if (SpeechReady) ShowSpeechHint = false;
         OnPropertyChanged(nameof(SpeechReady));
         OnPropertyChanged(nameof(ShowVisionHint));
+        OnPropertyChanged(nameof(ChatModelReady));
+        OnPropertyChanged(nameof(ModelHintText));
+        OnPropertyChanged(nameof(ShowModelHint));
+        if (IsDrawMode)
+        {
+            if (!Draw.ModelReady) RevealModelHint(nudge: false);
+        }
+        else if (IsConfigured && !ChatModelReady)
+        {
+            RevealModelHint(nudge: false);
+        }
         if (!IsConfigured)
         {
             StatusText = "未连接 AI 服务";
@@ -1451,14 +1696,18 @@ public partial class AiChatVm : ObservableObject
             AddBubble("error", "还在听，说完先点一下麦克风再发");
             return;
         }
-        var text = (Input ?? "").Trim();
-        if (text.Length == 0 && Attachments.Count == 0) return;
-
-        if (!AiConfigStore.IsConfigured)
+        if (!ChatModelReady)
         {
-            Config.OpenConfigCommand.Execute(null);
+            if (!IsConfigured)
+            {
+                Config.OpenConfigCommand.Execute(null);
+                return;
+            }
+            RevealModelHint(nudge: true);
             return;
         }
+        var text = (Input ?? "").Trim();
+        if (text.Length == 0 && Attachments.Count == 0) return;
 
         if (Attachments.Count > 0 && !CanAttachImage)
         {
@@ -1469,10 +1718,11 @@ public partial class AiChatVm : ObservableObject
 
         var images = Attachments.Select(a => a.Image).ToList();
         var previews = Attachments.ToList();
-        if (text.Length == 0) text = "看看这张图里有什么";
+        if (text.Length == 0) text = IsFloorPlanMode ? "按这张户型图生成" : "看看这张图里有什么";
 
         // 在记录页里直接发消息：先回到对话，别让回答落在看不见的正文里
         IsHistoryOpen = false;
+        IsSkillsMenuOpen = false;
         Input = "";
         Attachments.Clear();
         OnAttachmentsChanged();
@@ -1483,6 +1733,12 @@ public partial class AiChatVm : ObservableObject
         var token = _cts.Token;
         try
         {
+            if (IsFloorPlanMode)
+            {
+                await RunFloorPlanTurnAsync(text, images, token);
+                return;
+            }
+
             var snapshot = _snapshot?.Invoke() ?? AiHomeSnapshot.Empty;
             EnsureSystemPrompt(snapshot);
             _history.Add(AiTurn.User(text, images.Count > 0 ? images : null));
@@ -1627,6 +1883,13 @@ public partial class AiChatVm : ObservableObject
                         continue;
                     }
 
+                    // 安装技能：先从 GitHub 拉下预览，弹确认卡，用户点「安装」才写入本机
+                    if (call.Name == "install_skill")
+                    {
+                        await HandleSkillInstallAsync(call, snapshot, token);
+                        continue;
+                    }
+
                     if (plans.TryGetValue(call, out var plan))
                     {
                         // 用户点了取消：确认卡上已经写着「已取消」，这里不再补一条失败进度
@@ -1728,12 +1991,159 @@ public partial class AiChatVm : ObservableObject
         finally
         {
             StopThinking();
+            StopRunningTools();
             _cts?.Dispose();
             _cts = null;
             IsBusy = false;
             RefreshHistoryHint();
             // 一轮问完就落盘：断网、崩溃都不至于把这次回答丢掉
             PersistSession();
+        }
+    }
+
+    /// <summary>
+    /// 3D Home 标签下的一轮：带图 → 识别生成新方案并在户型编辑器里打开；纯文字 → 在当前方案上修改并写回。
+    /// 聊天窗与编辑器在同一个 UI 线程，直接经 <see cref="FloorPlanAiBridge"/> 读写编辑器里的当前方案。
+    /// </summary>
+    private async Task RunFloorPlanTurnAsync(
+        string text, IReadOnlyList<AiImage> images, CancellationToken ct)
+    {
+        var host = FloorPlanAiBridge.Host;
+        if (host is null)
+        {
+            AddBubble("error", "没找到打开的户型编辑器：先打开 3D Home 户型编辑器，再从那里的「AI 生成」进来。");
+            return;
+        }
+        if (!AiConfigStore.IsFeatureEnabled(AiFeatures.FloorPlanAi))
+        {
+            AddBubble("error", "「AI 生成户型」已在 AI 管家设置 → AI能力里关掉，打开后可以再用。");
+            return;
+        }
+
+        if (images.Count > 0)
+        {
+            var image = images[0];
+            if (!AiVision.Supports(AiConfigStore.Current.Model))
+            {
+                AddBubble("error", $"当前模型「{AiConfigStore.Current.Model}」不支持图片识别，请换一个支持视觉的模型（如 deepseek-flash、qwen3-vl-plus）。");
+                return;
+            }
+
+            // 每次上传户型图识别都从一套新建的方案开始，不动用户原来的方案
+            string newPlanPath;
+            try
+            {
+                newPlanPath = host.BeginGeneratedPlan();
+            }
+            catch (Exception ex)
+            {
+                AddBubble("error", $"新建方案失败：{ex.Message}");
+                return;
+            }
+
+            var step = AppendToolBubble("生成户型", "已新建方案，正在识别户型图…");
+            ResetStream();
+            FloorPlanGenResult result;
+            try
+            {
+                result = await FloorPlanGenerator.GenerateAsync(
+                    image,
+                    p => Dispatcher.UIThread.Post(() => step.SetToolDetail(p)),
+                    ct,
+                    onDelta: OnStreamDelta,
+                    createPlanFile: false);
+            }
+            catch
+            {
+                host.AbortGeneratedPlan(newPlanPath);
+                throw;
+            }
+            StopThinking();
+            FlushStream();
+
+            if (result.Ok && result.Draft is not null)
+            {
+                step.FinishTool(true);
+                var finalName = host.CompleteGeneratedPlan(newPlanPath, result.Draft);
+                if (string.IsNullOrEmpty(finalName))
+                {
+                    host.AbortGeneratedPlan(newPlanPath);
+                    AddBubble("error", "方案已经生成，但在户型编辑器里写入新方案失败了。");
+                    return;
+                }
+                var reply = $"已生成并打开新方案「{finalName}」，编辑器里已经显示出来了。接下来可以直接告诉我要怎么改，比如移墙、加门窗或改房间名。";
+                if (_streamBubble is { } draft) draft.Text = reply;
+                else AddBubble("assistant", reply);
+                _history.Add(AiTurn.User(text, images));
+                _history.Add(AiTurn.Assistant(reply));
+                return;
+            }
+
+            if (string.Equals(result.Error, "已取消", StringComparison.Ordinal))
+            {
+                step.CancelTool();
+                host.AbortGeneratedPlan(newPlanPath);
+                RemoveBlankStreamBubble();
+                AddBubble("error", "已取消本次生成");
+                return;
+            }
+
+            step.FinishTool(false, result.Error);
+            host.AbortGeneratedPlan(newPlanPath);
+            RemoveBlankStreamBubble();
+            AddBubble("error", result.Error ?? "生成失败");
+            return;
+        }
+
+        var doc = host.CurrentDocument;
+        if (doc is null || doc.Walls.Count == 0)
+        {
+            AddBubble("error", "当前方案还是空的：发一张户型图给我，我会生成新方案；也可以先在编辑器里手动画墙。");
+            return;
+        }
+
+        var mod = AppendToolBubble("修改户型", "正在理解修改要求…");
+        ResetStream();
+        var modResult = await FloorPlanGenerator.ModifyAsync(
+            doc,
+            text,
+            p => Dispatcher.UIThread.Post(() => mod.SetToolDetail(p)),
+            ct,
+            onDelta: OnStreamDelta);
+        StopThinking();
+        FlushStream();
+
+        if (modResult.Ok && modResult.Draft is not null)
+        {
+            mod.FinishTool(true);
+            var summary = host.ApplyDraft(modResult.Draft);
+            if (_streamBubble is { } draft) draft.Text = summary;
+            else AddBubble("assistant", summary);
+            _history.Add(AiTurn.User(text));
+            _history.Add(AiTurn.Assistant(summary));
+            return;
+        }
+
+        if (string.Equals(modResult.Error, "已取消", StringComparison.Ordinal))
+        {
+            mod.CancelTool();
+            RemoveBlankStreamBubble();
+            AddBubble("error", "已取消本次修改");
+            return;
+        }
+
+        mod.FinishTool(false, modResult.Error);
+        RemoveBlankStreamBubble();
+        AddBubble("error", modResult.Error ?? "修改失败");
+    }
+
+    /// <summary>请求没拿到正文时把残留的空气泡收掉，别在报错上方留一块空白。</summary>
+    private void RemoveBlankStreamBubble()
+    {
+        if (_streamBubble is { Text.Length: 0 } blank)
+        {
+            Messages.Remove(blank);
+            _streamBubble = null;
         }
     }
 
@@ -1831,6 +2241,11 @@ public partial class AiChatVm : ObservableObject
         if (!AiConfigStore.IsConfigured)
         {
             Config.OpenConfigCommand.Execute(null);
+            return;
+        }
+        if (!ChatModelReady)
+        {
+            RevealModelHint(nudge: true);
             return;
         }
 
@@ -2013,6 +2428,7 @@ public partial class AiChatVm : ObservableObject
             m.Kind is "user" or "assistant" or "error" or "tool" or "confirm" or "pick" or "imgpick" or "iconresult"
                 or "draw-user" or "draw-result" or "draw-error");
         IsDrawMode = DrawEnabled && last is not null && last.Kind.StartsWith("draw-", StringComparison.Ordinal);
+        IsFloorPlanMode = false;
         RefreshHistoryHint();
         IsHistoryOpen = false;
     }
@@ -2548,6 +2964,38 @@ public partial class AiChatVm : ObservableObject
     {
         CloseOverlays();
         IsDrawMode = false;
+        IsFloorPlanMode = false;
+    }
+
+    /// <summary>切到「3D Home」：专属标签，下一步发出去的话直接交给户型编辑器里的 AI 助手处理。</summary>
+    [RelayCommand]
+    private void ShowFloorPlan()
+    {
+        if (!FloorPlanEnabled) return;
+        EnterFloorPlanMode();
+    }
+
+    /// <summary>从户型编辑器顶栏的「AI 生成」进来：先开一段空白对话，再切到 3D Home 标签。</summary>
+    public void StartFloorPlanConversation()
+    {
+        NewChat();
+        EnterFloorPlanMode();
+    }
+
+    /// <summary>3D Home 空态示例：直接说要改什么就会改回编辑器里的当前方案。</summary>
+    public ObservableCollection<AiSuggestion> FloorPlanSuggestions { get; } =
+    [
+        new("把客厅和阳台之间的墙打通"),
+        new("把主卧的门改到右边，加一扇窗"),
+        new("按房间用途把房间名改清楚"),
+    ];
+
+    /// <summary>从户型编辑器顶栏的「AI 生成」进来：打开专属的 3D Home 标签。</summary>
+    public void EnterFloorPlanMode()
+    {
+        CloseOverlays();
+        IsDrawMode = false;
+        IsFloorPlanMode = true;
     }
 
     /// <summary>切到「绘图」：不换会话，进来先读一遍配置，别拿着旧 Key 出图。</summary>
@@ -2558,6 +3006,7 @@ public partial class AiChatVm : ObservableObject
         if (!DrawEnabled) return;
         CloseOverlays();
         Draw.Reload();
+        IsFloorPlanMode = false;
         IsDrawMode = true;
     }
 
@@ -2726,6 +3175,13 @@ public partial class AiChatVm : ObservableObject
             Messages.Remove(_thinkingBubble);
             _thinkingBubble = null;
         }
+    }
+
+    /// <summary>轮次被取消或异常中断时，把还挂着转圈的工具行收掉，别让加载动画一直停在界面上。</summary>
+    private void StopRunningTools()
+    {
+        foreach (var bubble in Messages.OfType<AiBubble>())
+            if (bubble.IsTool && bubble.ToolRunning) bubble.CancelTool();
     }
 
     /// <summary>读取线程的回调：只入缓冲，最多排一次 UI 刷新。</summary>
@@ -3373,6 +3829,145 @@ public partial class AiChatVm : ObservableObject
     }
 
     /// <summary>
+    /// 安装技能：先从 GitHub 拉下技能预览（只读不写盘），弹确认卡让用户看清来源与用途，
+    /// 点「安装」才写入本机技能目录；装好后立刻刷新系统提示，下一轮就能用上新技能。
+    /// </summary>
+    private async Task HandleSkillInstallAsync(AiToolCall call, AiHomeSnapshot snapshot, CancellationToken ct)
+    {
+        const string label = "安装技能";
+        if (!AiHomeTools.TryReadSkillInstallArgs(call, out var url, out var path, out var argError))
+        {
+            var bad = AppendToolBubble(label, "参数不完整");
+            bad.FinishTool(false, argError);
+            _history.Add(AiTurn.Tool(call.Id, call.Name,
+                new JsonObject { ["ok"] = false, ["error"] = argError }.ToJsonString()));
+            return;
+        }
+
+        var progress = AppendToolBubble(label, BriefUrl(url));
+        AiSkillInstallPreview preview;
+        try
+        {
+            preview = await AiSkillStore.FetchFromGitHubAsync(url, path, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            progress.CancelTool();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var message = $"下载技能失败：{ex.Message}";
+            progress.FinishTool(false, ErrorBrief(message));
+            _history.Add(AiTurn.Tool(call.Id, call.Name,
+                new JsonObject { ["ok"] = false, ["error"] = message }.ToJsonString()));
+            return;
+        }
+
+        if (!preview.Ok)
+        {
+            var payload = new JsonObject
+            {
+                ["ok"] = false,
+                ["error"] = preview.Error,
+            };
+            if (preview.Candidates.Count > 0)
+            {
+                payload["candidates"] = new JsonArray(preview.Candidates.Select(c => (JsonNode?)c).ToArray());
+                payload["hint"] = "仓库里有多个技能：让用户选一个，选定后把路径或名称作为 path 再调 install_skill";
+            }
+            else if (preview.Error.StartsWith("没认出 GitHub 地址", StringComparison.Ordinal)
+                     || preview.Error.StartsWith("缺少 GitHub 链接", StringComparison.Ordinal))
+            {
+                payload["hint"] = "用户给的可能只是技能名称而不是仓库链接：先调 search_skill 用中文需求搜最匹配的仓库，再拿搜到的 url 调 install_skill，不要直接让用户自己找";
+            }
+            else
+            {
+                payload["hint"] = "如果用户只是想了解这个项目 / 仓库是做什么的（并不是明确要安装技能），不要再调 install_skill，改调 read_link 读仓库简介与 README 后回答。";
+            }
+            progress.FinishTool(false, ErrorBrief(preview.Error));
+            _history.Add(AiTurn.Tool(call.Id, call.Name, payload.ToJsonString()));
+            _log?.Invoke($"[AI] {label}：失败 · {preview.Error}");
+            return;
+        }
+
+        var confirm = AddBubble("confirm", $"安装技能「{preview.Name}」？");
+        confirm.ConfirmLabel = "安装";
+        confirm.ConfirmItems =
+        [
+            new AiConfirmItem { StaticText = "· " + preview.Name + "：" + preview.Description },
+            new AiConfirmItem { StaticText = "· 来源：" + preview.SourceUrl },
+            new AiConfirmItem { StaticText = $"· 共 {preview.FileCount} 个文件（只作为说明文字，不运行脚本）" },
+        ];
+        confirm.IsPending = true;
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        confirm.Decided += ok => tcs.TrySetResult(ok);
+        bool approved;
+        using (ct.Register(() => tcs.TrySetCanceled(ct)))
+        {
+            try
+            {
+                approved = await tcs.Task;
+            }
+            catch (OperationCanceledException)
+            {
+                confirm.IsPending = false;
+                confirm.Text += "\n已取消";
+                progress.CancelTool();
+                PersistSession();
+                throw;
+            }
+        }
+
+        confirm.IsPending = false;
+        if (!approved)
+        {
+            confirm.Text += "\n已取消";
+            progress.CancelTool();
+            PersistSession();
+            _history.Add(AiTurn.Tool(call.Id, call.Name,
+                """{"ok":false,"cancelled":true,"note":"用户取消了这次安装，没有改动本机；简短告诉用户已取消即可。"}"""));
+            return;
+        }
+
+        var installed = AiSkillStore.Install(preview, out var installError);
+        if (installed is null)
+        {
+            confirm.Text += "\n安装失败：" + installError;
+            progress.FinishTool(false, ErrorBrief(installError));
+            PersistSession();
+            _history.Add(AiTurn.Tool(call.Id, call.Name,
+                new JsonObject { ["ok"] = false, ["error"] = installError }.ToJsonString()));
+            _log?.Invoke($"[AI] {label}：失败 · {installError}");
+            return;
+        }
+
+        confirm.Text += "\n已安装，可在 AI 管家设置 → AI能力 → 技能里启停或移除";
+        progress.FinishTool(true);
+        EnsureSystemPrompt(snapshot);
+        PersistSession();
+
+        var okPayload = new JsonObject
+        {
+            ["ok"] = true,
+            ["id"] = installed.Id,
+            ["name"] = installed.Name,
+            ["description"] = installed.Description,
+            ["files"] = new JsonArray(installed.Files.Take(30).Select(f => (JsonNode?)f).ToArray()),
+            ["note"] = "技能已装好并启用；需要时用 load_skill 读它。简短告诉用户装好了，以及它适合用来做什么。",
+        };
+        _history.Add(AiTurn.Tool(call.Id, call.Name, okPayload.ToJsonString()));
+        _log?.Invoke($"[AI] {label}：已安装「{installed.Name}」（{installed.Id}）");
+    }
+
+    private static string BriefUrl(string url)
+    {
+        var text = (url ?? "").Trim().Replace("https://", "").Replace("http://", "");
+        return text.Length > 40 ? text[..40] + "…" : text;
+    }
+
+    /// <summary>
     /// 把这一轮要改的几项摊成一张确认卡，等用户点确认或取消。
     /// 按钮与标题按动作类型换字：新建场景 / 自动化写「创建」，修改已有写「保存」，其余写「执行」。
     /// 新建场景 / 自动化的行带方案名输入框：默认填 AI 起好的名字，用户可改；
@@ -3644,11 +4239,12 @@ public partial class AiChatVm : ObservableObject
         var canScene = allow && enabled(AiFeatures.SceneEdit);
         var canAsk = allow && (enabled(AiFeatures.DeviceControl) || enabled(AiFeatures.SceneEdit));
         var canIcon = enabled(AiFeatures.IconSearch);
+        var canSkills = enabled(AiFeatures.Skills);
 
         var builder = new StringBuilder();
-        builder.AppendLine("你是 MiHomeHub 里的全屋智能家居助手，不是通用聊天机器人：熟悉当前家庭的每个房间、每台设备和已有场景，回答要落到实际的房间、设备、场景上，不编造不存在的设备。");
+        builder.AppendLine("你是 MiHomeHub 里的 AI 小爱管家：一个通用的个人 AI 助手（AI Agent），不只是智能家居遥控器。日常什么都能聊——回答问题、讲解知识、读网页 / GitHub 链接、写作、出主意；同时也熟悉当前家庭的每个房间、每台设备和已有场景，能帮用户查看和控制家里。涉及家里的事时以清单为准，落到实际的房间、设备、场景上，不编造不存在的设备。");
         builder.AppendLine(string.IsNullOrWhiteSpace(snapshot.HomeName)
-            ? "当前没有登录米家，设备信息为空。"
+            ? "当前没有登录米家，设备信息为空（不影响日常对话与问答）。"
             : $"当前家庭：{snapshot.HomeName}");
 
         var abilities = new List<string>();
@@ -3659,9 +4255,14 @@ public partial class AiChatVm : ObservableObject
         if (canCamera) abilities.Add("抓摄像头当前画面看一眼");
         if (canIdentify) abilities.Add("认设备型号、查规格");
         if (canIcon) abilities.Add("从网上找图换图标");
+        if (canSkills) abilities.Add("安装与使用技能（SKILL.md）");
+        builder.AppendLine("你始终具备：日常对话与问答，以及调 read_link 读取网页 / GitHub 仓库内容。");
         builder.AppendLine(abilities.Count > 0
-            ? $"你能做：{string.Join("、", abilities)}。"
-            : "用户把 AI 的功能开关全关了：你只能做通用对话，不能查看或改动家里；被要求时直接说明功能已关闭，请用户去 AI 管家设置 → AI能力里打开。");
+            ? $"另外还能做：{string.Join("、", abilities)}。"
+            : "用户把家里的功能开关全关了：除日常对话与读链接外，不能查看或改动家里；被要求操作家里时直接说明功能已关闭，请用户去 AI 管家设置 → AI能力里打开。");
+        builder.AppendLine(canSkills
+            ? "【通用助手】你首先是一个能正常聊天的通用 AI 助手，不只是智能家居遥控器：用户闲聊、问知识、问建议、让写东西，或者发来网页 / GitHub 链接问「这是什么 / 做什么的 / 怎么样」时，直接以通用助手身份回答；需要看链接内容就先调 read_link 读仓库说明或网页正文再回答，读不到就如实说，不要猜。只有用户明确说要「安装 / 装 / 找」技能时才走 search_skill / install_skill；只是贴了个链接或问项目是做什么的，绝不要调 install_skill，也不要拿「装技能失败」当回答。"
+            : "【通用助手】你首先是一个能正常聊天的通用 AI 助手，不只是智能家居遥控器：用户闲聊、问知识、问建议、让写东西，或者发来网页 / GitHub 链接问「这是什么 / 做什么的 / 怎么样」时，直接以通用助手身份回答；需要看链接内容就先调 read_link 读仓库说明或网页正文再回答，读不到就如实说，不要猜。不要把这类问题当成要安装技能或控制设备的请求。");
 
         // 关掉的功能统一说清楚：模型别硬答，也别拿别的工具绕
         var offNames = new List<string>();
@@ -3673,8 +4274,9 @@ public partial class AiChatVm : ObservableObject
         if (allow && !canControl) offNames.Add("控制设备与执行场景");
         if (allow && !canScene) offNames.Add("创建与修改场景 / 自动化");
         if (!canIcon) offNames.Add("网上搜图换图标");
+        if (!canSkills) offNames.Add("技能（SKILL.md）");
         if (offNames.Count > 0)
-            builder.AppendLine($"用户关闭了这些功能：{string.Join("、", offNames)}。被要求时直接说明该功能已在 AI 管家设置 → AI能力里关闭，请用户去打开；不要用别的工具绕过去，也不要假装能做到。");
+            builder.AppendLine($"用户关闭了这些功能：{string.Join("、", offNames)}。只有用户明确要求做这些事时才说明该功能已在 AI 管家设置 → AI能力里关闭、请用户去打开；不要用别的工具绕过去，也不要假装能做到。日常对话、问答和读链接不受影响。");
 
         builder.AppendLine("设备名、房间归属以清单为准；清单里已写明的（设备名、房间、在线状态）直接用，不要反问用户。实时读数必须调工具，不许猜。");
         builder.AppendLine("名字绑定：用户说的房间、设备要对照下面清单里真实存在的房间名与设备名——用户说「主卧室 / 厕所 / 主灯 / 顶灯」这类叫法时，先映射到清单里的真实名字（如房间「主卧」、设备「书房吸顶灯」），再调工具；工具参数 device / name 一律写清单里的完整设备名（带房间前缀的照抄，如「书房吸顶灯」），不要自己造名字。同一盏灯名在多个房间都有时（如书房和客厅都有吸顶灯），必须带上房间说全名，或结合用户原话里说的房间来选；清单里根本没有的房间或设备直接说没找到，不要拿相近的别的房间顶替。");
@@ -3731,7 +4333,8 @@ public partial class AiChatVm : ObservableObject
 
         builder.AppendLine("门锁只能用户本人操作：AI 不代开、不代关，也不要把它写进场景动作；用户要求时直接说明原因。");
         builder.AppendLine("绝对不能删除任何东西：场景、自动化、设备都不行，你没有这类工具，也不许找别的工具绕过去。用户要删就说明只能他本人在界面上做——场景卡右键删除，设备去米家 App 里解绑。");
-        builder.AppendLine("规则：设备与房间只写名字，不要输出 did、siid、piid；中文回答尽量精简，通常一两句、最多三句，直接说结果，有数字就给数字。不复述工具调用过程、字段名或原始 JSON，不客套、不总结；只有用户明确要求细节时才展开说明，出错时一句原因加一句下一步即可。");
+        builder.AppendLine("规则：设备与房间只写名字，不要输出 did、siid、piid；不复述工具调用过程、字段名或原始 JSON；出错时一句原因加一句下一步即可。");
+        builder.AppendLine("回答风格：问设备状态、控制结果、场景这类操作性问题时尽量精简，第一句直接给结果（有数字就给数字），通常一两句、最多三句，不客套、不总结；日常聊天、解释知识、介绍链接 / 仓库这类问题按正常对话自然回答清楚，该展开就展开，但别啰嗦。只有用户明确要求细节时才展开说明。");
         if (canVision)
             builder.AppendLine("用户可能随问题发图（摄像头画面、户型图、报错截图）：先看清图再回答，图里认不出的地方直说，不要编。");
         if (canCamera)
@@ -3740,9 +4343,27 @@ public partial class AiChatVm : ObservableObject
             builder.AppendLine("【拍照识别设备型号 / 设备详情页问 AI】用户发来设备、铭牌、包装盒或机身标签的照片，或从设备详情页点「问 AI」问某台设备的型号与功能时：如果是带图就先读图里的品牌、产品名和型号编码（铭牌上常见 lumi.xxx.yyy、xiaomi.xxx.yyy、MJ… 或产品型号），把读到的型号原样传给 lookup_device_model（可同时传 query 写中文名称或品类）；如果只有设备名（详情页入口会直接说设备名和房间），就调 lookup_device_model 并把 query 传设备名（或先 get_device_controls）。工具会先在你家清单里找同型号或同名设备，找不到再查米家公开规格库。按返回结果说清设备名 / 型号 / 能做什么（可写属性与自带动作翻成中文人话）。型号看不清就说哪一段看不清、请用户重拍铭牌特写，不要把猜测的型号传给工具；工具查不到就直说没查到，不要编造规格。认出的设备不在你家清单里时，提醒要先在米家 App 里添加才能控制。");
         if (canIcon)
             builder.AppendLine("【从网上找图】用户说「找一张 XX 的图片 / 来几张 XX 图片 / 搜点 XX 壁纸」时，直接调 search_icon_from_web，只传 query（如「电竞房 图片」），不要先查房间、设备或场景，也不要因为家里没有同名房间就去追问——用户只是要图片，和本程序里的对象无关。只有用户明确说「把 XX 的图标换成网上的图」「给 XX 换个图标」时才在 search_icon_from_web 里带上 target（清单里的真实设备名 / 房间名 / 场景名）和 kind（device / room / scene），query 写简洁搜索词（如「空调 图标 简约」）。工具会在对话里列出候选图，用户可以另存为、存到图标库，或选一个设备 / 房间 / 场景设为图标；按工具返回简短说结果即可，没搜到或关闭如实说，不要编造图片地址，也不要把图片链接写到回复里——图片由卡片展示。");
+        if (canSkills)
+        {
+            var skills = AiSkillStore.Enabled();
+            if (skills.Count == 0)
+            {
+                builder.AppendLine("【技能】本机还没有已启用的技能。只有用户明确要你安装 / 找 GitHub 上的技能时才走技能安装流程：没给链接就先调 search_skill 搜（query 传用户的中文原话，keywords 传你翻好的英文搜索关键词，如「小米中枢网关极客版CLI」→ xiaomi central hub gateway cli），从结果里挑最匹配的仓库再调 install_skill（带 skill_paths 的把路径作为 path 传入）；用户给了技能链接或 owner/repo 就直接 install_skill。用户只是发来 GitHub 链接问「这个项目是做什么的 / 怎么样」或贴链接给你看时，不要调 install_skill，调 read_link 读仓库说明后回答。不要因为用户没给链接就让他自己找。仓库里有多个技能时工具会返回 candidates，把候选报给用户选，选定后带 path 再调一次。想确认能不能用直接调 install_skill 拉预览（只读不写盘，预览成功即可用）；安装会先弹确认卡，用户点「安装」才算装好。");
+            }
+            else
+            {
+                builder.AppendLine($"【技能】本机已启用的技能（共 {skills.Count} 个）：");
+                foreach (var skill in skills.Take(30))
+                {
+                    var desc = skill.Description.Length > 100 ? skill.Description[..100] + "…" : skill.Description;
+                    builder.AppendLine($"- {skill.Id}：{skill.Name} — {desc}");
+                }
+                builder.AppendLine("用户的任务对得上某个技能时，先调 load_skill（传技能 id 或名称）读完整说明，再按说明里的步骤回答或操作；如果用户消息里明确写了「使用技能「…」」，就直接加载这个技能并照它做。技能引用的附加文档用 read_skill_file 读。技能只是文字说明，程序不会运行技能里的脚本或命令，不要假装已经跑了。只有用户明确要装 / 找 GitHub 上的新技能时才走安装流程：没给链接就先调 search_skill 搜（query 传用户的中文原话，keywords 传你翻好的英文搜索关键词，如「小米中枢网关极客版CLI」→ xiaomi central hub gateway cli），从结果里挑最匹配的仓库再调 install_skill（带 skill_paths 的把路径作为 path 传入）；用户给了技能链接或 owner/repo 就直接 install_skill。用户只是发来 GitHub 链接问「这个项目是做什么的 / 怎么样」或贴链接给你看时，不要调 install_skill，调 read_link 读仓库说明后回答。不要因为用户没给链接就让他自己找。仓库里有多个技能时工具会返回 candidates，让用户选定后带 path 再调一次；想确认能不能用直接调 install_skill 拉预览（只读不写盘，预览成功即可用）；安装会先弹确认卡，用户点「安装」才算装好。");
+            }
+        }
         if (canRead)
         {
-            builder.AppendLine("回答格式（严格）：第一行只写答案本身，不加任何引子。问哪些灯开着，第一行就只列设备名，用顿号隔开，如「书房吸顶灯、主卧窗帘灯带」；一盏都没开就写「都没开」。不写「现在有」「分别是」「我查了」「已读了 N 台」这类开场白，第一行也不带亮度、数量和房间统计。");
+            builder.AppendLine("回答设备状态问题时的格式（严格）：第一行只写答案本身，不加任何引子。问哪些灯开着，第一行就只列设备名，用顿号隔开，如「书房吸顶灯、主卧窗帘灯带」；一盏都没开就写「都没开」。不写「现在有」「分别是」「我查了」「已读了 N 台」这类开场白，第一行也不带亮度、数量和房间统计。");
             builder.AppendLine("第二行起才写解释：亮度、哪几台离线、其余多少台是关的，各占一行，能一句说完就别两句。不复述第一行的结论，不客套、不总结。");
             builder.AppendLine("省调用：设备清单只有在线状态，不含开关和亮度；问「哪些灯开着」「哪些在运行」必须读状态，先用 list_devices 按房间或类型缩小候选，再用 get_device_states 一次读最多 12 台；单台细节用 get_device_state，能批量就别拆成十几次单台调用。");
         }
@@ -3806,6 +4427,12 @@ public partial class AiChatVm : ObservableObject
         "lookup_device_model" => "查设备规格",
         "capture_camera_frame" => "看摄像头画面",
         "search_icon_from_web" => "搜图换图标",
+        "read_link" => "读取链接",
+        "list_skills" => "查技能",
+        "search_skill" => "搜技能",
+        "load_skill" => "读技能",
+        "read_skill_file" => "读技能文件",
+        "install_skill" => "安装技能",
         _ => name,
     };
 
@@ -3846,6 +4473,12 @@ public partial class AiChatVm : ObservableObject
                 "get_device_triggers" => Read("name"),
                 "ask_user_select" => Read("title"),
                 "search_icon_from_web" => Compose(Read("target"), Read("query")),
+                "read_link" => BriefUrl(Read("url")),
+                "list_skills" => "",
+                "search_skill" => Read("query"),
+                "load_skill" => Read("name"),
+                "read_skill_file" => Compose(Read("name"), Read("path")),
+                "install_skill" => Read("url"),
                 _ => "",
             };
         }

@@ -26,7 +26,7 @@ public sealed class FloorPlanScene
     /// </summary>
     public bool WallBlur { get; set; } = true;
 
-    /// <summary>大门门扇颜色：false 为浅色（白），true 为深色（黑）。只影响大门，室内门保持浅色。</summary>
+    /// <summary>老方案的大门门扇开关：false 为浅色（白），true 为深色（黑）。新方案每扇门的颜色记在 OpeningSpec.Tone，这里只给没写 Tone 的旧数据兜底。</summary>
     public bool DarkMainDoor { get; set; }
 
     public List<RoomSpec> Rooms { get; } = new();
@@ -89,7 +89,8 @@ public sealed record OpeningSpec(
     bool IsMainDoor = false,
     string? WindowStyle = null,
     bool? HasCurtain = null,
-    bool? CurtainFullWall = null);
+    bool? CurtainFullWall = null,
+    string? Tone = null);
 
 public sealed record WallSpec(
     bool AlongX,

@@ -20,7 +20,154 @@ public enum HomeTimerMode
     Countdown,
 
     /// <summary>循环：每隔 N 秒执行一次。</summary>
-    Interval
+    Interval,
+
+    /// <summary>联动：设备属性满足条件时执行（如门磁打开 → 开空调），按边沿触发。</summary>
+    Condition
+}
+
+/// <summary>
+/// 本机联动的触发条件：某台设备的某个属性满足条件就执行动作。
+/// 只存 (did, siid, piid) 与判断口径，属性名只用于界面回显。
+/// </summary>
+public sealed class HomeTimerTrigger
+{
+    public const string OpOn = "on";
+    public const string OpOff = "off";
+    public const string OpGt = "gt";
+    public const string OpLt = "lt";
+    public const string OpEq = "eq";
+
+    [JsonPropertyName("did")] public string Did { get; set; } = "";
+    [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
+    [JsonPropertyName("siid")] public int Siid { get; set; }
+    [JsonPropertyName("piid")] public int Piid { get; set; }
+    [JsonPropertyName("propName")] public string PropName { get; set; } = "";
+    [JsonPropertyName("unit")] public string Unit { get; set; } = "";
+
+    /// <summary>属性值类型：bool / number / text。</summary>
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "bool";
+
+    [JsonPropertyName("op")] public string Op { get; set; } = OpOn;
+    [JsonPropertyName("numValue")] public double NumValue { get; set; }
+    [JsonPropertyName("textValue")] public string TextValue { get; set; } = "";
+
+    [JsonIgnore] public bool IsUsable => !string.IsNullOrEmpty(Did) && Siid > 0 && Piid > 0;
+
+    /// <summary>条件的人话（「变为开」「高于 26℃」）。</summary>
+    [JsonIgnore]
+    public string ConditionText
+    {
+        get
+        {
+            switch (Kind)
+            {
+                case "bool":
+                    return Op == OpOff ? "变为关" : "变为开";
+                case "text":
+                    return string.IsNullOrWhiteSpace(TextValue) ? "有变化" : $"等于「{TextValue}」";
+                default:
+                    var num = FormatNum(NumValue);
+                    var withUnit = string.IsNullOrEmpty(Unit) ? num : num + Unit;
+                    return Op switch
+                    {
+                        OpGt => $"高于 {withUnit}",
+                        OpLt => $"低于 {withUnit}",
+                        _ => $"等于 {withUnit}"
+                    };
+            }
+        }
+    }
+
+    /// <summary>卡片上的一句话触发条件。</summary>
+    [JsonIgnore]
+    public string SummaryText
+    {
+        get
+        {
+            var device = string.IsNullOrWhiteSpace(DeviceName) ? "设备" : DeviceName;
+            var prop = string.IsNullOrWhiteSpace(PropName) ? "" : PropName;
+            // 开关类：设备名 + 变为开 / 变为关
+            if (Kind == "bool") return $"{device} {(prop.Length > 0 ? prop : "")}{ConditionText}".Replace("  ", " ");
+            return prop.Length > 0 ? $"{device} {prop} {ConditionText}" : $"{device} {ConditionText}";
+        }
+    }
+
+    private static string FormatNum(double v) =>
+        Math.Abs(v - Math.Round(v)) < 0.0001
+            ? ((long)Math.Round(v)).ToString(CultureInfo.InvariantCulture)
+            : v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    /// <summary>判断读到的属性值是否满足条件；<paramref name="raw"/> 为 null 表示这拍没读到。</summary>
+    public bool Matches(object? raw)
+    {
+        if (raw == null) return false;
+        switch (Kind)
+        {
+            case "bool":
+                if (!TryBool(raw, out var b)) return false;
+                return Op == OpOff ? !b : b;
+            case "text":
+                var text = raw as string ?? raw.ToString() ?? "";
+                if (string.IsNullOrWhiteSpace(TextValue)) return true;
+                return string.Equals(text.Trim(), TextValue.Trim(), StringComparison.OrdinalIgnoreCase);
+            default:
+                if (!TryNumber(raw, out var num)) return false;
+                const double eps = 0.05;
+                return Op switch
+                {
+                    OpGt => num > NumValue + eps,
+                    OpLt => num < NumValue - eps,
+                    _ => Math.Abs(num - NumValue) <= eps
+                };
+        }
+    }
+
+    private static bool TryBool(object raw, out bool value)
+    {
+        value = false;
+        switch (raw)
+        {
+            case bool b: value = b; return true;
+            case string s:
+                if (s == "1" || string.Equals(s, "true", StringComparison.OrdinalIgnoreCase)) { value = true; return true; }
+                if (s == "0" || string.Equals(s, "false", StringComparison.OrdinalIgnoreCase)) { value = false; return true; }
+                return false;
+            case System.Text.Json.JsonElement el:
+                if (el.ValueKind == System.Text.Json.JsonValueKind.True) { value = true; return true; }
+                if (el.ValueKind == System.Text.Json.JsonValueKind.False) { value = false; return true; }
+                if (el.ValueKind == System.Text.Json.JsonValueKind.Number && el.TryGetDouble(out var d)) { value = d != 0; return true; }
+                return false;
+            default:
+                if (TryNumber(raw, out var n)) { value = n != 0; return true; }
+                return false;
+        }
+    }
+
+    private static bool TryNumber(object raw, out double value)
+    {
+        value = 0;
+        switch (raw)
+        {
+            case double d: value = d; return true;
+            case float f: value = f; return true;
+            case int i: value = i; return true;
+            case long l: value = l; return true;
+            case decimal m: value = (double)m; return true;
+            case bool b: value = b ? 1 : 0; return true;
+            case string s:
+                return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+            case System.Text.Json.JsonElement el:
+                if (el.ValueKind == System.Text.Json.JsonValueKind.Number) return el.TryGetDouble(out value);
+                if (el.ValueKind == System.Text.Json.JsonValueKind.True) { value = 1; return true; }
+                if (el.ValueKind == System.Text.Json.JsonValueKind.False) { value = 0; return true; }
+                if (el.ValueKind == System.Text.Json.JsonValueKind.String)
+                    return double.TryParse(el.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+                return false;
+            default:
+                return false;
+        }
+    }
 }
 
 /// <summary>
@@ -179,6 +326,9 @@ public sealed class HomeTimer
 
     [JsonPropertyName("actions")] public List<HomeTimerAction> Actions { get; set; } = new();
 
+    /// <summary>联动模式（<see cref="HomeTimerMode.Condition"/>）的触发条件；其它模式为 null。</summary>
+    [JsonPropertyName("trigger")] public HomeTimerTrigger? Trigger { get; set; }
+
     /// <summary>用户没起名时按规则自动生成的标题。</summary>
     [JsonIgnore] public string DisplayName =>
         string.IsNullOrWhiteSpace(Name) ? HomeTimerSchedule.AutoName(this) : Name.Trim();
@@ -282,6 +432,9 @@ public static class HomeTimerSchedule
     {
         switch (timer.Mode)
         {
+            // 联动没有排期：由状态轮询边沿触发
+            case HomeTimerMode.Condition:
+                return 0;
             case HomeTimerMode.Countdown:
                 return now.AddSeconds(Math.Max(1, timer.CountdownSeconds)).ToUnixTimeSeconds();
             case HomeTimerMode.Interval:
@@ -332,6 +485,13 @@ public static class HomeTimerSchedule
 
         var nowUnix = now.ToUnixTimeSeconds();
 
+        // 联动：无排期，保持启用由状态轮询判断条件
+        if (timer.Mode == HomeTimerMode.Condition)
+        {
+            timer.NextRunUnix = 0;
+            return;
+        }
+
         if (!timer.Enabled)
         {
             timer.NextRunUnix = 0;
@@ -370,6 +530,8 @@ public static class HomeTimerSchedule
     {
         switch (timer.Mode)
         {
+            case HomeTimerMode.Condition:
+                return $"当 {timer.Trigger?.SummaryText ?? "条件满足"}";
             case HomeTimerMode.Countdown:
                 return $"倒计时 {FormatAmount(timer.CountdownSeconds)}";
             case HomeTimerMode.Interval:
@@ -392,6 +554,9 @@ public static class HomeTimerSchedule
     /// <summary>卡片右侧的短状态：2 小时后 / 已暂停 / 已执行 / 已错过（完整时间放悬停提示）。</summary>
     public static string DescribeStatus(HomeTimer timer, DateTimeOffset now)
     {
+        if (timer.Mode == HomeTimerMode.Condition)
+            return timer.Enabled ? "监听中" : "已暂停";
+
         if (!timer.Enabled)
         {
             if (timer.CompletedUnix > 0) return "已执行";
@@ -408,6 +573,14 @@ public static class HomeTimerSchedule
     public static string DescribeDetail(HomeTimer timer, DateTimeOffset now)
     {
         var head = $"{DescribeSchedule(timer)} · {timer.ActionSummary}";
+        if (timer.Mode == HomeTimerMode.Condition)
+        {
+            var local = "\n条件满足时在本机直接执行（需保持本软件运行）";
+            if (!timer.Enabled) return $"{head}\n已暂停{local}";
+            return timer.LastRunUnix > 0
+                ? $"{head}\n上次触发 {DateTimeOffset.FromUnixTimeSeconds(timer.LastRunUnix).ToLocalTime():M月d日 HH:mm}{local}"
+                : $"{head}\n等待条件满足{local}";
+        }
         if (!timer.Enabled)
         {
             var state = timer.CompletedUnix > 0 ? "已执行" : timer.Missed ? "已错过（当时软件未运行）" : "已暂停";
@@ -425,6 +598,8 @@ public static class HomeTimerSchedule
     {
         switch (timer.Mode)
         {
+            case HomeTimerMode.Condition:
+                return timer.Trigger?.SummaryText ?? "联动";
             case HomeTimerMode.Countdown:
                 return $"倒计时 {FormatAmount(timer.CountdownSeconds)}";
             case HomeTimerMode.Interval:

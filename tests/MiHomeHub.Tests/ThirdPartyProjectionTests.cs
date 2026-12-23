@@ -54,6 +54,8 @@ public class ThirdPartyProjectionTests
     [InlineData("gree", "格力")]
     [InlineData("midea", "美的")]
     [InlineData("roborock", "石头")]
+    [InlineData("tuya", "涂鸦")]
+    [InlineData("haier", "海尔")]
     public void BrandLabel_MapsToChineseName(string brand, string expected)
     {
         Assert.Equal(expected, ThirdPartyProjection.BrandLabel(brand));
@@ -94,7 +96,16 @@ public class ThirdPartyProjectionTests
     [InlineData("washer", "支持：开关 · 启动 / 暂停 · 按参数启动（试验）· 状态与剩余时间回读")]
     [InlineData("dryer", "支持：开关 · 启动 / 暂停 · 按参数启动（试验）· 状态与剩余时间回读")]
     [InlineData("oven", "支持：开关 · 模式 / 温度 / 时长开火 · 状态与腔温回读")]
+    [InlineData("refrigerator", "支持：冷藏 / 冷冻温度 · 门状态 · 能耗回读（只读）")]
+    [InlineData("water-heater", "支持：仅识别品类（暂未接入状态读取）")]
+    [InlineData("range-hood", "支持：仅识别品类（暂未接入状态读取）")]
+    [InlineData("robot-vacuum", "支持：仅识别品类（暂未接入状态读取）")]
+    [InlineData("midea-device", "支持：仅识别品类（暂未接入状态读取）")]
+    [InlineData("washing-machine", "支持：仅识别品类（暂未接入状态读取）")]
+    [InlineData("mower", "支持：仅识别品类（暂未接入状态读取）")]
+    [InlineData("roborock-device", "支持：仅识别品类（暂未接入状态读取）")]
     [InlineData("vacuum", "")]
+    [InlineData("mopping-machine", "支持：状态 · 电量回读（云端）")]
     [InlineData("", "")]
     public void ProtocolCapabilityText_CoversEveryThirdPartyCategory(string category, string expected)
     {

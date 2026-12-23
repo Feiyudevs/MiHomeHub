@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
@@ -100,8 +101,64 @@ public partial class AiChatWindow : SurfaceWindow
         HistPage.ClearValue(Border.BackgroundProperty);
     }
 
+    // 毛玻璃主题：输入框旁的「技能」浮层同样先抓屏、再切块糊成底（Popup 在独立 HWND 里，不能靠窗口级模糊）
+    private ScreenFrost.Shot? _skillsFrostShot;
+
+    private void GrabSkillsFrost()
+    {
+        _skillsFrostShot = null;
+        if (!ThemeStore.Glass) return;
+        if (!ScreenFrost.Available)
+        {
+            SkillsCard.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+            return;
+        }
+        // 露面前先垫实心底，避免贴图算好之前透出一帧透明板
+        SkillsCard.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+        var scale = RenderScaling;
+        var origin = SkillsButton.PointToScreen(new Point(0, 0));
+        // 浮层贴按钮上方展开（宽 310、最高约 300 DIP）：四周多留一圈余量，贴屏幕边也能切到足够像素
+        const double padLeft = 24;
+        const double width = 310 + padLeft * 2;
+        const double verticalSpan = 380;
+        _skillsFrostShot = ScreenFrost.Grab(new PixelRect(
+            (int)Math.Round(origin.X - padLeft * scale),
+            (int)Math.Round(origin.Y - verticalSpan * scale),
+            (int)Math.Round(width * scale),
+            (int)Math.Round(verticalSpan * scale)));
+    }
+
+    private void QueueSkillsFrost(int tries = 0)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ThemeStore.Glass || !_vm.IsSkillsMenuOpen) return;
+            if (SkillsCard.Bounds.Width < 2 || SkillsCard.Bounds.Height < 2)
+            {
+                if (tries < 4) QueueSkillsFrost(tries + 1);
+                return;
+            }
+            if (_skillsFrostShot is null)
+            {
+                SkillsCard.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+                return;
+            }
+            var brush = ScreenFrost.Slice(_skillsFrostShot, SkillsCard, dim: 0.42,
+                tint: Color.FromRgb(0x0F, 0x14, 0x22));
+            SkillsCard.Background = (IBrush?)brush ?? new SolidColorBrush(ScreenFrost.SolidFallback);
+        }, DispatcherPriority.Render);
+    }
+
+    private void ClearSkillsFrost()
+    {
+        _skillsFrostShot = null;
+        SkillsCard.ClearValue(Border.BackgroundProperty);
+    }
+
     private void OnThemeStoreChanged()
     {
+        if (_vm.IsSkillsMenuOpen) _vm.IsSkillsMenuOpen = false;
+        ClearSkillsFrost();
         if (ThemeStore.Glass) return;
         ClearHistoryFrost();
     }
@@ -109,6 +166,13 @@ public partial class AiChatWindow : SurfaceWindow
     public AiChatWindow(AiChatVm vm)
     {
         InitializeComponent();
+        SkillsPopup.PlacementTarget = SkillsButton;
+        SkillsPopup.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Popup.IsOpenProperty && e.NewValue is true) GrabSkillsFrost();
+        };
+        SkillsPopup.Opened += (_, _) => QueueSkillsFrost();
+        SkillsPopup.Closed += (_, _) => ClearSkillsFrost();
         FollowGlassTheme();
         _vm = vm;
         DataContext = vm;
@@ -117,12 +181,15 @@ public partial class AiChatWindow : SurfaceWindow
         LightboxImage.RenderTransform = _lightboxTransform;
 
         // 要在首次 Show 前套上图标：任务栏按钮建好后再换会留下空白
-        WindowIconHelper.Apply(this);
+        // 只套图标，不走 WindowIconHelper 的 ShowInTaskbar 延迟放行：那套会让已显示的窗口 hide/show 一次，
+        // 打开时整窗闪一下；本窗一直在任务栏里，图标在首次显示时就已经就位
+        Icon = WindowIconHelper.AppIcon;
         vm.Messages.CollectionChanged += OnMessagesChanged;
         vm.Streamed += ScrollToEnd;
         vm.CloseRequested += Close;
         vm.SpeechHintNudge += OnSpeechHintNudge;
         vm.VisionHintNudge += OnVisionHintNudge;
+        vm.ModelHintNudge += OnModelHintNudge;
         vm.FocusInputRequested += OnFocusInputRequested;
         vm.Draw.SaveAsRequested += OnDrawSaveAs;
         vm.ImagePreviewRequested += OnIconImagePreview;
@@ -133,9 +200,14 @@ public partial class AiChatWindow : SurfaceWindow
         InputBox.PastingFromClipboard += OnInputPasting;
         // 绘图提示词框同理：粘进来的是图就挂成参考图，纯文本照旧交给输入框
         DrawPromptBox.PastingFromClipboard += OnDrawInputPasting;
-        // 麦克风：轻点切换录制 / 停止；按住说话，松开结束
+        // 麦克风：轻点切换录制 / 停止；按住说话，松开结束（对话与绘图两处输入框共用）
         _ = new MicPressGesture(
             MicButton,
+            () => _vm.IsDictating,
+            () => _vm.StartDictationCommand.Execute(null),
+            () => _vm.StopDictationCommand.Execute(null));
+        _ = new MicPressGesture(
+            DrawMicButton,
             () => _vm.IsDictating,
             () => _vm.StartDictationCommand.Execute(null),
             () => _vm.StopDictationCommand.Execute(null));
@@ -172,6 +244,7 @@ public partial class AiChatWindow : SurfaceWindow
             vm.CloseRequested -= Close;
             vm.SpeechHintNudge -= OnSpeechHintNudge;
             vm.VisionHintNudge -= OnVisionHintNudge;
+            vm.ModelHintNudge -= OnModelHintNudge;
             vm.FocusInputRequested -= OnFocusInputRequested;
             vm.Draw.SaveAsRequested -= OnDrawSaveAs;
             vm.ImagePreviewRequested -= OnIconImagePreview;
@@ -215,6 +288,40 @@ public partial class AiChatWindow : SurfaceWindow
     }
 
     /// <summary>
+    /// 窗口露面：卡片、影子全透明，玻璃宿主内容也先压着，等首帧布局落稳再同一拍亮出。
+    /// 不能直接 Show 也不能做透明度淡入 —— 透明帧里能看到窗口背后的原样画面，
+    /// 磨砂却是 OnOpened 才挂上的，中间几帧半透明/没磨砂叠在一起就是「打开连闪几下」。
+    /// </summary>
+    public override void Show()
+    {
+        var reveal = !IsVisible && WindowState != WindowState.Minimized;
+        if (reveal)
+        {
+            HoldGlassHostOnShow = true;
+            SnapSurfaceToEnter();
+            SurfaceShadow.Opacity = 0;
+        }
+
+        base.Show();
+
+        if (reveal)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!IsVisible) return;
+                // 先把正文滚到最后一条再亮出窗口：首帧就停在最新消息上，不会再从顶部跳到底闪一下
+                Shell.ScrollBodyToEndNow();
+                HoldGlassHostOnShow = false;
+                // 卡片和宿主缩放直接回到 1.0（不播动画），磨砂内容与卡片同一拍上屏
+                ResetSurfaceEntrance();
+                PrimeGlassHostForShow();
+                SurfaceShadow.Transitions = null;
+                SurfaceShadow.Opacity = 1;
+            }, DispatcherPriority.Loaded);
+        }
+    }
+
+    /// <summary>
     /// 拖到哪儿开哪儿；第一次打开放在屏幕右下角的工作区里，不跟主窗口绑死。
     /// 独立顶层窗：不挂 Owner，单独最小化 / 最大化，任务栏有自己的一格。
     /// </summary>
@@ -239,6 +346,9 @@ public partial class AiChatWindow : SurfaceWindow
 
         Activate();
         InputBox.Focus();
+
+        // 首次露面滚到最后一条在 Show() 亮出前完成；带图的消息高度会晚一点撑开，再补一次
+        DispatcherTimer.RunOnce(ScrollToEnd, TimeSpan.FromMilliseconds(120));
     }
 
     /// <summary>存档的窗口尺寸按当前屏幕可用区夹一次，换了小屏也不会整窗落在屏幕外。</summary>
@@ -271,6 +381,8 @@ public partial class AiChatWindow : SurfaceWindow
     }
 
     private const string PanelStateMetaKey = "ai.panel_state";
+    // v2 起默认不置顶；旧档只存过 pin 没存版本，里面的 true 是当年的默认值，不再沿用
+    private const int PanelStateVersion = 2;
 
     private void SavePanelState()
     {
@@ -283,7 +395,7 @@ public partial class AiChatWindow : SurfaceWindow
         var w = (int)Math.Round(ClientSize.Width);
         var h = (int)Math.Round(ClientSize.Height);
         // 位置存不下不是大事，下次回默认位
-        AiDatabase.TrySetMeta(PanelStateMetaKey, $"{{\"x\":{p.X},\"y\":{p.Y},\"w\":{w},\"h\":{h},\"pin\":{pin}}}");
+        AiDatabase.TrySetMeta(PanelStateMetaKey, $"{{\"v\":{PanelStateVersion},\"x\":{p.X},\"y\":{p.Y},\"w\":{w},\"h\":{h},\"pin\":{pin}}}");
     }
 
     private static (PixelPoint? Pos, Size? Size, bool? Pin) LoadPanelState()
@@ -307,7 +419,9 @@ public partial class AiChatWindow : SurfaceWindow
                 if (sw > 0 && sh > 0) size = new Size(sw, sh);
             }
 
-            bool? pin = doc.RootElement.TryGetProperty("pin", out var p)
+            var version = doc.RootElement.TryGetProperty("v", out var v) && v.TryGetInt32(out var n) ? n : 1;
+            bool? pin = version >= PanelStateVersion
+                        && doc.RootElement.TryGetProperty("pin", out var p)
                         && p.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? p.GetBoolean()
                 : null;
@@ -501,9 +615,34 @@ public partial class AiChatWindow : SurfaceWindow
 
     private void OnSpeechHintNudge() => ShakeHint(SpeechHintBar);
 
-    /// <summary>气泡的「编辑」把话塞进输入框之后，光标跟过去。</summary>
+    private void OnModelHintNudge() => ShakeHint(ModelHintBar);
+
+    /// <summary>气泡的「编辑」把话塞进输入框之后，光标跟过去；技能写进输入框后同样落到末尾。</summary>
     private void OnFocusInputRequested()
-        => Dispatcher.UIThread.Post(() => InputBox.Focus(), DispatcherPriority.Loaded);
+        => Dispatcher.UIThread.Post(() =>
+        {
+            InputBox.Focus();
+            InputBox.CaretIndex = InputBox.Text?.Length ?? 0;
+        }, DispatcherPriority.Loaded);
+
+    /// <summary>输入框左侧「技能」：点一下刷新并展开全部已装技能，再点收起。</summary>
+    private void OnSkillsButtonClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (_vm.IsSkillsMenuOpen)
+        {
+            _vm.IsSkillsMenuOpen = false;
+            return;
+        }
+        _vm.RefreshComposerSkills();
+        _vm.IsSkillsMenuOpen = true;
+    }
+
+    /// <summary>浮层里点中一条技能：把技能名加进输入框并收起浮层。</summary>
+    private void OnComposerSkillClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: AiComposerSkillItem item })
+            _vm.InsertComposerSkill(item);
+    }
 
     private void OnVisionHintNudge() => ShakeHint(VisionHintBar);
 
@@ -749,6 +888,42 @@ public partial class AiChatWindow : SurfaceWindow
     }
 
     private void OnLightboxBackdropPressed(object? sender, PointerPressedEventArgs e) => CloseLightbox();
+
+    /// <summary>
+    /// 在气泡空白处（内边距、短行右侧、段间空隙）按下也能开始拖拽选择：
+    /// 把点击位置换算成最近一处文字位置，然后把指针交给文字块，后续拖拽沿用文字块自带的选择逻辑。
+    /// </summary>
+    private void OnBubblePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Border border) return;
+        if (!e.GetCurrentPoint(border).Properties.IsLeftButtonPressed) return;
+
+        // 点在按钮 / 图片 / 输入框等交互元素上，或本来就在可选中文本上：交给它们自己处理
+        for (Visual? node = e.Source as Visual; node is not null && !ReferenceEquals(node, border); node = node.GetVisualParent())
+        {
+            if (node is SelectableTextBlock or Button or CheckBox or TextBox or ScrollViewer or Image) return;
+            if (node is Control { Cursor: not null }) return;
+        }
+
+        AiSelectableTextBlock? block = null;
+        foreach (var descendant in border.GetVisualDescendants())
+        {
+            if (descendant is AiSelectableTextBlock found)
+            {
+                block = found;
+                break;
+            }
+        }
+        if (block is null || block.Bounds.Width <= 0 || block.Bounds.Height <= 0) return;
+
+        var pos = block.HitTextPosition(e.GetPosition(block));
+
+        block.Focus();
+        block.SelectionStart = pos;
+        block.SelectionEnd = pos;
+        e.Pointer.Capture(block);
+        e.Handled = true;
+    }
 
     private void OnLightboxClose(object? sender, RoutedEventArgs e) => CloseLightbox();
 

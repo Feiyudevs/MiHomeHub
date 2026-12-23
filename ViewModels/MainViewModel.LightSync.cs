@@ -207,6 +207,8 @@ public partial class MainViewModel
     /// <summary>把本机标注 diff 成米家 did 列表推给 /smh/set_module_devices。</summary>
     private void QueueLightMarksPush(MijiaDevice device, IReadOnlyList<int> previousMarks)
     {
+        // 第三方设备没有米家云端档案，灯具标注只存本机
+        if (device.IsThirdParty) return;
         if (_client is not { } client || SelectedHome is not { } selected) return;
         if (client.FindHome(selected.Id) is not { } home) return;
 
@@ -286,6 +288,8 @@ public partial class MainViewModel
     /// <summary>单键开关 / 整机改名写回米家（/device/rename）。</summary>
     private void QueueDeviceRenameToMijia(MijiaDevice device, string newName, string? localOverrideKey)
     {
+        // 第三方设备没有米家云端档案，改名只存本机
+        if (device.IsThirdParty) return;
         if (string.IsNullOrEmpty(device.Did) || string.IsNullOrWhiteSpace(newName)) return;
         if (_client is not { } client || SelectedHome is not { } selected) return;
         if (client.FindHome(selected.Id) is not { } home) return;

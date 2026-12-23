@@ -20,8 +20,8 @@
              底色一律画在 ContentPresenter 上（Fluent 的悬停态也是改这里，画在 Button.Background 上会被压掉） -->
         <Style Selector="Button.PickCard">
             <Setter Property="Width" Value="244" />
-            <Setter Property="Height" Value="58" />
-            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="MinHeight" Value="58" />
+            <Setter Property="Padding" Value="11,8" />
             <Setter Property="Margin" Value="0,0,10,10" />
             <Setter Property="CornerRadius" Value="13" />
             <Setter Property="Background" Value="Transparent" />
@@ -334,9 +334,9 @@
                                                             VerticalAlignment="Center" Spacing="2">
                                                     <TextBlock Classes="PickName" Text="{Binding Name}" FontSize="12.5"
                                                                FontWeight="Normal"
-                                                               TextTrimming="CharacterEllipsis" />
+                                                               TextWrapping="Wrap" />
                                                     <TextBlock Classes="PickRoom" Text="{Binding Category}" FontSize="10.5"
-                                                               TextTrimming="CharacterEllipsis" />
+                                                               TextWrapping="Wrap" />
                                                 </StackPanel>
                                                 <!-- 离线设备的琥珀角标：只标记不禁用，勾走做绑定是合法操作 -->
                                                 <Border Grid.Column="2" Classes="OffChip"

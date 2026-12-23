@@ -218,7 +218,9 @@ public partial class FloorPlanOverviewView : UserControl
         UpdateHeader();
         UpdateThemeUi();
         var web = ShowWeb();
-        if (_pendingScene is { } scene)
+        // 展馆开着时画面还是展馆：编辑器那边推来的户型先记在 _document 里，
+        // 等退出展馆时 CloseGallery 再用它切回户型，别在半路把展馆页面顶掉。
+        if (_pendingScene is { } scene && !_galleryOpen)
         {
             web.PushScene(scene);
             _pendingScene = null;
@@ -628,6 +630,7 @@ public partial class FloorPlanOverviewView : UserControl
     private void OpenGallery()
     {
         _galleryOpen = true;
+        _pendingScene = null;
         GalleryBtn.Classes.Add("on");
         GalleryText.Text = "退出展馆";
         ToolTip.SetTip(GalleryBtn, "退出家具体验馆，回到当前户型");
@@ -650,6 +653,7 @@ public partial class FloorPlanOverviewView : UserControl
     {
         if (!_galleryOpen) return;
         _galleryOpen = false;
+        _pendingScene = null;
         ResetGalleryBar();
         UpdateHeader();
         _web?.SetPreviewOnly(IsDefaultPlan);
@@ -949,7 +953,7 @@ public partial class FloorPlanOverviewView : UserControl
         if (string.Equals(name, _planName, StringComparison.Ordinal)) return;
         _planName = name;
         AppSettingsStore.SetFloorPlanPlan(name ?? "");
-        _web?.SetPreviewOnly(IsDefaultPlan);
+        _web?.SetPreviewOnly(_galleryOpen || IsDefaultPlan);
     }
 
     /// <summary>启动时恢复上次选的方案；方案文件被删了就把记忆清回「默认户型」。</summary>
@@ -1013,6 +1017,15 @@ public partial class FloorPlanOverviewView : UserControl
 
     private void UpdateHeader()
     {
+        // 展馆有自己的一套顶栏文案：从主界面切回来会重跑这里，别把标题 / 演示标记 / 灯控键改回户型的
+        if (_galleryOpen)
+        {
+            SubtitleText.Text = "家具体验馆 · 一览全部家具";
+            DemoBadge.IsVisible = false;
+            LightsBtn.IsVisible = false;
+            return;
+        }
+
         var subtitle = StripArea(_scene.Subtitle);
         SubtitleText.Text = string.IsNullOrWhiteSpace(subtitle)
             ? _scene.Name
@@ -1278,17 +1291,18 @@ public partial class FloorPlanOverviewView : UserControl
     {
         _scene = scene;
         _document = FloorPlanDocument.FromScene(scene);
-        _web?.SetPreviewOnly(IsDefaultPlan);
+        _web?.SetPreviewOnly(_galleryOpen || IsDefaultPlan);
         UpdateHeader();
 
-        if (push)
+        if (push && !_galleryOpen)
         {
             _pendingScene = null;
             _web?.PushScene(scene);
         }
         else
         {
-            _pendingScene = scene;
+            // 展馆开着时网页还在放展品：别把户型推过去顶掉展馆，也不留待推（退出时直接用 _document 切回）
+            _pendingScene = _galleryOpen ? null : scene;
         }
 
         _deviceSignature = "";

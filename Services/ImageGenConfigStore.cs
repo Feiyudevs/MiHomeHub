@@ -81,7 +81,7 @@ public static class ImageGenConfigStore
         Mutate(_ => { }, id, true);
     }
 
-    /// <summary>删掉一家自定义接口；删的正好是当前那家，就落到排在最前的一家。</summary>
+    /// <summary>删掉一家自定义接口；删的正好是当前那家，就落到默认的 OpenAI（没有则落到排在最前的一家）。</summary>
     public static void RemoveProvider(string id)
     {
         if (string.IsNullOrEmpty(id)) return;
@@ -164,7 +164,7 @@ public static class ImageGenConfigStore
             AutoSave = autoSave;
             ActiveId = activate && activeId is not null ? activeId : diskActive;
             if (FindIn(list, ActiveId) is null)
-                ActiveId = list.FirstOrDefault()?.Id ?? "";
+                ActiveId = DefaultActiveId(list);
 
             _providers.Clear();
             _providers.AddRange(list);
@@ -177,6 +177,12 @@ public static class ImageGenConfigStore
 
     private static ImageProviderConfig? FindIn(List<ImageProviderConfig> list, string? id) =>
         string.IsNullOrEmpty(id) ? null : list.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+
+    /// <summary>没有可用的当前服务商时回落到默认的 OpenAI（最新 GPT 图像模型），找不到再退回第一家。</summary>
+    private static string DefaultActiveId(List<ImageProviderConfig> list) =>
+        list.Any(p => string.Equals(p.Id, ImagePresets.DefaultProviderId, StringComparison.Ordinal))
+            ? ImagePresets.DefaultProviderId
+            : list.FirstOrDefault()?.Id ?? "";
 
     private static ImageProviderConfig Normalize(ImageProviderConfig source)
     {
@@ -262,14 +268,14 @@ public static class ImageGenConfigStore
         SqliteConnection conn, SqliteTransaction? tx = null)
     {
         var list = ReadProviders(conn, tx);
-        if (list.Count == 0) return (CreateDefaults(), "p:" + ImagePresets.Ark, true);
+        if (list.Count == 0) return (CreateDefaults(), ImagePresets.DefaultProviderId, true);
 
         // 库里一家都没有（手改坏了）：回到预设，别让下拉空着
         list = EnsurePresetProviders(list);
 
         var active = AiDatabase.GetMeta(conn, tx, MetaActiveId) ?? "";
         if (string.IsNullOrEmpty(active) || !list.Any(p => string.Equals(p.Id, active, StringComparison.Ordinal)))
-            active = list[0].Id;
+            active = DefaultActiveId(list);
 
         var autoSave = AiDatabase.GetMeta(conn, tx, MetaAutoSave) != "0";
         return (list, active, autoSave);

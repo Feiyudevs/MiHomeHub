@@ -62,6 +62,16 @@ public partial class OptionPicker : UserControl
     public static readonly StyledProperty<bool> PillProperty =
         AvaloniaProperty.Register<OptionPicker, bool>(nameof(Pill));
 
+    /// <summary>无底档：触发器不画自己的底与描边，嵌在外部的分组胶囊里用（如「账号 + 添加 / 退出」合成一条）。</summary>
+    public static readonly StyledProperty<bool> BareProperty =
+        AvaloniaProperty.Register<OptionPicker, bool>(nameof(Bare));
+
+    public bool Bare
+    {
+        get => GetValue(BareProperty);
+        set => SetValue(BareProperty, value);
+    }
+
     /// <summary>触发按钮上是否显示房间胶囊。默认显示；趋势卡这类窄胶囊只留设备名，房间留在展开列表里。</summary>
     public static readonly StyledProperty<bool> ShowMetaProperty =
         AvaloniaProperty.Register<OptionPicker, bool>(nameof(ShowMeta), defaultValue: true);
@@ -226,7 +236,9 @@ public partial class OptionPicker : UserControl
         SelectedValueProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         CompactProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncCompact());
         TightProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncTight());
+        MaxWidthProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncTight());
         PillProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPill());
+        BareProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncBare());
         ShowMetaProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         MetaStrongProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncMetaStrong());
         TopmostPopupProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPopupTopmost());
@@ -246,8 +258,10 @@ public partial class OptionPicker : UserControl
 
         Pop.PlacementTarget = Trigger;
         Pop.Topmost = TopmostPopup;
-        // 贴近窗口底部时（如小爱语音浮层）自动翻到触发点上方，避免列表伸出屏幕
-        Pop.PlacementConstraintAdjustment = PopupPositionerConstraintAdjustment.SlideY
+        // 贴近屏幕边缘时自动挪回屏幕内 / 翻到另一侧：只收纵向，贴屏幕左缘时浮层会整块伸出屏幕被裁掉左边
+        Pop.PlacementConstraintAdjustment = PopupPositionerConstraintAdjustment.SlideX
+            | PopupPositionerConstraintAdjustment.SlideY
+            | PopupPositionerConstraintAdjustment.FlipX
             | PopupPositionerConstraintAdjustment.FlipY;
         Trigger.Click += (_, _) => Pop.IsOpen = !Pop.IsOpen;
 
@@ -313,12 +327,13 @@ public partial class OptionPicker : UserControl
         SyncCompact();
         SyncTight();
         SyncPill();
+        SyncBare();
         SyncGlass();
         SyncMetaStrong();
 
-        // 毛玻璃主题下普通下拉也切成抓屏磨砂玻璃档（仅主界面内的下拉；桌面组件显式 Glass=True 常开，其他页面保持实底）
+        // 毛玻璃主题下任何玻璃窗口里的普通下拉都切成抓屏磨砂玻璃档
         _glassExplicit = Glass;
-        Glass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+        Glass = _glassExplicit || GlassBrushScope.IsGlassHost(this);
 
         // 出现 / 消失纵向滚动条时，再决定要不要给右侧房间胶囊让出 14px
         Scroller.PropertyChanged += (_, e) =>
@@ -402,13 +417,24 @@ public partial class OptionPicker : UserControl
     /// <summary>窄档：只解开触发器的 112 最小宽，高度和字号仍按标准档。</summary>
     private void SyncTight()
     {
+        // 紧贴底栏的模型下拉和旁边的胶囊按钮同排：挂上同一档淡描边，别因为深色升降档没描边而显得缺一块
+        Trigger.Classes.Set("bar", Tight);
         if (Tight)
         {
             Trigger.MinWidth = 0;
             return;
         }
 
-        if (!Compact) Trigger.ClearValue(Layoutable.MinWidthProperty);
+        if (!Compact)
+        {
+            // 宿主用 MaxWidth 把下拉压得比标准胶囊（112）还窄时，最小宽跟着收：
+            // 否则触发器照 112 排，右对齐后会从左侧顶出控件边界
+            var cap = MaxWidth;
+            if (!double.IsNaN(cap) && !double.IsInfinity(cap) && cap > 0 && cap < 112)
+                Trigger.MinWidth = cap;
+            else
+                Trigger.ClearValue(Layoutable.MinWidthProperty);
+        }
     }
 
     /// <summary>胶囊形：类挂在触发器上，圆角在模板里的 Border 上，只能靠样式改。</summary>
@@ -423,12 +449,24 @@ public partial class OptionPicker : UserControl
     }
 
     /// <summary>
+    /// 无底档：类挂在触发器上，把底色 / 描边交给外面那枚分组胶囊；
+    /// 触发器撑满宿主给的宽度，文字仍可截断、箭头永远贴右。
+    /// </summary>
+    private void SyncBare()
+    {
+        Trigger.Classes.Set("bare", Bare);
+    }
+
+    /// <summary>
     /// 玻璃档的类同样挂在触发器和浮层上：悬停底、选中底、箭头浓淡都在这两处生效，
     /// 挂控件自身匹配不到自己的样式（同 Compact / Pill 的理由）。
     /// </summary>
     private void SyncGlass()
     {
-        Trigger.Classes.Set("glass", Glass);
+        // 触发器胶囊只在主界面 / 桌面组件上切玻璃胶囊；独立玻璃浮窗（如小爱管家）里的下拉保持普通实底胶囊，
+        // 只有弹出面板走抓屏磨砂
+        var triggerGlass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+        Trigger.Classes.Set("glass", triggerGlass);
         Panel.Classes.Set("glass", Glass);
     }
 
@@ -437,7 +475,8 @@ public partial class OptionPicker : UserControl
 
     private void OnThemeStoreChanged()
     {
-        Glass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+        Glass = _glassExplicit || GlassBrushScope.IsGlassHost(this);
+        SyncGlass();
         // 浮层还开着时切回深 / 浅色：本地磨砂底交还样式里的实色底，别留着上一档的玻璃
         if (!Glass && Pop.IsOpen)
         {
@@ -451,7 +490,7 @@ public partial class OptionPicker : UserControl
         base.OnAttachedToVisualTree(e);
         ThemeStore.Changed -= OnThemeStoreChanged;
         ThemeStore.Changed += OnThemeStoreChanged;
-        Glass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+        Glass = _glassExplicit || GlassBrushScope.IsGlassHost(this);
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)

@@ -178,8 +178,7 @@ public partial class AiSettingsVm : ObservableObject
         RebuildProviderOptions();
         var target = AiConfigStore.ActiveId;
         if (target.Length == 0 || !ProviderOptions.Any(o => Equals(o.Value, target)))
-            target = ProviderOptions.FirstOrDefault(o => !Equals(o.Value, NewProviderKey))?.Value as string
-                     ?? NewProviderKey;
+            target = DefaultTargetKey();
         SelectedProviderKey = target;
         _loading = false;
         LoadSelection(target);
@@ -207,9 +206,7 @@ public partial class AiSettingsVm : ObservableObject
         RebuildProviderOptions();
 
         var activeId = AiConfigStore.ActiveId;
-        var target = AiConfigStore.Find(activeId)?.Id
-                     ?? ProviderOptions.FirstOrDefault(o => !Equals(o.Value, NewProviderKey))?.Value as string
-                     ?? NewProviderKey;
+        var target = AiConfigStore.Find(activeId)?.Id ?? DefaultTargetKey();
 
         if (string.Equals(SelectedProviderKey, target, StringComparison.Ordinal))
         {
@@ -455,6 +452,18 @@ public partial class AiSettingsVm : ObservableObject
         if (key == NewProviderKey) return "";
         if (key.StartsWith(TemplatePrefix, StringComparison.Ordinal)) return "p:" + key[TemplatePrefix.Length..];
         return key;
+    }
+
+    /// <summary>没有当前选择时默认落在 DeepSeek（还没落成正式厂商就用它的预设模板），找不到再退回第一项。</summary>
+    private string DefaultTargetKey()
+    {
+        foreach (var candidate in new[] { AiPresets.DefaultProviderId, TemplatePrefix + AiPresets.DefaultKey })
+        {
+            if (ProviderOptions.FirstOrDefault(o => string.Equals(o.Value as string, candidate, StringComparison.Ordinal)) is { } option)
+                return option.Value as string ?? "";
+        }
+
+        return ProviderOptions.FirstOrDefault(o => !Equals(o.Value, NewProviderKey))?.Value as string ?? NewProviderKey;
     }
 
     private static string PresetLabel(string key)
@@ -705,8 +714,7 @@ public partial class AiSettingsVm : ObservableObject
 
         IsConfirmingDelete = false;
         RebuildProviderOptions();
-        var next = ProviderOptions.FirstOrDefault(o => !Equals(o.Value, NewProviderKey))?.Value as string
-                   ?? NewProviderKey;
+        var next = DefaultTargetKey();
         _loading = true;
         SelectedProviderKey = next;
         _loading = false;

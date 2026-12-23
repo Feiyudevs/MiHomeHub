@@ -126,6 +126,22 @@
                             </Border>
                         </StackPanel>
                     </Button>
+                <!-- 本地联动：设备状态满足条件时由本机直接执行，米家自动化里选不到的设备也能用 -->
+                    <Button Classes="Tab" Classes.on="{Binding IsSceneTabLinkage}"
+                            Command="{Binding SelectSceneTabCommand}" CommandParameter="3">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <Path Width="13" Height="13" Stretch="Uniform"
+                                  StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                  Stroke="{Binding $parent[Button].Foreground}"
+                                  Data="M10,14.2 A4.2,4.2 0 0 0 16,14.2 L19.2,11 A4.2,4.2 0 0 0 13.2,5 L11.6,6.6 M14,9.8 A4.2,4.2 0 0 0 8,9.8 L4.8,13 A4.2,4.2 0 0 0 10.8,19.2 L12.4,17.6" />
+                            <TextBlock Text="本地联动"
+                                       Foreground="{Binding $parent[Button].Foreground}" />
+                            <Border Classes="TabBadge">
+                                <TextBlock Text="{Binding LinkageItems.Count}" FontSize="10.5" FontWeight="Bold"
+                                           Foreground="{Binding $parent[Button].Foreground}" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
                 </ctl:SlidingTabPanel>
             </Border>
             <!-- 新建入口：按当前分段只露对应那颗中性按钮，三个并排会把这一行挤满 -->
@@ -166,6 +182,18 @@
                                 Command="{Binding SelectAutomationGroupingCommand}" CommandParameter="room" />
                     </StackPanel>
                 </Border>
+                <Button Classes="BtnGhost" Height="32" Padding="12,0"
+                        IsVisible="{Binding IsSceneTabLinkage}"
+                        Command="{Binding NewLinkageCommand}"
+                        ToolTip.Tip="新建一条本地联动：设备状态满足条件时由本软件直接执行">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Width="11" Height="11" Stretch="Uniform"
+                              StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text2Brush}"
+                              Data="{StaticResource GeoPlus}" />
+                        <TextBlock Text="新建联动" FontSize="12" FontWeight="Normal" />
+                    </StackPanel>
+                </Button>
                 <Button Classes="BtnGhost" Height="32" Padding="12,0"
                         IsVisible="{Binding IsSceneTabTimers}"
                         Command="{Binding NewTimerCommand}"
@@ -302,6 +330,51 @@
                     <views:EmptyState IsVisible="{Binding ShowTimerNoMatch}"
                                       Icon="{StaticResource GeoSearch}"
                                       Title="没有匹配的定时"
+                                      Description="换个关键词试试，清空标题栏搜索即恢复全部" />
+                </Panel>
+            </Grid>
+        </Panel>
+
+        <!-- 分段四：本地联动（条件 → 动作，本机执行；卡片带「本地」标签） -->
+        <Panel IsVisible="{Binding IsSceneTabLinkage}">
+            <Grid RowDefinitions="Auto,*">
+                <Border Grid.Row="0" Classes="WarnHint weak" HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,12"
+                        IsVisible="{Binding ShowTimerRuntimeHint}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <Path Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center"
+                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                              Data="{StaticResource GeoClock}" />
+                        <TextBlock Grid.Column="1" Text="联动只在本软件运行时执行（收进托盘也算）；软件退出后，条件满足不会触发"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button Grid.Column="2" Classes="WarnHintClose"
+                                Command="{Binding DismissTimerRuntimeHintCommand}"
+                                ToolTip.Tip="关闭后不再提示">
+                            <Viewbox Width="9" Height="9">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="2.4" StrokeLineCap="Round"
+                                          Data="{StaticResource GeoClose}" />
+                                </Panel>
+                            </Viewbox>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <Panel Grid.Row="1">
+                    <ItemsControl ItemsSource="{Binding LinkageViewItems}" ItemTemplate="{StaticResource TimerCardTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ctl:AdaptiveGridPanel MinItemWidth="280" Spacing="0" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+
+                    <views:EmptyState IsVisible="{Binding ShowLinkageEmpty}"
+                                      Icon="{StaticResource GeoBolt}"
+                                      Title="还没有本地联动"
+                                      Description="点右上角「新建联动」：设备状态满足条件时，由本机直接执行动作" />
+                    <views:EmptyState IsVisible="{Binding ShowLinkageNoMatch}"
+                                      Icon="{StaticResource GeoSearch}"
+                                      Title="没有匹配的联动"
                                       Description="换个关键词试试，清空标题栏搜索即恢复全部" />
                 </Panel>
             </Grid>

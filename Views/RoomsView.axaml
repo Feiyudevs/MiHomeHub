@@ -166,15 +166,20 @@
         </Grid>
     </Border>
     <!-- 手动场景：米家设置里「显示在房间页」勾了当前房间的场景，和首页快捷场景同一张迷你卡，点播放直接执行 -->
-    <StackPanel IsVisible="{Binding HasRoomScenes}" Margin="0,0,8,14">
-        <StackPanel Orientation="Horizontal" Spacing="7" Margin="8,0,0,2" VerticalAlignment="Center">
-            <Viewbox Classes="SecIc">
-                <Panel Width="24" Height="24">
-                    <Path Classes="SecIc" Data="{StaticResource GeoScene}" />
-                </Panel>
-            </Viewbox>
-            <TextBlock Classes="SecTitle" Text="场景" Margin="0" VerticalAlignment="Center" />
-        </StackPanel>
+    <StackPanel IsVisible="{Binding ShowRoomScenes}" Margin="0,0,8,14">
+        <Grid ColumnDefinitions="Auto,*,Auto" Margin="8,0,0,2" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <Viewbox Classes="SecIc">
+                    <Panel Width="24" Height="24">
+                        <Path Classes="SecIc" Data="{StaticResource GeoScene}" />
+                    </Panel>
+                </Viewbox>
+                <TextBlock Classes="SecTitle" Text="场景" Margin="0" VerticalAlignment="Center" />
+            </StackPanel>
+            <Button Grid.Column="2" Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
+                    Content="隐藏" Command="{Binding ToggleRoomScenesVisibilityCommand}"
+                    ToolTip.Tip="关闭这个房间顶部的场景显示" />
+        </Grid>
         <ItemsControl ItemsSource="{Binding RoomSceneItems}" ItemTemplate="{StaticResource SceneMiniTemplate}">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -182,6 +187,20 @@
                 </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
         </ItemsControl>
+    </StackPanel>
+    <!-- 场景区被本机关闭：顶部仍留一行入口，随时可以重新显示 -->
+    <StackPanel Orientation="Horizontal" Spacing="8" Margin="8,0,0,8"
+                IsVisible="{Binding RoomScenesHidden}">
+        <Viewbox Classes="SecIc">
+            <Panel Width="24" Height="24">
+                <Path Classes="SecIc" Data="{StaticResource GeoScene}" />
+            </Panel>
+        </Viewbox>
+        <TextBlock Text="场景已隐藏" FontSize="12.5" VerticalAlignment="Center"
+                   Foreground="{DynamicResource Text3Brush}" />
+        <Button Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
+                Content="显示" Command="{Binding ToggleRoomScenesVisibilityCommand}"
+                ToolTip.Tip="重新在这个房间顶部显示场景" />
     </StackPanel>
     <ItemsControl ItemsSource="{Binding SkeletonSlots}"
                   ItemTemplate="{StaticResource SkeletonCardTemplate}"

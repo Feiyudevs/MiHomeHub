@@ -14,15 +14,17 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty.Ai;
 
 namespace MiHomeHub.Services.ThirdParty.Roborock;
 
 /// <summary>
-/// 石头（Roborock）品牌实现：云端只做登录与设备清单，控制全部走局域网 58867。
+/// 石头（Roborock）品牌实现：云端做登录与设备清单；扫地机控制走局域网 58867，
+/// 洗地机（<c>roborock.wetdryvac</c>，A01 协议）不走本地协议，只展示云端 <c>deviceStatus</c> 里的状态与电量。
 /// <para>
 /// 凭据全部落在 <see cref="ThirdPartyCredentialStore"/> 的 <c>roborock</c> 段：
 /// token / rriot 三把密钥用于云端拉清单，<c>localKey</c> 用于本地加解密，IP 只是缓存、每次扫描刷新；
-/// 账号与密码同样存在这里（整块加密），只用于下次打开设置页时回填输入框。
+/// 登录邮箱也存在这里（整块加密），只用于下次打开设置页时回填输入框。
 /// </para>
 /// <para>
 /// 与格力 / 美的不同，石头设备靠云端清单才「知道有哪些设备」：没登录时列表为空，
@@ -30,13 +32,18 @@ namespace MiHomeHub.Services.ThirdParty.Roborock;
 /// 因为云端 v3 清单不带局域网地址。
 /// </para>
 /// </summary>
-internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
+internal sealed class RoborockProvider : IThirdPartyProvider, IThirdPartyAiPanelSource, IDisposable
 {
     public const string Prefix = "roborock:";
     private const string Brand = "roborock";
 
     /// <summary>状态回读最短间隔：扫地机常驻在线，15 秒一拍既不丢事件也不压固件。</summary>
     private const int MinReadIntervalMs = 15_000;
+
+    /// <summary>缺状态快照时云端自愈同步的最小间隔：5 分钟内不重复打石头云。</summary>
+    private const int SyncRetryMs = 5 * 60_000;
+
+    private long _lastSyncAt = -SyncRetryMs;
 
     /// <summary>设备从没设过勿扰时段时用的默认窗口（22:00–08:00）：官方 App 的默认值。</summary>
     private const int DefaultDndStartHour = 22;
@@ -50,6 +57,9 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
         public DeviceSnapshot? Snapshot { get; set; }
         public long LastReadAt { get; set; }
         public int Failures { get; set; }
+
+        /// <summary>最近一次本地读取失败的原因：离线时给设置页清单当备注，不再只丢一句「设备离线」。</summary>
+        public string LastError { get; set; } = "";
         public SemaphoreSlim Gate { get; } = new(1, 1);
 
         /// <summary>能力表（耗材 / 勿扰 / 固件能力位）：读一次缓存十分钟，不跟着每秒状态轮询。</summary>
@@ -60,7 +70,62 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
     }
 
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DeviceSpec> _aiSpecs = new(StringComparer.OrdinalIgnoreCase);
+
+    // 详情里手动点「AI 优化」才生成，不在扫描时批量请求模型
+    public bool WantsAiPanel(ThirdPartyDevice device) => false;
+
+    public string? AiPanelUnavailableReason(ThirdPartyDevice device)
+    {
+        var duid = device.Id.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+            ? device.Id[Prefix.Length..] : device.Id;
+        if (!_entries.TryGetValue(duid, out var entry)) return "还没读取到这台设备的协议字段，稍后再试";
+        if (IsWetDryVac(entry)) return "石头洗地机暂未接入可优化的协议字段";
+        if (!RoborockCategories.IsSupported(entry.Info.Category, entry.Info.Model))
+            return "这个石头品类暂未接入可优化的协议字段";
+        if (entry.Capability == null && entry.Snapshot?.Vacuum == null)
+            return "还没读取到这台扫地机的状态，稍后再试";
+        return null;
+    }
+
+    public ThirdPartyProtocolSheet? BuildAiSheet(ThirdPartyDevice device)
+    {
+        var duid = device.Id.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+            ? device.Id[Prefix.Length..] : device.Id;
+        if (!_entries.TryGetValue(duid, out var entry)) return null;
+        var capability = entry.Capability ?? entry.Snapshot?.Vacuum;
+        if (capability == null) return null;
+        return ThirdPartyStandardAiPanels.Vacuum(
+            device, ThirdPartyProjection.BrandLabel("roborock"), capability, entry.Snapshot);
+    }
+
+    public DeviceSpec? ApplyAiPanel(ThirdPartyDevice device, ThirdPartyAiPanelPlan plan)
+    {
+        var sheet = BuildAiSheet(device);
+        if (sheet == null) return null;
+        var spec = ThirdPartyAiSpecBuilder.Build(sheet, plan);
+        if (spec == null) return null;
+        _aiSpecs[device.Id] = spec;
+        return spec;
+    }
+
+    public DeviceSpec? AiSpecFor(string deviceId) =>
+        _aiSpecs.TryGetValue(deviceId, out var spec) ? spec : null;
+
+    public bool HasAiPanel(ThirdPartyDevice device) => _aiSpecs.ContainsKey(device.Id);
+
+    public void ResetAiPanels() => _aiSpecs.Clear();
     private readonly SemaphoreSlim _scanGate = new(1, 1);
+
+    /// <summary>连接失败后后台重新找 IP 的窗口：官方实现按 8 秒听完一轮广播，3 秒窗口容易漏。</summary>
+    private static readonly TimeSpan RediscoverWindow = TimeSpan.FromSeconds(8);
+
+    /// <summary>后台重发现最短间隔：设备真的离线时别每拍都开 8 秒 UDP 监听。</summary>
+    private const long RediscoverMinIntervalMs = 30_000;
+
+    private long _lastRediscoveryAt = -RediscoverMinIntervalMs;
+    private int _rediscoveryRunning;
+    private volatile bool _disposed;
 
     public RoborockProvider()
     {
@@ -72,23 +137,43 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
     public IReadOnlyList<ThirdPartyDevice> Devices =>
         _entries.Values
             .OrderBy(e => e.Info.Name, StringComparer.Ordinal)
-            .Select(e => new ThirdPartyDevice
+            .Select(e =>
             {
-                Brand = Brand,
-                Id = e.Info.Duid,
-                Name = BrandName(e.Info.Name),
-                Model = ModelName(e.Info.Model),
-                Category = "vacuum",
-                Ip = e.Ip,
-                Port = RoborockProtocol.Port,
-                Firmware = string.IsNullOrWhiteSpace(e.Info.Pv) ? "本地协议" : e.Info.Pv,
-                Cipher = e.Info.Pv == RoborockProtocol.VersionL01 ? "L01(AES-256-GCM)" : "1.0(AES-128-ECB)",
-                Controllable = true,
-                Note = e.Ip.Length == 0 ? "等局域网发现 IP" : "",
+                // 扫地机 / 洗地机已接协议；洗衣机 / 割草机等云端认得出品类但协议未接入，只识别品类
+                var semantic = RoborockCategories.Semantic(e.Info.Category, e.Info.Model);
+                var wetDry = semantic == RoborockCategories.FloorWasher;
+                var vacuum = semantic == "vacuum";
+                var supported = vacuum || wetDry;
+                return new ThirdPartyDevice
+                {
+                    Brand = Brand,
+                    Id = e.Info.Duid,
+                    Name = BrandName(e.Info.Name, RoborockCategories.DisplayNameOf(semantic)),
+                    Model = ModelName(e.Info.Model, semantic),
+                    // 洗地机（A01）是另一套协议：单独归到 mopping-machine，绝不套扫地机的本地 58867 与面板
+                    Category = semantic,
+                    TypeName = RoborockCategories.TypeNameOf(semantic),
+                    Ip = vacuum ? e.Ip : "",
+                    Port = vacuum ? RoborockProtocol.Port : 0,
+                    Firmware = string.IsNullOrWhiteSpace(e.Info.Pv)
+                        ? (vacuum ? "本地协议" : wetDry ? "A01" : "云端")
+                        : e.Info.Pv,
+                    Cipher = wetDry
+                        ? "A01 云端"
+                        : !supported
+                            ? "云端"
+                            : e.Info.Pv == RoborockProtocol.VersionL01 ? "L01(AES-256-GCM)" : "1.0(AES-128-ECB)",
+                    Controllable = true,
+                    Note = !supported
+                        ? "仅识别品类"
+                        : wetDry || e.Ip.Length > 0
+                            ? (e.Failures >= 2 && e.LastError.Length > 0 ? $"本地连接失败：{e.LastError}" : "")
+                            : "等局域网发现 IP",
+                };
             })
             .ToList();
 
-    /// <summary>登录用的账号（邮箱或手机号，只回显，不含 token）。</summary>
+    /// <summary>登录用的邮箱（只回显，不含 token）。</summary>
     public static string Account
     {
         get
@@ -98,38 +183,36 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
         }
     }
 
-    /// <summary>上次密码登录成功时保存的密码：跟着整块凭据一起加密落盘，只用于回填输入框。</summary>
-    public static string Password
+    /// <summary>手工填的 IP（广播被路由器挡住时的兜底），和格力 / 美的共用设置页的「手工 IP」输入框。</summary>
+    public static IReadOnlyList<string> ManualHosts()
     {
-        get
-        {
-            var map = ThirdPartyCredentialStore.Load(Brand);
-            return map.TryGetValue("password", out var password) ? password : "";
-        }
+        var map = ThirdPartyCredentialStore.Load(Brand);
+        if (!map.TryGetValue("hosts", out var raw) || string.IsNullOrWhiteSpace(raw)) return Array.Empty<string>();
+        return raw.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    public static void SetManualHosts(IEnumerable<string> hosts)
+    {
+        var map = ThirdPartyCredentialStore.Load(Brand);
+        map["hosts"] = string.Join(",", hosts.Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Trim()));
+        ThirdPartyCredentialStore.Save(Brand, map);
     }
 
     /// <summary>发邮箱验证码：区域由云端客户端自己挑，这里只负责转发。</summary>
     public static Task SendEmailCodeAsync(string email, CancellationToken ct) =>
         RoborockCloudClient.SendEmailCodeAsync(email, ct);
 
-    /// <summary>验证码登录 → 拉家庭与设备清单 → 全部落盘；返回设备数。</summary>
+    /// <summary>邮箱验证码登录 → 拉家庭与设备清单 → 全部落盘；返回设备数。</summary>
     public async Task<int> LoginWithCodeAsync(string account, string code, CancellationToken ct)
     {
         var region = await RoborockCloudClient.GetRegionAsync(account, ct);
         var user = await RoborockCloudClient.LoginWithCodeAsync(region, account, code, ct);
-        return await CompleteLoginAsync(account, null, user, ct);
-    }
-
-    /// <summary>账号 + 密码登录（手机号或邮箱都行）→ 拉家庭与设备清单 → 全部落盘。</summary>
-    public async Task<int> LoginWithPasswordAsync(string account, string password, CancellationToken ct)
-    {
-        var user = await RoborockCloudClient.LoginWithPasswordAsync(account, password, ct);
-        return await CompleteLoginAsync(account, password, user, ct);
+        return await CompleteLoginAsync(account, user, ct);
     }
 
     /// <summary>登录成功后的收尾：家庭 id、设备清单、凭据落盘、内存设备表刷新。</summary>
     private async Task<int> CompleteLoginAsync(
-        string account, string? password, RoborockUserData user, CancellationToken ct)
+        string account, RoborockUserData user, CancellationToken ct)
     {
         var baseUrl = user.BaseUrl;
         if (string.IsNullOrEmpty(baseUrl))
@@ -140,8 +223,7 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
         var map = ThirdPartyCredentialStore.Load(Brand);
         // 键名沿用 email：老版本存过这个键，改成 account 会让已登录用户丢账号回显
         map["email"] = account;
-        // 只有密码登录成功才覆盖密码；验证码登录传 null，保留之前存下的密码
-        if (!string.IsNullOrEmpty(password)) map["password"] = password;
+        map.Remove("password");   // 老版本存过密码，现在只走邮箱验证码登录，顺手清掉
         map["token"] = user.Token;
         map["u"] = user.U;
         map["s"] = user.S;
@@ -193,9 +275,13 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
         await _scanGate.WaitAsync(ct);
         try
         {
-            if (_entries.IsEmpty)
+            var now = Environment.TickCount64;
+            // 有 token 但本地设备为空（上次同步失败），或设备还没落过云端状态快照（老版本缓存 / 账号里新加了设备）：
+            // 静默同步一次，不用重新登录
+            var missingStatus = _entries.Values.Any(e => e.Info.Status == null);
+            if (_entries.IsEmpty || (missingStatus && now - _lastSyncAt >= SyncRetryMs))
             {
-                // 有 token 但本地没有设备：说明上次同步失败（或登录时清单没解析出来），先自愈一次
+                _lastSyncAt = now;
                 try
                 {
                     await SyncDevicesAsync(ct);
@@ -207,21 +293,13 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
                 if (_entries.IsEmpty) LoadStoredDevices();
             }
             if (_entries.IsEmpty) return 0;
+            // 账号里只有洗地机 / 洗衣机 / 割草机时不必等 UDP 广播：只有扫地机走局域网 58867
+            if (!_entries.Values.Any(e => RoborockCategories.Semantic(e.Info.Category, e.Info.Model) == "vacuum")) return 0;
 
             var found = await ListenAsync(TimeSpan.FromSeconds(3), ct);
-            if (found.Count == 0) return _entries.Values.Count(e => e.Ip.Length > 0);
-
-            var map = ThirdPartyCredentialStore.Load(Brand);
-            var changed = false;
-            foreach (var (duid, ip) in found)
-            {
-                if (!_entries.TryGetValue(duid, out var entry)) continue;   // 不在账号里的设备不接
-                if (entry.Ip == ip) continue;
-                entry.Ip = ip;
-                map[$"ip:{duid}"] = ip;
-                changed = true;
-            }
-            if (changed) ThirdPartyCredentialStore.Save(Brand, map);
+            if (found.Count > 0) await ApplyFoundIpsAsync(found, ct);
+            // 广播没听到 / 设备换了 IP 时，手工 IP 直接握手确认（设置页「手工 IP」对扫地机同样生效）
+            await ProbeManualHostsAsync(ManualHosts(), ct);
             return _entries.Values.Count(e => e.Ip.Length > 0);
         }
         finally
@@ -230,9 +308,151 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
         }
     }
 
+    /// <summary>把 UDP 广播听到的 duid → IP 写回设备表和凭据库；换地址时顺手断开旧客户端。</summary>
+    private async Task<bool> ApplyFoundIpsAsync(Dictionary<string, string> found, CancellationToken ct)
+    {
+        var map = ThirdPartyCredentialStore.Load(Brand);
+        var changed = false;
+        foreach (var (duid, ip) in found)
+        {
+            if (!_entries.TryGetValue(duid, out var entry)) continue;   // 不在账号里的设备不接
+            // 洗地机 / 洗衣机 / 割草机不发局域网广播，也不该记 IP
+            if (RoborockCategories.Semantic(entry.Info.Category, entry.Info.Model) != "vacuum") continue;
+            if (await ApplyIpAsync(entry, ip, ct))
+            {
+                map[$"ip:{duid}"] = ip;
+                changed = true;
+            }
+        }
+        if (changed) ThirdPartyCredentialStore.Save(Brand, map);
+        return changed;
+    }
+
+    /// <summary>换掉一台设备的局域网地址：旧连接必须丢掉，失败计数清零让下一拍立刻用新地址重连。</summary>
+    private static async Task<bool> ApplyIpAsync(Entry entry, string ip, CancellationToken ct)
+    {
+        if (string.Equals(entry.Ip, ip, StringComparison.Ordinal)) return false;
+        await entry.Gate.WaitAsync(ct);
+        try
+        {
+            if (string.Equals(entry.Ip, ip, StringComparison.Ordinal)) return false;
+            entry.Ip = ip;
+            entry.Client?.Dispose();
+            entry.Client = null;
+            entry.LastReadAt = 0;
+            entry.Failures = 0;
+            entry.LastError = "";
+            return true;
+        }
+        finally
+        {
+            entry.Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 手工 IP 兜底：只处理还没拿到 IP 或最近连接失败的扫地机，逐个地址用设备自己的 localKey 握手 + get_status 确认，
+    /// 确认是这台设备才改地址（别的石头设备也会应答握手，但用错密钥解不开回包）。
+    /// </summary>
+    private async Task ProbeManualHostsAsync(IReadOnlyList<string> hosts, CancellationToken ct)
+    {
+        if (hosts.Count == 0) return;
+        foreach (var entry in _entries.Values)
+        {
+            if (RoborockCategories.Semantic(entry.Info.Category, entry.Info.Model) != "vacuum") continue;
+            if (entry.Ip.Length > 0 && entry.Failures == 0) continue;
+
+            foreach (var host in hosts)
+            {
+                if (!IPAddress.TryParse(host, out _)) continue;
+                if (string.Equals(host, entry.Ip, StringComparison.Ordinal)) continue;
+                if (!await ConfirmHostAsync(entry, host, ct)) continue;
+
+                if (await ApplyIpAsync(entry, host, ct))
+                {
+                    var map = ThirdPartyCredentialStore.Load(Brand);
+                    map[$"ip:{entry.Info.Duid}"] = host;
+                    ThirdPartyCredentialStore.Save(Brand, map);
+                }
+                break;
+            }
+        }
+    }
+
+    private static async Task<bool> ConfirmHostAsync(Entry entry, string host, CancellationToken ct)
+    {
+        await entry.Gate.WaitAsync(ct);
+        try
+        {
+            using var probe = new RoborockLocalClient(host, entry.Info.LocalKey, entry.Info.Pv);
+            await probe.GetStatusAsync(ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is RoborockLocalException or TimeoutException or System.IO.IOException
+                                       or SocketException or ObjectDisposedException or InvalidOperationException)
+        {
+            return false;
+        }
+        finally
+        {
+            entry.Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 连接失败 / 没发现 IP 时在后台补一轮局域网发现，不阻塞轮询；同一时间只跑一轮，30 秒内不重复。
+    /// </summary>
+    private void RequestRediscovery()
+    {
+        if (_disposed) return;
+        var now = Environment.TickCount64;
+        if (now - Volatile.Read(ref _lastRediscoveryAt) < RediscoverMinIntervalMs) return;
+        if (Interlocked.CompareExchange(ref _rediscoveryRunning, 1, 0) != 0) return;
+        Volatile.Write(ref _lastRediscoveryAt, now);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RediscoverAsync(CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                /* 后台重发现失败不影响轮询：下一拍连接失败还会再补一次 */
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _rediscoveryRunning, 0);
+            }
+        });
+    }
+
+    private async Task RediscoverAsync(CancellationToken ct)
+    {
+        await _scanGate.WaitAsync(ct);
+        try
+        {
+            if (_disposed) return;
+            if (!_entries.Values.Any(NeedsRediscovery)) return;
+            var found = await ListenAsync(RediscoverWindow, ct);
+            if (found.Count > 0) await ApplyFoundIpsAsync(found, ct);
+            await ProbeManualHostsAsync(ManualHosts(), ct);
+        }
+        finally
+        {
+            _scanGate.Release();
+        }
+    }
+
+    private static bool NeedsRediscovery(Entry entry) =>
+        RoborockCategories.Semantic(entry.Info.Category, entry.Info.Model) == "vacuum"
+        && (entry.Ip.Length == 0 || entry.Failures > 0);
+
     public async Task<DeviceSnapshot?> ReadAsync(string deviceId, CancellationToken ct)
     {
         if (!TryGetEntry(deviceId, out var entry)) return null;
+        // 只识别品类的设备（洗衣机 / 割草机等）：不连本地也不问云端，直接给在线空快照
+        if (!RoborockCategories.IsSupported(entry.Info.Category, entry.Info.Model))
+            return new DeviceSnapshot { Online = true };
 
         await entry.Gate.WaitAsync(ct);
         try
@@ -240,8 +460,18 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
             var now = Environment.TickCount64;
             if (entry.Snapshot != null && now - entry.LastReadAt < MinReadIntervalMs) return entry.Snapshot;
 
+            if (IsWetDryVac(entry))
+            {
+                // 洗地机（A01）不走本地 58867：云端 deviceStatus 里的 DP 表就是全部可读状态
+                var dyad = RoborockDyadStatus.FromCloudStatus(entry.Info.Status, entry.Info.Online);
+                entry.Snapshot = dyad;
+                entry.LastReadAt = now;
+                return dyad;
+            }
+
             if (entry.Ip.Length == 0)
             {
+                RequestRediscovery();
                 // 没有局域网 IP 时先用云端清单里的 deviceStatus 撑起卡片（电量 / 状态），
                 // 动作类命令仍然要求局域网，调用方会拿到明确报错
                 if (entry.Info.Status != null) return RoborockStatus.FromCloudStatus(entry.Info.Status);
@@ -257,16 +487,30 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
                 entry.Snapshot = snapshot;
                 entry.LastReadAt = now;
                 entry.Failures = 0;
+                entry.LastError = "";
                 return snapshot;
             }
-            catch (Exception ex) when (ex is RoborockLocalException or TimeoutException or System.IO.IOException)
+            catch (Exception ex) when (ex is RoborockLocalException or TimeoutException or System.IO.IOException
+                                           or SocketException or ObjectDisposedException or InvalidOperationException)
             {
                 entry.Client.Dispose();
                 entry.Client = null;
                 entry.Failures++;
-                // 偶发丢包保留上一份快照；连续两次才判离线，下一次轮询重连
-                if (entry.Failures < 2 && entry.Snapshot != null) return entry.Snapshot;
-                var offline = new DeviceSnapshot { Online = false };
+                entry.LastError = ex.Message;
+                // 失败也按最小读取间隔节流：偶发丢包保留上一份快照，连续两次才判离线
+                entry.LastReadAt = now;
+                // 连接失败最常见的原因是设备 IP 变了（DHCP 重新分配）：不等 5 分钟的例行扫描，
+                // 后台马上再听一轮 UDP 广播 / 用手工 IP 确认，换到新地址后下一拍就能接上
+                RequestRediscovery();
+                if (entry.Failures < 2)
+                {
+                    if (entry.Snapshot != null) return entry.Snapshot;
+                    entry.Snapshot = new DeviceSnapshot { Online = true };
+                    return entry.Snapshot;
+                }
+                // 离线快照写清原因并清掉旧状态：否则界面会同时挂着「离线」和上一次的「充电中 / 100%」。
+                // 判离线后按最小读取间隔再重连，别每一拍都去撞一台连不上的设备
+                var offline = new DeviceSnapshot { Online = false, Running = false, Status = "设备离线" };
                 entry.Snapshot = offline;
                 return offline;
             }
@@ -366,6 +610,11 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
     {
         if (!TryGetEntry(deviceId, out var entry))
             throw new RoborockLocalException($"未知的石头设备：{deviceId}");
+        if (!RoborockCategories.IsSupported(entry.Info.Category, entry.Info.Model))
+            throw new NotSupportedException(
+                $"{RoborockCategories.TypeNameOf(RoborockCategories.Semantic(entry.Info.Category, entry.Info.Model))}暂不支持远程控制，当前仅识别设备类型");
+        if (IsWetDryVac(entry))
+            throw new NotSupportedException("石头洗地机暂不支持远程控制，当前只展示状态与电量");
         if (entry.Ip.Length == 0)
             throw new RoborockLocalException("还没发现这台扫地机的局域网 IP（确认与电脑同网段）");
 
@@ -424,13 +673,17 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
                         throw new RoborockLocalException($"扫地机不支持的命令：{command.Kind}");
                 }
                 entry.Failures = 0;
+                entry.LastError = "";
                 entry.LastReadAt = 0;   // 下发后立刻回读，界面不用等满一个节拍
             }
-            catch (Exception ex) when (ex is RoborockLocalException or TimeoutException or System.IO.IOException)
+            catch (Exception ex) when (ex is RoborockLocalException or TimeoutException or System.IO.IOException
+                                           or SocketException or ObjectDisposedException or InvalidOperationException)
             {
                 entry.Client.Dispose();
                 entry.Client = null;
                 entry.Failures++;
+                entry.LastError = ex.Message;
+                RequestRediscovery();
                 throw;
             }
         }
@@ -511,20 +764,42 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
         foreach (var duid in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (!map.TryGetValue($"key:{duid}", out var localKey) || localKey.Length == 0) continue;
+            var model = map.TryGetValue($"model:{duid}", out var savedModel) ? savedModel : "";
+            // 老版本只存过型号：按 roborock.wetdryvac. 前缀反推品类，已登录用户的洗地机不用重新登录
+            var category = RoborockCategories.Normalize(
+                map.TryGetValue($"cat:{duid}", out var savedCat) ? savedCat : "", model);
             _entries[duid] = new Entry
             {
                 Info = new RoborockCloudDevice(
                     duid,
-                    map.TryGetValue($"name:{duid}", out var name) ? name : "石头扫地机",
+                    map.TryGetValue($"name:{duid}", out var name) ? name : "",
                     localKey,
-                    map.TryGetValue($"model:{duid}", out var model) ? model : "",
+                    model,
                     map.TryGetValue($"pv:{duid}", out var pv) ? pv : "",
                     true,
-                    null),
+                    ParseStatus(map.TryGetValue($"status:{duid}", out var statusJson) ? statusJson : ""),
+                    category),
                 Ip = map.TryGetValue($"ip:{duid}", out var savedIp) ? savedIp : "",
             };
         }
     }
+
+    /// <summary>状态快照是整份 JSON 落盘的；损坏 / 空串按「没有状态」处理，不影响设备出现。</summary>
+    private static JsonObject? ParseStatus(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            return JsonNode.Parse(json) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsWetDryVac(Entry entry) =>
+        RoborockCategories.IsWetDryVac(entry.Info.Category, entry.Info.Model);
 
     private void ReplaceEntries(IReadOnlyList<RoborockCloudDevice> devices)
     {
@@ -554,6 +829,8 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
             map[$"name:{device.Duid}"] = device.Name;
             map[$"model:{device.Duid}"] = device.Model;
             map[$"pv:{device.Duid}"] = device.Pv;
+            map[$"cat:{device.Duid}"] = device.Category;
+            map[$"status:{device.Duid}"] = device.Status?.ToJsonString() ?? "";
         }
         // 账号里已经不存在的设备：把它的键一起清掉，别留在凭据文件里
         var keep = devices.Select(d => d.Duid).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -564,7 +841,8 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
             var duid = key[(colon + 1)..];
             if (key.StartsWith("key:", StringComparison.Ordinal) || key.StartsWith("name:", StringComparison.Ordinal)
                 || key.StartsWith("model:", StringComparison.Ordinal) || key.StartsWith("pv:", StringComparison.Ordinal)
-                || key.StartsWith("ip:", StringComparison.Ordinal))
+                || key.StartsWith("ip:", StringComparison.Ordinal) || key.StartsWith("cat:", StringComparison.Ordinal)
+                || key.StartsWith("status:", StringComparison.Ordinal))
             {
                 if (!keep.Contains(duid)) map.Remove(key);
             }
@@ -632,24 +910,28 @@ internal sealed class RoborockProvider : IThirdPartyProvider, IDisposable
     /// 石头云端下发的设备名往往只有型号（如「P20 Pro」），卡片 / 抽屉标题里补上品牌前缀，
     /// 和「美的空调」保持同一种写法；用户自己起过带品牌的名字就不重复叠加。
     /// </summary>
-    internal static string BrandName(string? name)
+    internal static string BrandName(string? name, bool wetDry = false) =>
+        BrandName(name, wetDry ? "石头洗地机" : "石头扫地机");
+
+    private static string BrandName(string? name, string fallback)
     {
         var trimmed = (name ?? "").Trim();
-        if (trimmed.Length == 0) return "石头扫地机";
+        if (trimmed.Length == 0) return fallback;
         if (trimmed.StartsWith("石头", StringComparison.Ordinal)
             || trimmed.StartsWith("roborock", StringComparison.OrdinalIgnoreCase)) return trimmed;
         return $"石头 {trimmed}";
     }
 
-    private static string ModelName(string model)
+    private static string ModelName(string model, string semantic = "vacuum")
     {
-        if (string.IsNullOrWhiteSpace(model)) return "扫地机";
+        if (string.IsNullOrWhiteSpace(model)) return RoborockCategories.TypeNameOf(semantic);
         var name = model.Trim();
         return name.StartsWith("roborock.", StringComparison.OrdinalIgnoreCase) ? name["roborock.".Length..] : name;
     }
 
     public void Dispose()
     {
+        _disposed = true;
         foreach (var entry in _entries.Values)
         {
             entry.Client?.Dispose();

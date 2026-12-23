@@ -25,6 +25,7 @@ using MiHomeHub.Services;
 using MiHomeHub.Services.DeviceCommands;
 using MiHomeHub.Services.ThirdParty;
 using MiHomeHub.Services.ThirdParty.Tuya;
+using Midea = MiHomeHub.Services.ThirdParty.Midea;
 using QRCoder;
 
 namespace MiHomeHub.ViewModels;
@@ -690,6 +691,10 @@ public partial class MainViewModel : ObservableObject
         }
 
         var currentRoom = string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
+        // 第三方设备默认落在「第三方」伪房间：选择里不出现「第三方」，按未分配房间显示；没改就不算换房间
+        if (string.Equals(currentRoom, ThirdPartyProjection.ThirdPartyRoomName, StringComparison.Ordinal) &&
+            string.Equals(room, "未分配房间", StringComparison.Ordinal))
+            room = currentRoom;
         var roomChanged = !string.Equals(room, currentRoom, StringComparison.Ordinal);
         if (roomChanged)
         {
@@ -858,7 +863,8 @@ public partial class MainViewModel : ObservableObject
         }
         if (string.Equals(name, "全部", StringComparison.CurrentCulture) ||
             string.Equals(name, "已隐藏", StringComparison.CurrentCulture) ||
-            string.Equals(name, "全屋", StringComparison.CurrentCulture))
+            string.Equals(name, "全屋", StringComparison.CurrentCulture) ||
+            string.Equals(name, ThirdPartyProjection.ThirdPartyRoomName, StringComparison.CurrentCulture))
         {
             error = $"「{name}」是内置视图名，换一个吧";
             return "";
@@ -882,7 +888,8 @@ public partial class MainViewModel : ObservableObject
         names.Add("未分配房间");
 
         return names
-            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Where(n => !string.IsNullOrWhiteSpace(n)
+                && !string.Equals(n.Trim(), ThirdPartyProjection.ThirdPartyRoomName, StringComparison.Ordinal))
             .Distinct(StringComparer.CurrentCultureIgnoreCase)
             .ToList();
     }
@@ -1230,6 +1237,8 @@ public partial class MainViewModel : ObservableObject
             .ThenBy(n => n, StringComparer.CurrentCulture)
             .ToList();
         var current = GetChannelRoomName(channel);
+        if (string.Equals(current, ThirdPartyProjection.ThirdPartyRoomName, StringComparison.Ordinal))
+            current = "未分配房间";
         if (!string.IsNullOrWhiteSpace(current) &&
             !names.Contains(current, StringComparer.CurrentCultureIgnoreCase))
             names.Insert(0, current);
@@ -1289,9 +1298,13 @@ public partial class MainViewModel : ObservableObject
             .ThenBy(n => n, StringComparer.CurrentCulture)
             .ToList();
         // 设备当前房间不在列表里（例如共享设备 / 别的家庭的房间名）也要能显示
-        if (!string.IsNullOrWhiteSpace(device.RoomName) &&
-            !ordered.Contains(device.RoomName, StringComparer.CurrentCultureIgnoreCase))
-            ordered.Insert(0, device.RoomName);
+        var current = string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
+        // 「第三方」伪房间不出现在房间选择里：第三方设备未归位时按未分配房间显示
+        if (string.Equals(current, ThirdPartyProjection.ThirdPartyRoomName, StringComparison.Ordinal))
+            current = "未分配房间";
+        if (!string.IsNullOrWhiteSpace(current) &&
+            !ordered.Contains(current, StringComparer.CurrentCultureIgnoreCase))
+            ordered.Insert(0, current);
 
         DrawerRoomOptions.Clear();
         foreach (var n in ordered)
@@ -1299,7 +1312,7 @@ public partial class MainViewModel : ObservableObject
             DrawerRoomOptions.Add(new OptionItem { Label = n, Value = n });
         }
         DrawerDeviceName = EditableNameOf(device);
-        DrawerRoom = string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
+        DrawerRoom = current;
         DrawerNameError = "";
         OnPropertyChanged(nameof(HasCustomDrawerName));
     }
@@ -1466,7 +1479,7 @@ public partial class MainViewModel : ObservableObject
             {
                 if (string.IsNullOrEmpty(did)) continue;
                 if (!byDid.TryGetValue(did, out var member)) continue;
-                if (member.IsSplitChild || member.IsGroup) continue;
+                if (member.IsSplitChild || member.IsGroup || IsDeletedDevice(member)) continue;
                 // 只在本轮清单里去重；不能拿上一次的 DrawerGroupMembers 判重——
                 // 同一个组连开两次时会把成员全跳过、清空成「没有组内设备」，下次又出来
                 if (members.Contains(member)) continue;
@@ -1614,6 +1627,9 @@ public partial class MainViewModel : ObservableObject
         DrawerMetricTiles.Clear();
         DrawerRemoteKeys.Clear();
         HasAdvancedPanel = false;
+        AdvancedPanelTitle = "高级设置";
+        DrawerAiPanelActive = false;
+        ShowDrawerAiPrompt = false;
         HasAdvancedActions = false;
         HasDrawerMetricTiles = false;
         // 详情收起时气泡一定也跟着没了：状态留在「开着」会挡住下一次点外面
@@ -1755,6 +1771,10 @@ public partial class MainViewModel : ObservableObject
             device.IsBusy = false;
             UpdateStats();
         }
+
+        // 第三方家电开关走局域网异步回包：立刻回读一次，状态卡与电源开关不用等下一拍轮询
+        if (device.IsThirdParty && (device.HasAppliancePanel || device.IsMideaWaterHeater))
+            await RefreshStatesAsync(includeMetrics: false);
 
         // 在抽屉里把另一台空调打开了：桌面空调卡若正盯着一台没开的，就跟着切到这台
         if (device.IsAc) FollowRunningAc(device);
@@ -2007,13 +2027,34 @@ public partial class MainViewModel : ObservableObject
             return;
         }
         if (device.IsBusy) return;
+        if (!device.IsOn)
+        {
+            Log($"{device.Name} 已关机，先打开电源");
+            return;
+        }
 
         var start = !device.ApplianceRunning;
+        var actionLabel = device.ApplianceStartPauseLabel;
         device.IsBusy = true;
         try
         {
-            await ThirdPartyHub.Instance.SetApplianceStartAsync(device.TargetDid, start, CancellationToken.None);
-            Log($"{device.Name} → {(start ? "启动" : "暂停")}");
+            // 洗衣机 / 干衣机待机启动：把面板上选好的程序 / 档位和启动一起发下去（选的时候只改本地、不发指令）；
+            // 暂停后继续只是恢复运行，不重发参数。
+            if (device.CanStartWithParams && start && !device.AppliancePaused)
+            {
+                await ThirdPartyHub.Instance.SetApplianceStartWithParamsAsync(device.TargetDid,
+                    device.WasherProgramInput,
+                    device.WasherParam1Input,
+                    device.WasherParam2Input,
+                    device.IsWasherWaterLevelVisible ? device.WasherWaterLevelInput : null,
+                    CancellationToken.None);
+                device.MarkWasherParamsSent();
+            }
+            else
+            {
+                await ThirdPartyHub.Instance.SetApplianceStartAsync(device.TargetDid, start, CancellationToken.None);
+            }
+            Log($"{device.Name} → {actionLabel}");
         }
         catch (Exception ex)
         {
@@ -2042,10 +2083,12 @@ public partial class MainViewModel : ObservableObject
         try
         {
             await ThirdPartyHub.Instance.SetApplianceStartWithParamsAsync(device.TargetDid,
-                (int)Math.Round(device.WasherProgramInput),
-                (int)Math.Round(device.WasherParam1Input),
-                (int)Math.Round(device.WasherParam2Input), CancellationToken.None);
-            Log($"{device.Name} → 按参数启动（程序 {device.WasherProgramInput:0}）");
+                device.WasherProgramInput,
+                device.WasherParam1Input,
+                device.WasherParam2Input,
+                device.IsWasherWaterLevelVisible ? device.WasherWaterLevelInput : null,
+                CancellationToken.None);
+            Log($"{device.Name} → 按参数启动（程序 {OptionLabel(device.WasherProgramPickerOptions, device.WasherProgramInput)}）");
         }
         catch (Exception ex)
         {
@@ -2058,6 +2101,10 @@ public partial class MainViewModel : ObservableObject
 
         await RefreshStatesAsync(includeMetrics: false);
     }
+
+    private static string OptionLabel(IReadOnlyList<OptionItem> options, int value) =>
+        options.FirstOrDefault(o => o.Value is int code && code == value)?.Label
+        ?? value.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>蒸烤箱开火：模式 + 温度 + 时长一次下发，下发后立刻回读确认。</summary>
     [RelayCommand]
@@ -2405,10 +2452,12 @@ public partial class MainViewModel : ObservableObject
             _detailDevice.AcTargetTempSink = null;
             _detailDevice.BathTargetTempSink = null;
             _detailDevice.WaterHeaterTargetTempSink = null;
+            _detailDevice.MideaHeaterTargetTempSink = null;
             _detailDevice.CookingTargetTempSink = null;
             _detailDevice.CookingKeepWarmTempSink = null;
             if (_curtainChannelHandler != null)
                 _detailDevice.CurtainChannelTargetEdited -= _curtainChannelHandler;
+            _duplexParamCommitCts?.Cancel();
         }
         foreach (var timer in _curtainChannelTimers.Values) timer.Dispose();
         _curtainChannelTimers.Clear();
@@ -2419,6 +2468,7 @@ public partial class MainViewModel : ObservableObject
         device.AcTargetTempSink = temp => _ = ApplyAcTargetTempAsync(device, temp);
         device.BathTargetTempSink = temp => _ = ApplyBathTargetTempAsync(device, temp);
         device.WaterHeaterTargetTempSink = temp => _ = ApplyWaterHeaterTargetTempAsync(device, temp);
+        device.MideaHeaterTargetTempSink = temp => _ = ApplyMideaHeaterTargetTempAsync(device, temp);
         device.CookingTargetTempSink = temp => _ = ApplyCookingTempAsync(device, false, temp);
         device.CookingKeepWarmTempSink = temp => _ = ApplyCookingTempAsync(device, true, temp);
         _detailHandler = (_, e) =>
@@ -2474,6 +2524,11 @@ public partial class MainViewModel : ObservableObject
                 ScheduleAirerTargetCommit(device);
             else if (e.PropertyName is nameof(MijiaDevice.CurtainTravelSeconds))
                 ScheduleCurtainTravelSave(device);
+            else if (e.PropertyName is nameof(MijiaDevice.WasherProgramInput)
+                     or nameof(MijiaDevice.WasherParam1Input)
+                     or nameof(MijiaDevice.WasherParam2Input)
+                     or nameof(MijiaDevice.WasherWaterLevelInput))
+                ScheduleDuplexParamCommit(device);
         };
         device.PropertyChanged += _detailHandler;
         _curtainChannelHandler = channel =>
@@ -2493,8 +2548,10 @@ public partial class MainViewModel : ObservableObject
         {
             _loadingDetail = true;
 
+            // 第三方设备没有米家规格：控制模型由本地品牌客户端注入，不能拿去问云端规格服务
+            var thirdParty = ThirdPartyHub.Instance.Handles(device.Did);
             // 规格可能还在后台解析：打开抽屉时就地补一次，面板立刻可用
-            if (device.Spec == null)
+            if (device.Spec == null && !thirdParty)
             {
                 var spec = await DeviceSpecService.GetAsync(client, device);
                 if (spec != null)
@@ -2570,7 +2627,7 @@ public partial class MainViewModel : ObservableObject
                 // 滑杆从当前位置起步；规格里没有可写设定位置时这张滑杆根本不显示
                 device.CurtainTarget = device.CurtainPosition;
             }
-            else if (device.IsAc)
+            else if (device.IsAc && !thirdParty)
             {
                 var schema = await MijiaSpecService.GetAcSchemaAsync(device.SpecType);
                 device.AcSchema = schema;
@@ -2708,6 +2765,10 @@ public partial class MainViewModel : ObservableObject
         if (device.RouterSchema is { } router)
             foreach (var (siid, piid) in router.PollKeys())
                 query.Add((device.TargetDid, siid, piid));
+        // 电子围栏：设备群与成员设备的在线状态 / 时长 / 上线方式 / 进群 / 绑定信息一次读齐
+        if (device.FenceSchema is { Valid: true } fence)
+            foreach (var (siid, piid) in fence.ReadKeys())
+                query.Add((device.TargetDid, siid, piid));
         foreach (var ch in device.Channels)
         {
             query.Add((device.TargetDid, ch.Siid, ch.Piid));
@@ -2755,6 +2816,8 @@ public partial class MainViewModel : ObservableObject
             device.ApplyAirerStates(map);
             device.ApplyWaterHeaterStates(map);
             device.ApplyCookingStates(map);
+            // 电子围栏的设备群与各成员设备状态（与通用属性里的可写配置一并回填）
+            device.ApplyFenceStates(map);
             UpdateDrawerMetricTiles(device, map);
             // 打开抽屉这一批值里就带着有人状态与照度，先回填一次，不等下一拍轮询
             ApplySensorState(device, map);
@@ -3226,14 +3289,18 @@ public partial class MainViewModel : ObservableObject
         DrawerActionGroups.Clear();
         if (actions.Count == 0) return;
         var indexed = actions.Select((a, i) => (Action: a, Index: i));
-        foreach (var group in indexed
-                     .GroupBy(x => x.Action.GroupTitle)
-                     .OrderBy(g => SpecActionPresentation.GroupOrder(g.Key))
-                     .ThenBy(g => g.Min(x => x.Index)))
+        var groups = indexed
+            .GroupBy(x => x.Action.GroupTitle)
+            .OrderBy(g => SpecActionPresentation.GroupOrder(g.Key))
+            .ThenBy(g => g.Min(x => x.Index))
+            .ToList();
+        var hideOtherTitle = groups.Count == 1 && groups[0].Key == SpecActionPresentation.GroupOther;
+        foreach (var group in groups)
         {
             DrawerActionGroups.Add(new SpecActionGroupVm
             {
                 Title = group.Key,
+                ShowTitle = !hideOtherTitle,
                 Items = group.OrderBy(x => x.Index).Select(x => x.Action).ToList()
             });
         }
@@ -3315,8 +3382,13 @@ public partial class MainViewModel : ObservableObject
         DrawerMetricTiles.Clear();
         RefreshDrawerConsumables(device);
         var spec = device.Spec;
+        var aiGenerated = spec?.AiGenerated == true;
+        DrawerAiPanelActive = aiGenerated;
+        ShowDrawerAiPrompt = device.IsThirdParty && !aiGenerated
+                             && ThirdPartyHub.Instance.CanOptimizeDevice(device.TargetDid);
         if (spec == null)
         {
+            AdvancedPanelTitle = "高级设置";
             HasAdvancedPanel = false;
             HasAdvancedActions = false;
             HasDrawerMetricTiles = false;
@@ -3334,32 +3406,49 @@ public partial class MainViewModel : ObservableObject
         // 按描述分组会把它们并成一张卡，出现多行同名的滑杆。
         // 耗材卡（滤芯/电量）已经单独列出，高级设置里不再重复铺这些只读行
         var consumableKeys = spec.ConsumableProps.Select(c => (c.Siid, c.Piid)).ToHashSet();
-        var groups = spec.Properties
-            .Where(p => !consumableKeys.Contains((p.Siid, p.Piid)) && ShouldShowProp(device, p))
-            .GroupBy(p => p.Siid)
+        var props = spec.Properties
+            .Where(p => !consumableKeys.Contains((p.Siid, p.Piid)) && ShouldShowProp(device, p, spec.AiGenerated))
             .ToList();
-        var descCounts = groups
-            .GroupBy(g => g.First().ServiceDesc)
-            .ToDictionary(g => g.Key, g => g.Count());
-        var descSeq = new Dictionary<string, int>(StringComparer.Ordinal);
         var groupTitles = new Dictionary<int, string>();
-        foreach (var group in groups)
+        if (spec.AiGenerated)
         {
-            var desc = group.First().ServiceDesc;
-            var title = desc;
-            if (descCounts.TryGetValue(desc, out var total) && total > 1)
+            // AI 面板按模型给的分组归并：同一组可能跨多个服务（开关在 2、档位在 32），
+            // 不能再按 siid 切，否则会出现「常用控制 1 / 常用控制 2」把一组拆散。
+            foreach (var group in props.GroupBy(p =>
+                         string.IsNullOrWhiteSpace(p.ServiceDesc) ? "AI 优化" : p.ServiceDesc.Trim()))
             {
-                descSeq[desc] = descSeq.GetValueOrDefault(desc) + 1;
-                title = $"{desc} {descSeq[desc]}";
+                DrawerSpecAdvancedGroups.Add(new SpecGroupVm
+                {
+                    Title = group.Key,
+                    Items = BuildPropVms(device, group.ToList(), ScheduleSpecCommit)
+                });
             }
-
-            var groupTitle = string.IsNullOrWhiteSpace(title) ? "属性" : title;
-            groupTitles[group.Key] = groupTitle;
-            DrawerSpecAdvancedGroups.Add(new SpecGroupVm
+        }
+        else
+        {
+            var groups = props.GroupBy(p => p.Siid).ToList();
+            var descCounts = groups
+                .GroupBy(g => g.First().ServiceDesc)
+                .ToDictionary(g => g.Key, g => g.Count());
+            var descSeq = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var group in groups)
             {
-                Title = groupTitle,
-                Items = BuildPropVms(device, group.ToList(), ScheduleSpecCommit)
-            });
+                var desc = group.First().ServiceDesc;
+                var title = desc;
+                if (descCounts.TryGetValue(desc, out var total) && total > 1)
+                {
+                    descSeq[desc] = descSeq.GetValueOrDefault(desc) + 1;
+                    title = $"{desc} {descSeq[desc]}";
+                }
+
+                var groupTitle = string.IsNullOrWhiteSpace(title) ? "属性" : title;
+                groupTitles[group.Key] = groupTitle;
+                DrawerSpecAdvancedGroups.Add(new SpecGroupVm
+                {
+                    Title = groupTitle,
+                    Items = BuildPropVms(device, group.ToList(), ScheduleSpecCommit)
+                });
+            }
         }
 
         var actions = spec.Actions
@@ -3402,13 +3491,22 @@ public partial class MainViewModel : ObservableObject
         }
 
         RebuildQuickActionLayout();
+        AdvancedPanelTitle = spec.AiGenerated
+            ? "AI 优化面板"
+            : device.Did.StartsWith("haier:", StringComparison.OrdinalIgnoreCase)
+              || (device.Did.StartsWith("midea:", StringComparison.OrdinalIgnoreCase) && device.IsWaterPurifier)
+                ? "高级设置"
+                : device.IsThirdParty ? "AI 优化" : "高级设置";
         HasAdvancedPanel = DrawerSpecAdvancedGroups.Count > 0;
         HasAdvancedActions = DrawerSpecAdvancedActions.Count > 0;
-        // 涂鸦这类设备的功能几乎全在规格属性里（出粮、模式、档位），没有整排的米家专用面板：
-        // 属性不多时直接摊开，别让用户为了点一次出粮先去展开「高级设置」
-        // （专用服务之外还会多出一组「更多控制」，阈值放到 3 组）
-        if (device.Did.StartsWith("tuya:", StringComparison.OrdinalIgnoreCase) &&
-            DrawerSpecAdvancedGroups.Count is > 0 and <= 3)
+        // AI 优化面板生成后直接摊开，让用户一眼看到这次重排了哪些字段；
+        // 涂鸦 / 海尔这类本地合成的规格属性也不多，保留原来的自动展开规则
+        if (spec.AiGenerated && DrawerSpecAdvancedGroups.Count > 0)
+            IsAdvancedExpanded = true;
+        else if ((device.Did.StartsWith("tuya:", StringComparison.OrdinalIgnoreCase)
+                  || device.Did.StartsWith("haier:", StringComparison.OrdinalIgnoreCase)
+                  || (device.Did.StartsWith("midea:", StringComparison.OrdinalIgnoreCase) && device.IsWaterPurifier))
+                 && DrawerSpecAdvancedGroups.Count is > 0 and <= 3)
             IsAdvancedExpanded = true;
         // 顶部动作格的列数：最多三列；2 枚并一排、4 枚排成 2×2，末尾不留半行空格
         DrawerSpecActionColumns = DrawerSpecAdvancedActions.Count switch
@@ -3601,7 +3699,7 @@ public partial class MainViewModel : ObservableObject
         return items;
     }
 
-    private static bool ShouldShowProp(MijiaDevice device, SpecPropertyDef p)
+    private static bool ShouldShowProp(MijiaDevice device, SpecPropertyDef p, bool aiGenerated = false)
     {
 // 规格里读不出可用档位（路由器加密强度这类只有一档空名字的枚举）：
         // 画出来也选不出别的，直接收起；属性本身仍留给场景/自动化按数值下发
@@ -3609,6 +3707,13 @@ public partial class MainViewModel : ObservableObject
 
         // 写-only 触发项（出粮份数 / 复位开关）已收成顶部快捷操作按钮，高级设置里不再重复铺一行
         if (p.Writable && IsTriggerProp(p, out _, out _)) return false;
+
+        // AI 优化面板是单独贴在详情里的规格，不和专用卡去重：否则空调 / 扫地机的同名属性会被收掉
+        if (aiGenerated)
+        {
+            if (p.Writable && p.Kind == SpecControlKind.Value) return false;
+            return p.Desc != p.Name;
+        }
 
         // 喂食器的份数与状态已经在首屏「喂食」面板里：条目少时整块高级设置自然不出现
         if (device.HasFeederPanel && p.Name is "manual-feed" or "feed-state" or "charging") return false;
@@ -3621,6 +3726,9 @@ public partial class MainViewModel : ObservableObject
 
         // 路由器的连接信息与常用开关已在专用卡片里，高级设置不再重复铺一遍
         if (device.IsRouter && device.RouterSchema is { } router && router.Covers(p)) return false;
+
+        // 电子围栏：设备群与成员设备的在线状态 / 时长 / 绑定信息已在「设备群」卡里，高级设置不再重复
+        if (device.FenceSchema is { Valid: true } fence && fence.Covers(p)) return false;
 
         // 整机电源/多路通道已在专门卡片里展示
         if (device.HasPower && p.Siid == device.PowerSiid && p.Piid == device.PowerPiid) return false;
@@ -3670,9 +3778,17 @@ public partial class MainViewModel : ObservableObject
             (CardMetricsCatalog.IsContactMetric(p.Name) || CardMetricsCatalog.IsIlluminance(p.Name)))
             return false;
 
+        // 家电状态卡已展示工作状态与剩余时间，高级设置里不再重复
+        if (device.HasAppliancePanel && device.ApplianceWorkSchema is { Valid: true }
+            && p.ServiceName is "washer" or "dryer" or "dishwasher" or "oven"
+            && p.Name is "status" or "left-time")
+            return false;
+
         // 可写但没有范围/选项的可写项（配置字符串等）P0 没有合适的控件，不铺只读行
         if (p.Writable && p.Kind == SpecControlKind.Value) return false;
         if (p.Writable) return true;
+        // 第三方按数字模型 / 功能点合成的规格：只读数值读数（Desc 已是云端中文名）也铺出来
+        if (device.IsThirdParty && p.IsNumeric && p.Desc != p.Name) return true;
         return p.IsBool || p.Options.Count > 0 || MetricPropNames.Contains(p.Name);
     }
 
@@ -3701,6 +3817,8 @@ public partial class MainViewModel : ObservableObject
     {
         // 格式化存储卡 / 磁盘不可逆，任何设备都不在详情里摆这枚键，交给米家 App
         if (IsFormatAction(a)) return false;
+        // 摄像头详情顶部已有内置实时画面，规格里的「开始实时视频流」（start-p2p-stream）不再重复摆一枚按钮
+        if (device.IsCamera && a.Name.Equals("start-p2p-stream", StringComparison.OrdinalIgnoreCase)) return false;
         if (device.IsVirtual && a.Siid != device.ChannelSiid) return false;
         if (a.Desc == a.Name) return false;
         if (device.IsCurtain && a.Name == "motion-state-toggle") return false;
@@ -5473,6 +5591,101 @@ public partial class MainViewModel : ObservableObject
             d.WaterHeaterTargetTemp = prev;
             d.RefreshWaterHeaterTargetTempInput();
             Log($"设置热水器水温失败：{ex.Message}");
+        }
+    }
+
+    // ===== 美的燃气热水器（0xE3，局域网直连）：目标水温与三项特色功能，值直接走第三方通道 =====
+
+    private async Task ApplyMideaHeaterTargetTempAsync(MijiaDevice d, double target)
+    {
+        if (!d.IsMideaWaterHeater || !d.IsOnline || d.IsBusy)
+        {
+            Log($"{d.Name} 离线或正忙，水温指令未下发");
+            d.RefreshMideaHeaterTargetTempInput();
+            return;
+        }
+
+        var next = Math.Clamp(Math.Round(target),
+            Midea.MideaWaterHeaterCommand.TempMin, Midea.MideaWaterHeaterCommand.TempMax);
+        if (Math.Abs(next - d.MideaHeaterTargetTemp) < 0.001)
+        {
+            d.RefreshMideaHeaterTargetTempInput();
+            return;
+        }
+
+        var prev = d.MideaHeaterTargetTemp;
+        d.MideaHeaterTargetTemp = next; // 先按目标铺上，下发期间数字不来回闪
+        d.IsBusy = true;
+        try
+        {
+            await ThirdPartyHub.Instance.SetWaterHeaterOptionAsync(d.TargetDid,
+                ThirdPartyCommandKind.TargetTemp, next, CancellationToken.None);
+            Log($"{d.Name} 目标水温 → {next:0.#}℃");
+        }
+        catch (Exception ex)
+        {
+            d.MideaHeaterTargetTemp = prev;
+            Log($"设置热水器水温失败：{ex.Message}");
+        }
+        finally
+        {
+            d.IsBusy = false;
+            d.RefreshMideaHeaterTargetTempInput();
+        }
+    }
+
+    /// <summary>快捷模式「高温水 55℃」：把目标水温一步设到 55℃。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task MideaHeaterHighTempAsync() =>
+        DrawerDevice is { IsMideaWaterHeater: true } d
+            ? ApplyMideaHeaterTargetTempAsync(d, Midea.MideaWaterHeaterCommand.HighTempQuick)
+            : Task.CompletedTask;
+
+    /// <summary>零冷水 / 单次零冷水 / 水量增压：开关的双绑已把目标状态写进设备，这里按它下发；
+    /// 下发失败就把开关翻回去，不让界面显示一个设备上并不存在的状态。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task ToggleMideaHeaterOptionAsync(string? option)
+    {
+        if (DrawerDevice is not { IsMideaWaterHeater: true } d) return;
+        var (on, kind, label) = option switch
+        {
+            "zeroCold" => (d.MideaHeaterZeroCold, ThirdPartyCommandKind.HeaterZeroColdWater, "零冷水"),
+            "zeroColdPulse" => (d.MideaHeaterZeroColdPulse, ThirdPartyCommandKind.HeaterZeroColdPulse, "单次零冷水"),
+            "smartVolume" => (d.MideaHeaterSmartVolume, ThirdPartyCommandKind.HeaterSmartVolume, "水量增压"),
+            _ => (false, ThirdPartyCommandKind.Power, ""),
+        };
+        if (label.Length == 0) return;
+        if (!d.IsOnline)
+        {
+            Log($"{d.Name} 离线，指令未下发");
+            RevertMideaHeaterOption(d, option, !on);
+            return;
+        }
+
+        d.IsBusy = true;
+        try
+        {
+            await ThirdPartyHub.Instance.SetWaterHeaterOptionAsync(d.TargetDid, kind, on ? 1 : 0, CancellationToken.None);
+            Log($"{d.Name} → {label}{(on ? "开启" : "关闭")}");
+        }
+        catch (Exception ex)
+        {
+            RevertMideaHeaterOption(d, option, !on);
+            Log($"控制失败：{ex.Message}");
+        }
+        finally
+        {
+            d.IsBusy = false;
+        }
+    }
+
+    private static void RevertMideaHeaterOption(MijiaDevice d, string? option, bool value)
+    {
+        switch (option)
+        {
+            case "zeroCold": d.MideaHeaterZeroCold = value; break;
+            case "zeroColdPulse": d.MideaHeaterZeroColdPulse = value; break;
+            case "smartVolume": d.MideaHeaterSmartVolume = value; break;
         }
     }
 

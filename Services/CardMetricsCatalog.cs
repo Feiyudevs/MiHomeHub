@@ -21,7 +21,7 @@ public static class CardMetricsCatalog
     private static readonly HashSet<string> MetricNames = new(StringComparer.Ordinal)
     {
         "temperature", "relative-humidity", "humidity", "pm2.5", "pm10", "pm1", "illuminance",
-        "co2", "tvoc", "hcho", "noise", "dust", "tds-in", "air-quality", "water-level",
+        "co2", "tvoc", "hcho", "noise", "dust", "tds-in", "tds-out", "air-quality", "water-level",
         "electric-power", "power-consumption", "voltage", "electric-current",
         "download-speed", "upload-speed", "connected-device-number",
         "occupancy", "contact-state",

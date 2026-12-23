@@ -53,6 +53,13 @@ public sealed class AiProviderConfig
     /// <summary>单次回复的 token 上限。</summary>
     public int MaxTokens { get; set; } = 4096;
 
+    /// <summary>
+    /// 请求时告诉服务商关闭思考过程（DeepSeek 的思考模型带图调工具时会把 max_tokens 全花在思考上，
+    /// 根本走不到工具调用）。只影响单次请求的副本，不读写配置。
+    /// </summary>
+    [JsonIgnore]
+    public bool DisableThinking { get; set; }
+
     /// <summary>地址和模型都填了才算配好；缺一个就不发请求。</summary>
     [JsonIgnore]
     public bool IsConfigured =>

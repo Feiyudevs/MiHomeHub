@@ -13,6 +13,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
+using MiHomeHub.Services;
 using MiHomeHub.Services.Utilities;
 
 namespace MiHomeHub.ViewModels;
@@ -32,12 +33,14 @@ public sealed class UtilityAccountItemVm : IPickOption
     public bool StatusOk { get; init; }
     public bool StatusWarn { get; init; }
     public bool StatusDanger { get; init; }
+    public bool HasAlias { get; init; }
     public bool IsSelected { get; set; }
     public bool ShowCheck { get; set; }
     public bool IsPrimary { get; set; }
     public string Label => Title;
     public object Value => Id;
-    public string? Meta => AccountLine;
+    /// <summary>有别名时下拉里只显示别名，不再把户号挂在副标题上。</summary>
+    public string? Meta => HasAlias ? null : AccountLine;
     public string? Hint { get; init; }
 }
 
@@ -62,23 +65,48 @@ public sealed class UtilityTariffItemVm
 {
     public required string Label { get; init; }
     public required string Value { get; init; }
+    /// <summary>当前阶梯所在的档位（1 起）；0 表示普通信息项、不上档位色。</summary>
+    public int TierLevel { get; init; }
+    public bool IsTierGreen => TierLevel == 1;
+    public bool IsTierOrange => TierLevel == 2;
+    public bool IsTierRed => TierLevel >= 3;
 }
 
-/// <summary>月度账单列表的一行。</summary>
+/// <summary>官方年度阶梯表里的一档：第一档 · 0–2400 度 · 0.4556 元/度。</summary>
+public sealed class UtilityTariffTierVm
+{
+    public required string Name { get; init; }
+    public required string RangeText { get; init; }
+    public required string PriceText { get; init; }
+    /// <summary>按档位上色：一档绿、二档橙、三档及以上红（颜色走主题语义色，见 UtilitiesPanelView 样式）。</summary>
+    public int TierLevel { get; init; }
+    public bool IsTierGreen => TierLevel == 1;
+    public bool IsTierOrange => TierLevel == 2;
+    public bool IsTierRed => TierLevel >= 3;
+    public string LineText => string.IsNullOrEmpty(RangeText) ? $"{Name} · {PriceText}" : $"{Name} · {RangeText} · {PriceText}";
+}
+
+/// <summary>合并后的月度账单 / 缴费记录一行：官方账单 + 官方缴费流水 + 手动标记。</summary>
 public sealed class UtilityDetailBillVm
 {
+    /// <summary>账期键（yyyy-MM）；纯缴费记录可能为空。</summary>
+    public required string Period { get; init; }
+    /// <summary>所属月份（yyyy-MM）：按账期归月，没有账期的缴费记录按缴费日期归月。</summary>
+    public required string MonthKey { get; init; }
+    /// <summary>网格卡片里的月份标题（如「12月」），账期缺失时退回日期文本。</summary>
+    public string MonthText { get; init; } = "";
     public required string PeriodText { get; init; }
     public required string AmountText { get; init; }
     public required string UsageText { get; init; }
     public required string StatusText { get; init; }
-}
-
-/// <summary>缴费记录列表的一行。</summary>
-public sealed class UtilityDetailPaymentVm
-{
-    public required string DateText { get; init; }
-    public required string AmountText { get; init; }
-    public required string NoteText { get; init; }
+    public required string StatusTip { get; init; }
+    public bool IsPaid { get; init; }
+    public bool IsUnpaid { get; init; }
+    public bool IsManualPaid { get; init; }
+    public bool CanMarkPaid { get; init; }
+    public bool CanUnmarkPaid { get; init; }
+    public bool CanTogglePaid => CanMarkPaid || CanUnmarkPaid;
+    public string ActionText => IsPaid ? "取消标记" : "标为已缴费";
 }
 
 /// <summary>账单总览里选中某个户号后的完整明细：概况、基本信息、逐日用电、月度账单与缴费记录。</summary>
@@ -88,6 +116,8 @@ public sealed class UtilityAccountDetailVm
     public required string ProviderId { get; init; }
     public required string Title { get; init; }
     public required string AccountLine { get; init; }
+    /// <summary>用户起的别名；空串表示还没起，显示默认脱敏称呼。</summary>
+    public string Alias { get; init; } = "";
     public required string Region { get; init; }
     public required string Updated { get; init; }
     public required string Status { get; init; }
@@ -100,9 +130,13 @@ public sealed class UtilityAccountDetailVm
     public required string BalanceText { get; init; }
     public required string ArrearsText { get; init; }
     public required string YearUsageText { get; init; }
-    public required string DueDateText { get; init; }
+    /// <summary>「今年用电 / 今年用气 / 今年用水」按账单类型切换。</summary>
+    public required string YearUsageLabel { get; init; }
+    /// <summary>逐日用电页签只对电费户号显示；燃气没有逐日用量。</summary>
+    public bool ShowDailyTab { get; init; } = true;
+    /// <summary>气价/水价与电价共用一行卡片，标题按类型切换。</summary>
+    public required string TariffTitle { get; init; }
     public required string LastPaymentText { get; init; }
-    public required string SourceText { get; init; }
     public required string Hint { get; init; }
     public bool HasHint { get; init; }
     public required string DailySummary { get; init; }
@@ -117,15 +151,23 @@ public sealed class UtilityAccountDetailVm
     public bool CanGoPrevMonth { get; init; }
     public bool CanGoNextMonth { get; init; }
     public required IReadOnlyList<UtilityTariffItemVm> TariffItems { get; init; }
+    public required IReadOnlyList<UtilityTariffTierVm> TariffTiers { get; init; }
     public bool HasTariff => TariffItems.Count > 0;
+    public bool ShowTariffCard => HasTariff;
+    public bool HasTariffTiers => TariffTiers.Count > 0;
     public bool HasDaily => CalendarCells.Any(c => c.HasData);
     public bool ShowNoDaily => !HasDaily;
+    /// <summary>当前选中的账单年份（年度翻看时只看该年的月度账单；没有任何记录时为 null）。</summary>
+    public int? BillYear { get; init; }
+    public required string BillYearText { get; init; }
+    public bool HasBillYears { get; init; }
+    public bool CanGoPrevBillYear { get; init; }
+    public bool CanGoNextBillYear { get; init; }
+    /// <summary>当前选中年份内的账单 / 缴费记录（按月份倒序）。</summary>
     public required IReadOnlyList<UtilityDetailBillVm> Bills { get; init; }
     public bool HasBills => Bills.Count > 0;
     public bool ShowNoBills => Bills.Count == 0;
-    public required IReadOnlyList<UtilityDetailPaymentVm> Payments { get; init; }
-    public bool HasPayments => Payments.Count > 0;
-    public bool ShowNoPayments => Payments.Count == 0;
+    public required string NoBillsText { get; init; }
 }
 
 public partial class MainViewModel
@@ -139,6 +181,10 @@ public partial class MainViewModel
     private bool _rebuildingUtilityAccounts;
     /// <summary>逐日用电月历当前显示的月份（每月 1 号）。</summary>
     private DateOnly _utilityCalendarMonth = CurrentMonthStart();
+    /// <summary>月度账单当前选中的年份；null 表示跟随最新一笔账单记录所在年份。</summary>
+    private int? _utilityBillYear;
+    /// <summary>本次会话里已经向供应商补拉过（或确认已有）的账单年份，避免反复请求。</summary>
+    private readonly HashSet<int> _utilityBillLoadedYears = new();
 
     /// <summary>已配置的水电燃气户号（含演示与手动记录）。</summary>
     public ObservableCollection<UtilityAccountItemVm> UtilityAccounts { get; } = new();
@@ -146,15 +192,38 @@ public partial class MainViewModel
     /// <summary>各平台 tab 下的登录账号与户号下拉（走项目自绘的 OptionPicker）。</summary>
     public ObservableCollection<OptionItem> SgccLoginAccountOptions { get; } = new();
     public ObservableCollection<OptionItem> CsgLoginAccountOptions { get; } = new();
+    public ObservableCollection<OptionItem> GuizhouGasLoginAccountOptions { get; } = new();
+
+    /// <summary>电网卡（首页 / 桌面）可选的户号：南网 + 国网全部电网户号，多于一个时卡片上显示下拉。</summary>
+    public ObservableCollection<OptionItem> GridAccountOptions { get; } = new();
+
+    public bool CanPickGridAccount => GridAccountOptions.Count > 1;
+
+    /// <summary>电网卡当前显示 / 选中的户号 id；卡片下拉改它时切换并持久化选中户号。</summary>
+    [ObservableProperty] private string _selectedGridAccountKey = "";
+
+    partial void OnSelectedGridAccountKeyChanged(string value)
+    {
+        if (_rebuildingUtilityAccounts || string.IsNullOrWhiteSpace(value)) return;
+        if (!string.Equals(value, _selectedUtilityAccountId, StringComparison.Ordinal))
+            SelectUtilityAccount(value);
+    }
 
     /// <summary>当前选中登录账号下的户号（同一账号可能有多个户）。</summary>
     public ObservableCollection<UtilityAccountItemVm> SgccUtilityAccounts { get; } = new();
     public ObservableCollection<UtilityAccountItemVm> CsgUtilityAccounts { get; } = new();
+    public ObservableCollection<UtilityAccountItemVm> GuizhouGasUtilityAccounts { get; } = new();
     public ObservableCollection<UtilityAccountItemVm> ManualUtilityAccounts { get; } = new();
 
     public bool HasSgccAccounts => SgccLoginAccountOptions.Count > 0;
     public bool HasCsgAccounts => CsgLoginAccountOptions.Count > 0;
+    public bool HasGuizhouGasAccounts => GuizhouGasLoginAccountOptions.Count > 0;
     public bool HasManualAccounts => ManualUtilityAccounts.Count > 0;
+
+    /// <summary>同一登录账号下有多个户号时才显示户号切换条；单户号时明细头里已经写着户号。</summary>
+    public bool ShowSgccAccountPicker => SgccUtilityAccounts.Count > 1;
+    public bool ShowCsgAccountPicker => CsgUtilityAccounts.Count > 1;
+    public bool ShowGuizhouGasAccountPicker => GuizhouGasUtilityAccounts.Count > 1;
 
     /// <summary>手动记账的类型下拉：顺序与 <see cref="UtilityKind"/> 一致，交给项目自绘的 OptionPicker。</summary>
     public IReadOnlyList<OptionItem> UtilityKindOptions { get; } = new[]
@@ -166,7 +235,7 @@ public partial class MainViewModel
         new OptionItem { Label = "话费", Value = 4 },
     };
 
-    /// <summary>第三方页内当前选中的板块：0 南方电网 / 1 国家电网。</summary>
+    /// <summary>第三方页内当前选中的板块：0 南方电网 / 1 国家电网 / 2 贵州燃气。</summary>
     [ObservableProperty] private int _utilityPanelTab;
 
     /// <summary>逐日用电翻月补拉数据时为 true，界面据此显示加载动画。</summary>
@@ -178,26 +247,103 @@ public partial class MainViewModel
     public bool CanGoPrevUtilityMonth => !UtilityCalendarLoading && SelectedUtilityDetail?.CanGoPrevMonth == true;
     public bool CanGoNextUtilityMonth => !UtilityCalendarLoading && SelectedUtilityDetail?.CanGoNextMonth == true;
 
+    /// <summary>月度账单跨年补拉该年数据时为 true，界面据此显示加载动画。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanGoPrevUtilityBillYear))]
+    [NotifyPropertyChangedFor(nameof(CanGoNextUtilityBillYear))]
+    private bool _utilityBillLoading;
+
+    public bool CanGoPrevUtilityBillYear => !UtilityBillLoading && SelectedUtilityDetail?.CanGoPrevBillYear == true;
+    public bool CanGoNextUtilityBillYear => !UtilityBillLoading && SelectedUtilityDetail?.CanGoNextBillYear == true;
+
     partial void OnSelectedUtilityDetailChanged(UtilityAccountDetailVm? value)
     {
         OnPropertyChanged(nameof(CanGoPrevUtilityMonth));
         OnPropertyChanged(nameof(CanGoNextUtilityMonth));
+        OnPropertyChanged(nameof(CanGoPrevUtilityBillYear));
+        OnPropertyChanged(nameof(CanGoNextUtilityBillYear));
+        OnPropertyChanged(nameof(UtilityDetailTabIndex));
+        OnPropertyChanged(nameof(IsUtilityDailyTabOn));
+        OnPropertyChanged(nameof(IsUtilityBillTabOn));
+        OnPropertyChanged(nameof(ShowUtilityDailyContent));
+        OnPropertyChanged(nameof(ShowUtilityBillContent));
     }
 
-    /// <summary>账单总览明细内的板块：0 基本信息 / 1 逐日用电 / 2 月度账单 / 3 缴费记录。</summary>
-    [ObservableProperty] private int _utilityDetailTab;
+    /// <summary>账单总览明细内的板块：0 逐日用电（默认）/ 1 年度账单；基本信息直接放在明细上方，不再单独占页签。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UtilityDetailTabIndex))]
+    [NotifyPropertyChangedFor(nameof(IsUtilityDailyTabOn))]
+    [NotifyPropertyChangedFor(nameof(IsUtilityBillTabOn))]
+    [NotifyPropertyChangedFor(nameof(ShowUtilityDailyContent))]
+    [NotifyPropertyChangedFor(nameof(ShowUtilityBillContent))]
+    private int _utilityDetailTab;
+
+    /// <summary>燃气等没有逐日用量的户号不显示页签条，滑块下标按 0 定位即可。</summary>
+    public int UtilityDetailTabIndex =>
+        SelectedUtilityDetail?.ShowDailyTab == false ? 0 : UtilityDetailTab;
+
+    /// <summary>「逐日用电」页签亮起：有逐日数据的户号停在默认页。</summary>
+    public bool IsUtilityDailyTabOn =>
+        SelectedUtilityDetail?.ShowDailyTab != false && UtilityDetailTab == 0;
+
+    /// <summary>「年度账单」页签亮起：停在年度账单，或燃气这类没有逐日数据的户号直接落在年度账单。</summary>
+    public bool IsUtilityBillTabOn =>
+        SelectedUtilityDetail?.ShowDailyTab == false || UtilityDetailTab == 1;
+
+    /// <summary>逐日用电板块可见：电费户号默认展示。</summary>
+    public bool ShowUtilityDailyContent =>
+        SelectedUtilityDetail?.ShowDailyTab != false && UtilityDetailTab == 0;
+
+    /// <summary>年度账单板块可见：切到年度账单，或燃气这类没有逐日数据的户号直接展示。</summary>
+    public bool ShowUtilityBillContent =>
+        SelectedUtilityDetail?.ShowDailyTab == false || UtilityDetailTab == 1;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelectedUtilityDetail))]
     [NotifyPropertyChangedFor(nameof(HasSelectedSgccDetail))]
     [NotifyPropertyChangedFor(nameof(HasSelectedCsgDetail))]
+    [NotifyPropertyChangedFor(nameof(HasSelectedGasDetail))]
     [NotifyPropertyChangedFor(nameof(HasSelectedManualDetail))]
     private UtilityAccountDetailVm? _selectedUtilityDetail;
 
     public bool HasSelectedUtilityDetail => SelectedUtilityDetail is not null;
     public bool HasSelectedCsgDetail => SelectedUtilityDetail?.GroupTab == 0;
     public bool HasSelectedSgccDetail => SelectedUtilityDetail?.GroupTab == 1;
-    public bool HasSelectedManualDetail => SelectedUtilityDetail?.GroupTab == 2;
+    public bool HasSelectedGasDetail => SelectedUtilityDetail?.GroupTab == 2;
+    public bool HasSelectedManualDetail => SelectedUtilityDetail?.GroupTab == 3;
+
+    /// <summary>明细标题旁改别名：编辑中显示输入框，保存后写进账户配置并同步所有下拉。</summary>
+    [ObservableProperty] private bool _utilityAliasEditing;
+    [ObservableProperty] private string _utilityAliasInput = "";
+
+    [RelayCommand]
+    private void BeginEditUtilityAlias()
+    {
+        if (SelectedUtilityDetail is not { } detail) return;
+        UtilityAliasInput = detail.Alias;
+        UtilityAliasEditing = true;
+    }
+
+    [RelayCommand]
+    private void CancelEditUtilityAlias()
+    {
+        UtilityAliasEditing = false;
+        UtilityAliasInput = "";
+    }
+
+    [RelayCommand]
+    private void SaveUtilityAlias()
+    {
+        if (!UtilityAliasEditing) return;
+        var id = _selectedUtilityAccountId;
+        var alias = (UtilityAliasInput ?? "").Trim();
+        UtilityAliasEditing = false;
+        UtilityAliasInput = "";
+        if (string.IsNullOrWhiteSpace(id)) return;
+        if (_utilitySync?.SetAccountAlias(id, alias) == true)
+            UtilityNotice = alias.Length > 0 ? "别名已保存" : "已清除别名";
+        RebuildUtilityAccounts();
+    }
 
     [ObservableProperty] private int _manualUtilityKind;
     [ObservableProperty] private string _manualUtilityName = "";
@@ -216,6 +362,17 @@ public partial class MainViewModel
     /// <summary>国家电网登录输入：95598 账号 + 密码（登录成功后密码加密记住，用于会话过期时自动重登）。</summary>
     [ObservableProperty] private string _sgccAccount = "";
     [ObservableProperty] private string _sgccPassword = "";
+
+    /// <summary>国网密码是否明文显示；小眼睛点一下切换，默认掩码。</summary>
+    [ObservableProperty] private bool _showSgccPassword;
+
+    /// <summary>直接绑 TextBox.PasswordChar：明文给 '\0'，掩码给 ●。</summary>
+    public char SgccPasswordMask => ShowSgccPassword ? '\0' : '●';
+
+    partial void OnShowSgccPasswordChanged(bool value) => OnPropertyChanged(nameof(SgccPasswordMask));
+
+    [RelayCommand]
+    private void ToggleShowSgccPassword() => ShowSgccPassword = !ShowSgccPassword;
     [ObservableProperty] private string _sgccLoginStatus = "";
     [ObservableProperty] private bool _sgccBusy;
     [ObservableProperty]
@@ -225,7 +382,6 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(ShowSgccLoginForm))]
     [NotifyPropertyChangedFor(nameof(SgccAddButtonText))]
     private bool _sgccAddingAccount;
-    [ObservableProperty] private string _sgccLoginSummary = "";
     [ObservableProperty] private string _selectedSgccLoginKey = "";
     [ObservableProperty] private string _selectedSgccAccountKey = "";
 
@@ -243,12 +399,43 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(ShowCsgLoginForm))]
     [NotifyPropertyChangedFor(nameof(CsgAddButtonText))]
     private bool _csgAddingAccount;
-    [ObservableProperty] private string _csgLoginSummary = "";
     [ObservableProperty] private string _selectedCsgLoginKey = "";
     [ObservableProperty] private string _selectedCsgAccountKey = "";
 
     public bool ShowCsgLoginForm => !CsgLoggedIn || CsgAddingAccount;
     public string CsgAddButtonText => CsgAddingAccount ? "取消" : "添加账号";
+
+    /// <summary>贵州燃气：微信授权链接固定，用户把跳转后的链接粘回来换登录态。</summary>
+    [ObservableProperty] private string _guizhouGasAuthorizeUrl = GuizhouGasUtilityProvider.BuildAuthorizeUrl();
+    [ObservableProperty] private string _guizhouGasCallbackInput = "";
+    [ObservableProperty] private string _guizhouGasStatus = "";
+    [ObservableProperty] private bool _guizhouGasBusy;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGuizhouGasLoginForm))]
+    private bool _guizhouGasLoggedIn;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGuizhouGasLoginForm))]
+    [NotifyPropertyChangedFor(nameof(GuizhouGasAddButtonText))]
+    private bool _guizhouGasAddingAccount;
+    [ObservableProperty] private string _selectedGuizhouGasLoginKey = "";
+    [ObservableProperty] private string _selectedGuizhouGasAccountKey = "";
+
+    public bool ShowGuizhouGasLoginForm => !GuizhouGasLoggedIn || GuizhouGasAddingAccount;
+    public string GuizhouGasAddButtonText => GuizhouGasAddingAccount ? "取消" : "添加账号";
+
+    partial void OnSelectedGuizhouGasLoginKeyChanged(string value)
+    {
+        if (_rebuildingUtilityAccounts || string.IsNullOrWhiteSpace(value)) return;
+        if (!string.Equals(value, _selectedGuizhouGasLoginKey, StringComparison.Ordinal)) return;
+        RebuildUtilityAccounts();
+    }
+
+    partial void OnSelectedGuizhouGasAccountKeyChanged(string value)
+    {
+        if (_rebuildingUtilityAccounts || string.IsNullOrWhiteSpace(value)) return;
+        if (!string.Equals(value, _selectedUtilityAccountId, StringComparison.Ordinal))
+            SelectUtilityAccount(value);
+    }
 
     partial void OnSelectedSgccLoginKeyChanged(string value)
     {
@@ -284,11 +471,6 @@ public partial class MainViewModel
 
     public bool ShowUtilityEmpty => UtilityAccounts.Count == 0;
 
-    /// <summary>电网页概要：已接入户号数量，没接入时说明用途。</summary>
-    public string UtilityPageSummary => UtilityAccounts.Count > 0
-        ? $"已接入 {UtilityAccounts.Count} 个户号"
-        : "南方电网 / 国家电网账单与缴费";
-
     /// <summary>启动时装载账单服务与已保存的账户；读盘失败只提示，不阻塞主界面。</summary>
     private void InitUtilities()
     {
@@ -298,16 +480,84 @@ public partial class MainViewModel
         {
             _utilitySync = UtilityHost.CreateDefault();
             _logins = new UtilityLoginStore(UtilityLoginStore.DefaultPath);
+            // 恢复上次选中的户号（以及它所属的平台页）：找不到时回落为第一个
+            var savedAccountId = AppSettingsStore.UtilitySelectedAccountId;
+            var savedRuntime = savedAccountId.Length > 0
+                ? _utilitySync.Runtimes.FirstOrDefault(r => string.Equals(r.Account.Id, savedAccountId, StringComparison.Ordinal))
+                : null;
+            if (savedRuntime is not null)
+            {
+                _selectedUtilityAccountId = savedRuntime.Account.Id;
+                var savedTab = PanelTabForProvider(savedRuntime.Account.ProviderId);
+                if (savedTab is 0 or 1 or 2) UtilityPanelTab = savedTab;
+            }
             // 抓取可能在线程池线程完成，列表回到 UI 线程重建
             _utilitySync.Changed += () => Dispatcher.UIThread.Post(RebuildUtilityAccounts);
             RebuildUtilityAccounts();
             RefreshUtilityLoginState();
             _ = TryAutoReloginSgccAsync();
+            // 启动后先按缓存展示，后台补拉一次过期的在线账单（官方用电数据只到昨天，隔天看就是旧数）
+            _ = RefreshUtilitiesIfStaleAsync();
         }
         catch (Exception ex)
         {
             UtilityNotice = "账单模块初始化失败：" + ex.Message;
         }
+    }
+
+    /// <summary>户号别名（空串表示没起别名）。</summary>
+    private static string AccountAlias(UtilityAccount account) => (account.Alias ?? "").Trim();
+
+    /// <summary>南方电网 / 国家电网这两个「电网」来源（首页电网卡只认这两个平台）。</summary>
+    private static bool IsGridProvider(string? providerId) =>
+        string.Equals(providerId, CsgUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(providerId, StateGridUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>电网卡提示里的户号称呼：有别名用别名，没有才写当前户号。</summary>
+    private static string GridAccountCaption(UtilityAccount account)
+    {
+        var alias = AccountAlias(account);
+        return alias.Length > 0 ? alias : $"当前户号 {UtilityMask.Number(account.AccountNo)}";
+    }
+
+    /// <summary>电网账户下拉里的来源短名（南网 / 国网）。</summary>
+    private static string GridProviderShortName(string? providerId) =>
+        string.Equals(providerId, CsgUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase) ? "南网"
+        : string.Equals(providerId, StateGridUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase) ? "国网"
+        : "";
+
+    /// <summary>
+    /// 电网卡当前显示 / 选择的电网户号：优先用户选中的电网户号（首页 / 桌面下拉和电网页共用同一份），
+    /// 没选中电网户号时挑第一个有逐日数据的，再没有就取第一个电网户号。
+    /// </summary>
+    private UtilityAccountRuntime? PickGridRuntime(IReadOnlyList<UtilityAccountRuntime> gridRuntimes)
+    {
+        if (gridRuntimes.Count == 0) return null;
+        if (!string.IsNullOrEmpty(_selectedUtilityAccountId))
+        {
+            var picked = gridRuntimes.FirstOrDefault(r =>
+                string.Equals(r.Account.Id, _selectedUtilityAccountId, StringComparison.Ordinal));
+            if (picked is not null) return picked;
+        }
+        return gridRuntimes.FirstOrDefault(r => BuildDailyPoints(r.Snapshot).Count > 0) ?? gridRuntimes[0];
+    }
+
+    private string _utilityTrendSignature = "";
+
+    /// <summary>电网登录、退出、刷新或切换户号后，让首页 / 桌面的「电网」卡换成最新数据。</summary>
+    private void SyncTrendCardsFromUtilities()
+    {
+        if (_utilitySync is null) return;
+        var signature = string.Join("|", _utilitySync.Runtimes
+            .Where(r => IsGridProvider(r.Account.ProviderId))
+            .Select(r => $"{r.Account.Id}:{r.Snapshot?.FetchedAt.UtcTicks}:{r.Snapshot?.DailyUsages?.Count ?? 0}:{r.Quality}:{r.SessionState}"));
+        signature += "|" + (_selectedUtilityAccountId ?? "");
+        signature += "|" + string.Join(",", _utilitySync.Runtimes
+            .Where(r => IsGridProvider(r.Account.ProviderId))
+            .Select(r => $"{r.Account.Id}:{AccountAlias(r.Account)}"));
+        if (signature == _utilityTrendSignature) return;
+        _utilityTrendSignature = signature;
+        Dispatcher.UIThread.Post(RefreshTrendCards, DispatcherPriority.Background);
     }
 
     private void RebuildUtilityAccounts()
@@ -320,7 +570,7 @@ public partial class MainViewModel
             var selectedId = _selectedUtilityAccountId;
 
             // 当前在某个平台 tab 时，先保证选中的户号属于该平台
-            if (UtilityPanelTab is 0 or 1)
+            if (UtilityPanelTab is 0 or 1 or 2)
             {
                 var current = runtimes.FirstOrDefault(r => r.Account.Id == selectedId);
                 if (current is null || PanelTabForProvider(current.Account.ProviderId) != UtilityPanelTab)
@@ -336,20 +586,49 @@ public partial class MainViewModel
                 runtimes, selectedId, CsgLoginAccountOptions, CsgUtilityAccounts);
             var (sgccKey, sgccAccountId) = RebuildProviderGroup(StateGridUtilityProvider.ProviderId,
                 runtimes, selectedId, SgccLoginAccountOptions, SgccUtilityAccounts);
+            var (gasKey, gasAccountId) = RebuildProviderGroup(GuizhouGasUtilityProvider.ProviderId,
+                runtimes, selectedId, GuizhouGasLoginAccountOptions, GuizhouGasUtilityAccounts);
             RebuildProviderGroup("",
                 runtimes, selectedId, null, ManualUtilityAccounts, manualOnly: true);
 
             SelectedCsgLoginKey = csgKey;
             SelectedSgccLoginKey = sgccKey;
+            SelectedGuizhouGasLoginKey = gasKey;
 
             if (UtilityPanelTab == 0) selectedId = csgAccountId;
             else if (UtilityPanelTab == 1) selectedId = sgccAccountId;
+            else if (UtilityPanelTab == 2) selectedId = gasAccountId;
 
             if (string.IsNullOrWhiteSpace(selectedId) || runtimes.All(r => r.Account.Id != selectedId))
                 selectedId = runtimes.FirstOrDefault()?.Account.Id;
             if (!string.Equals(_selectedUtilityAccountId, selectedId, StringComparison.Ordinal))
+            {
                 _utilityCalendarMonth = CurrentMonthStart();
+                _utilityBillYear = null;
+                _utilityBillLoadedYears.Clear();
+                UtilityBillLoading = false;
+                UtilityAliasEditing = false;
+                UtilityAliasInput = "";
+            }
             _selectedUtilityAccountId = selectedId;
+            if (!string.IsNullOrEmpty(selectedId))
+                AppSettingsStore.SetUtilitySelectedAccountId(selectedId);
+
+            // 电网卡账户下拉：列出南网 + 国网全部户号，卡片当前显示哪个就选中哪个
+            var gridRuntimes = runtimes.Where(r => IsGridProvider(r.Account.ProviderId)).ToList();
+            GridAccountOptions.Clear();
+            foreach (var gridRuntime in gridRuntimes)
+            {
+                var gridAlias = AccountAlias(gridRuntime.Account);
+                GridAccountOptions.Add(new OptionItem
+                {
+                    Label = gridAlias.Length > 0 ? gridAlias : UtilityMask.Number(gridRuntime.Account.AccountNo),
+                    Value = gridRuntime.Account.Id,
+                    Meta = GridProviderShortName(gridRuntime.Account.ProviderId),
+                });
+            }
+            SelectedGridAccountKey = PickGridRuntime(gridRuntimes)?.Account.Id ?? "";
+            OnPropertyChanged(nameof(CanPickGridAccount));
 
             var items = runtimes.Select(r => BuildUtilityItem(r, selectedId)).ToList();
             UtilityAccounts.Clear();
@@ -357,6 +636,7 @@ public partial class MainViewModel
 
             SelectedSgccAccountKey = sgccAccountId;
             SelectedCsgAccountKey = csgAccountId;
+            SelectedGuizhouGasAccountKey = gasAccountId;
 
             SelectedUtilityDetail = runtimes.FirstOrDefault(r => r.Account.Id == selectedId) is { } selected
                 ? BuildUtilityDetail(selected)
@@ -364,20 +644,25 @@ public partial class MainViewModel
 
             OnPropertyChanged(nameof(HasUtilityAccounts));
             OnPropertyChanged(nameof(ShowUtilityEmpty));
-            OnPropertyChanged(nameof(UtilityPageSummary));
             OnPropertyChanged(nameof(HasSelectedUtilityDetail));
             OnPropertyChanged(nameof(HasSelectedSgccDetail));
             OnPropertyChanged(nameof(HasSelectedCsgDetail));
+            OnPropertyChanged(nameof(HasSelectedGasDetail));
             OnPropertyChanged(nameof(HasSelectedManualDetail));
             OnPropertyChanged(nameof(HasSgccAccounts));
             OnPropertyChanged(nameof(HasCsgAccounts));
+            OnPropertyChanged(nameof(HasGuizhouGasAccounts));
             OnPropertyChanged(nameof(HasManualAccounts));
+            OnPropertyChanged(nameof(ShowSgccAccountPicker));
+            OnPropertyChanged(nameof(ShowCsgAccountPicker));
+            OnPropertyChanged(nameof(ShowGuizhouGasAccountPicker));
             RefreshUtilityLoginState();
         }
         finally
         {
             _rebuildingUtilityAccounts = false;
         }
+        SyncTrendCardsFromUtilities();
     }
 
     /// <summary>
@@ -393,7 +678,7 @@ public partial class MainViewModel
         bool manualOnly = false)
     {
         var providerRuntimes = allRuntimes.Where(r => manualOnly
-            ? PanelTabForProvider(r.Account.ProviderId) == 2
+            ? PanelTabForProvider(r.Account.ProviderId) >= 3
             : string.Equals(r.Account.ProviderId, providerId, StringComparison.OrdinalIgnoreCase)).ToList();
         var groups = providerRuntimes
             .GroupBy(r => manualOnly ? "" : ResolveLoginAccountKey(r.Account))
@@ -408,7 +693,10 @@ public partial class MainViewModel
         var selectedRuntime = providerRuntimes.FirstOrDefault(r =>
             string.Equals(r.Account.Id, selectedAccountId, StringComparison.Ordinal));
         var requestedKey = manualOnly ? "" : providerId == StateGridUtilityProvider.ProviderId
-            ? _selectedSgccLoginKey : _selectedCsgLoginKey;
+            ? _selectedSgccLoginKey
+            : providerId == GuizhouGasUtilityProvider.ProviderId
+                ? _selectedGuizhouGasLoginKey
+                : _selectedCsgLoginKey;
         var selectedKey = groups.Any(g => string.Equals(g.Key, requestedKey, StringComparison.Ordinal))
             ? requestedKey
             : selectedRuntime is not null ? ResolveLoginAccountKey(selectedRuntime.Account) : groups[0].Key;
@@ -427,8 +715,12 @@ public partial class MainViewModel
                 var key = group.Key;
                 // 明确显示是哪条登录账号；旧账户没记登录账号时退回显示所属户号，不再用泛泛的「当前账号」
                 var accountLabel = key.Length > 0
-                    ? UtilityMask.Account(key)
-                    : $"户号 {UtilityMask.Number(group.First().Account.AccountNo)}";
+                    ? (string.Equals(providerId, GuizhouGasUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase)
+                        ? "微信 " + UtilityMask.Account(key)
+                        : UtilityMask.Account(key))
+                    : group.First().Account is var firstAccount && AccountAlias(firstAccount) is { Length: > 0 } alias
+                        ? alias
+                        : $"户号 {UtilityMask.Number(group.First().Account.AccountNo)}";
                 loginOptions.Add(new OptionItem
                 {
                     Label = accountLabel,
@@ -458,8 +750,10 @@ public partial class MainViewModel
     /// <summary>切换水电燃气内的平台板块；切到某平台时自动选该平台下的第一个户号。</summary>
     public void SelectUtilityPanel(int tab)
     {
-        if (tab is < 0 or > 1) return;
+        if (tab is < 0 or > 2) return;
         UtilityPanelTab = tab;
+        UtilityAliasEditing = false;
+        UtilityAliasInput = "";
         if (_utilitySync is null) return;
         var current = _utilitySync.Runtimes.FirstOrDefault(r => r.Account.Id == _selectedUtilityAccountId);
         if (current is null || PanelTabForProvider(current.Account.ProviderId) != tab)
@@ -468,9 +762,14 @@ public partial class MainViewModel
                 .Where(r => PanelTabForProvider(r.Account.ProviderId) == tab)
                 .Select(r => r.Account.Id)
                 .FirstOrDefault() ?? _selectedUtilityAccountId;
+            if (!string.IsNullOrEmpty(_selectedUtilityAccountId))
+                AppSettingsStore.SetUtilitySelectedAccountId(_selectedUtilityAccountId);
             _utilityCalendarMonth = CurrentMonthStart();
+            _utilityBillYear = null;
+            _utilityBillLoadedYears.Clear();
         }
         UtilityCalendarLoading = false;
+        UtilityBillLoading = false;
         RebuildUtilityAccounts();
     }
 
@@ -480,16 +779,24 @@ public partial class MainViewModel
         if (_utilitySync is null || string.IsNullOrWhiteSpace(id)) return;
         var runtime = _utilitySync.Runtimes.FirstOrDefault(r => r.Account.Id == id);
         if (runtime is null) return;
+        UtilityAliasEditing = false;
+        UtilityAliasInput = "";
         _selectedUtilityAccountId = id;
+        AppSettingsStore.SetUtilitySelectedAccountId(id);
         _utilityCalendarMonth = CurrentMonthStart();
+        _utilityBillYear = null;
+        _utilityBillLoadedYears.Clear();
         var loginKey = ResolveLoginAccountKey(runtime.Account);
         if (string.Equals(runtime.Account.ProviderId, StateGridUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase))
             _selectedSgccLoginKey = loginKey;
         else if (string.Equals(runtime.Account.ProviderId, CsgUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase))
             _selectedCsgLoginKey = loginKey;
+        else if (string.Equals(runtime.Account.ProviderId, GuizhouGasUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase))
+            _selectedGuizhouGasLoginKey = loginKey;
         var tab = PanelTabForProvider(runtime.Account.ProviderId);
-        if (tab is 0 or 1) UtilityPanelTab = tab;
+        if (tab is 0 or 1 or 2) UtilityPanelTab = tab;
         UtilityCalendarLoading = false;
+        UtilityBillLoading = false;
         UtilityDetailTab = 0;
         RebuildUtilityAccounts();
     }
@@ -512,6 +819,58 @@ public partial class MainViewModel
         _utilityCalendarMonth = target;
         RebuildUtilityAccounts();
         _ = EnsureUtilityCalendarMonthLoadedAsync();
+    }
+
+    /// <summary>
+    /// 月度账单翻年：+1 下一年 / -1 上一年；边界是最早可查年份到最新一笔账单记录所在年份，
+    /// 翻到本地还没缓存的年份时按需补拉该年账单。
+    /// </summary>
+    public void ShiftUtilityBillYear(int delta)
+    {
+        if (delta == 0 || UtilityBillLoading) return;
+        if (SelectedUtilityDetail?.BillYear is not { } year) return;
+        if (delta < 0 && !CanGoPrevUtilityBillYear) return;
+        if (delta > 0 && !CanGoNextUtilityBillYear) return;
+        var target = year + delta;
+        _utilityBillYear = target;
+        RebuildUtilityAccounts();
+        _ = EnsureUtilityBillYearLoadedAsync(target);
+    }
+
+    /// <summary>
+    /// 账单翻到本地还没缓存的年份时按需向官方接口补拉该年账单与缴费流水；
+    /// 请求期间保持 <see cref="UtilityBillLoading"/> 为 true，让月度账单上方显示加载动画。
+    /// </summary>
+    private async Task EnsureUtilityBillYearLoadedAsync(int year)
+    {
+        var accountId = _selectedUtilityAccountId;
+        var sync = _utilitySync;
+        if (string.IsNullOrEmpty(accountId) || sync is null) return;
+        var runtime = sync.FindRuntime(accountId);
+        if (runtime is null) return;
+        if (!sync.Registry.TryFind(runtime.Account.ProviderId, out var provider)
+            || provider is not IUtilityBillHistoryProvider)
+            return;
+        if (_utilityBillLoadedYears.Contains(year)) return;
+        if (!HasActiveSession(runtime.Account.ProviderId)) return;
+        if (UtilityBillLoading) return;
+
+        UtilityBillLoading = true;
+        try
+        {
+            // 成功后 sync.Changed 会触发 RebuildUtilityAccounts 刷新界面
+            var ok = await sync.EnsureBillYearAsync(accountId, year);
+            if (ok) _utilityBillLoadedYears.Add(year);
+        }
+        catch (Exception ex) when (ex is UtilityProviderException or OperationCanceledException)
+        {
+            // 补拉失败就保持空白年份，用户可以稍后再翻一次或刷新全部
+        }
+        finally
+        {
+            if (string.Equals(_selectedUtilityAccountId, accountId, StringComparison.Ordinal))
+                UtilityBillLoading = false;
+        }
     }
 
     /// <summary>
@@ -550,7 +909,8 @@ public partial class MainViewModel
     {
         if (string.Equals(providerId, CsgUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase)) return 0;
         if (string.Equals(providerId, StateGridUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase)) return 1;
-        return 2;
+        if (string.Equals(providerId, GuizhouGasUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase)) return 2;
+        return 3;
     }
 
     private static UtilityAccountItemVm BuildUtilityItem(UtilityAccountRuntime runtime, string? selectedId = null)
@@ -560,7 +920,8 @@ public partial class MainViewModel
         var snapshot = runtime.Snapshot;
         var isDemo = string.Equals(account.ProviderId, "demo-electricity", StringComparison.OrdinalIgnoreCase);
         var maskedName = isDemo ? account.DisplayName : UtilityMask.Name(account.DisplayName);
-        var title = account.DisplayName == kind ? kind : $"{maskedName} · {kind}";
+        var alias = AccountAlias(account);
+        var title = alias.Length > 0 ? alias : account.DisplayName == kind ? kind : $"{maskedName} · {kind}";
 
         var accountLine = $"户号 {(isDemo ? account.AccountNo : UtilityMask.Number(account.AccountNo))}";
         var updated = snapshot is not null
@@ -602,6 +963,7 @@ public partial class MainViewModel
             Id = account.Id,
             Title = title,
             AccountLine = accountLine,
+            HasAlias = alias.Length > 0,
             Updated = updated,
             Region = region,
             Primary = primary,
@@ -623,7 +985,8 @@ public partial class MainViewModel
         var isDemo = string.Equals(account.ProviderId, "demo-electricity", StringComparison.OrdinalIgnoreCase);
         var kind = KindLabel(account.Kind);
         var maskedName = isDemo ? account.DisplayName : UtilityMask.Name(account.DisplayName);
-        var title = account.DisplayName == kind ? kind : $"{maskedName} · {kind}";
+        var alias = AccountAlias(account);
+        var title = alias.Length > 0 ? alias : account.DisplayName == kind ? kind : $"{maskedName} · {kind}";
         var accountLine = $"户号 {(isDemo ? account.AccountNo : UtilityMask.Number(account.AccountNo))}";
         var region = isDemo ? account.Region ?? "" : UtilityMask.Address(account.Region);
         var (status, tone) = StatusOf(runtime);
@@ -640,7 +1003,12 @@ public partial class MainViewModel
         var yearUsage = snapshot?.YearUsageKwh is { } officialYearUsage && officialYearUsage > 0
             ? officialYearUsage
             : YearUsageValue(snapshot, points, now.Year);
-        var yearUsageText = yearUsage is { } usageValue ? $"{usageValue:0.##} kWh" : "—";
+        var isGas = account.Kind == UtilityKind.Gas;
+        var isWater = account.Kind == UtilityKind.Water;
+        var usageUnit = isGas || isWater ? "m³" : "kWh";
+        var yearUsageText = yearUsage is { } usageValue ? $"{usageValue:0.##} {usageUnit}" : "—";
+        var yearUsageLabel = isGas ? "今年用气" : isWater ? "今年用水" : "今年用电";
+        var tariffTitle = isGas ? "气价与阶梯计费" : isWater ? "水价与阶梯计费" : "电价与阶梯计费";
 
         var today = DateOnly.FromDateTime(now);
         var currentMonth = new DateOnly(now.Year, now.Month, 1);
@@ -659,56 +1027,46 @@ public partial class MainViewModel
         var dailySummary = monthPoints.Count > 0
             ? $"{monthPoints.Count} 天 · 合计 {monthKwh:0.##} kWh{chargeSummary} · 峰值 {peak:0.##} kWh"
             : "共 0 天记录";
-        var legendMax = CalendarLegendMax(peak);
+        var legendMax = UtilityHeatScale.LegendMax(peak);
         var legendTicks = Enumerable.Range(0, 6)
             .Select(i => (legendMax * i / 5).ToString("0.##", CultureInfo.InvariantCulture))
             .ToList();
         var calendarCells = BuildCalendarCells(monthPoints, displayMonth, today);
-        var tariffItems = BuildTariffItems(snapshot?.Tariff, displayMonth, monthCharge,
-            snapshot?.Bills ?? Array.Empty<UtilityBill>());
+        var tariff = ResolveUtilityTariff(runtime);
+        var tariffItems = BuildTariffItems(tariff, account.Kind);
+        var tariffTiers = BuildTariffTiers(tariff, account.Kind);
 
-        var bills = (snapshot?.Bills ?? Array.Empty<UtilityBill>())
-            .OrderByDescending(b => b.Period, StringComparer.Ordinal)
-            .Select(b =>
-            {
-                var usage = string.IsNullOrWhiteSpace(b.Note) ? "—" : b.Note!;
-                var state = b.IsPaid
-                    ? (b.PaidOn is { } paidOn ? $"已缴 {paidOn:MM-dd}" : "已缴")
-                    : (b.DueDate is { } due ? $"到期 {due:MM-dd}" : "未标记缴费");
-                return new UtilityDetailBillVm
-                {
-                    PeriodText = b.Period,
-                    AmountText = Money(b.Amount),
-                    UsageText = usage,
-                    StatusText = state,
-                };
-            })
-            .ToList();
+        var manualMarks = _utilitySync?.GetPaidMarks(account.Id) ?? EmptyPaidMarks;
+        var allBills = BuildBillRecords(account, snapshot, manualMarks);
 
-        var payments = (snapshot?.Payments ?? Array.Empty<UtilityPayment>())
-            .OrderByDescending(p => p.PaidOn)
-            .Select(p => new UtilityDetailPaymentVm
-            {
-                DateText = p.PaidOn.ToString("yyyy-MM-dd"),
-                AmountText = Money(p.Amount),
-                NoteText = string.IsNullOrWhiteSpace(p.Period)
-                    ? (string.IsNullOrWhiteSpace(p.Method) ? "缴费记录" : p.Method!)
-                    : string.IsNullOrWhiteSpace(p.Method) ? $"{p.Period} 账期" : $"{p.Period} 账期 · {p.Method}",
-            })
-            .ToList();
+        // 月度账单按年查看：范围最近 5 个自然年（联网户号可按年补拉历史）或已有记录年份，默认落在最新一年
+        var supportsBillHistory = runtime.SessionState is UtilityAuthState.Valid or UtilityAuthState.Expiring
+            && _utilitySync is not null
+            && _utilitySync.Registry.Find(account.ProviderId) is IUtilityBillHistoryProvider;
+        var billFloorYear = supportsBillHistory
+            ? now.Year - (UtilitySyncService.BillHistoryYears - 1)
+            : (int?)null;
+        var billRange = ResolveBillYear(allBills, _utilityBillYear, billFloorYear);
+        var billYear = billRange.Year;
+        var bills = billYear is { } shownYear
+            ? allBills.Where(b => TryParseMonth(b.MonthKey)?.Year == shownYear).ToList()
+            : new List<UtilityDetailBillVm>();
 
-        var source = snapshot?.Note ?? "";
-        if (!isDemo && source.Length > 0)
+        // 手动标已缴费也算最近缴费，基本信息里不会还显示「—」
+        var lastPaymentDate = snapshot?.LastPaymentDate;
+        var lastPaymentAmount = snapshot?.LastPaymentAmount;
+        if (manualMarks.Count > 0)
         {
-            if (account.Region.Length > 0) source = source.Replace(account.Region, region, StringComparison.Ordinal);
-            if (account.DisplayName.Length > 0) source = source.Replace(account.DisplayName, maskedName, StringComparison.Ordinal);
-            source = UtilityMask.ScrubNumber(source, account.AccountNo) ?? "";
+            var latestMark = manualMarks.OrderByDescending(kv => kv.Value).First();
+            if (lastPaymentDate is null || latestMark.Value > lastPaymentDate.Value)
+            {
+                lastPaymentDate = latestMark.Value;
+                lastPaymentAmount = snapshot?.Bills.FirstOrDefault(b =>
+                    string.Equals(CsgUtilityProvider.NormalizePeriod(b.Period), latestMark.Key, StringComparison.Ordinal))?.Amount;
+            }
         }
-        if (string.IsNullOrWhiteSpace(source)) source = "—";
-
-        var dueText = snapshot?.DueDate is { } dueDate ? dueDate.ToString("yyyy-MM-dd") : "—";
-        var lastPayment = snapshot?.LastPaymentDate is { } paidDate
-            ? (snapshot.LastPaymentAmount is { } paidAmount
+        var lastPayment = lastPaymentDate is { } paidDate
+            ? (lastPaymentAmount is { } paidAmount
                 ? $"{paidDate:yyyy-MM-dd} · {Money(paidAmount)}"
                 : paidDate.ToString("yyyy-MM-dd"))
             : "—";
@@ -719,6 +1077,7 @@ public partial class MainViewModel
             ProviderId = account.ProviderId,
             GroupTab = PanelTabForProvider(account.ProviderId),
             Title = title,
+            Alias = alias,
             AccountLine = accountLine,
             Region = region.Length > 0 ? region : "—",
             Updated = snapshot is not null
@@ -735,9 +1094,10 @@ public partial class MainViewModel
             BalanceText = snapshot?.Balance is { } balance ? Money(balance) : "—",
             ArrearsText = snapshot?.Arrears is { } arrears ? Money(arrears) : "—",
             YearUsageText = yearUsageText,
-            DueDateText = dueText,
+            YearUsageLabel = yearUsageLabel,
+            ShowDailyTab = !isGas,
+            TariffTitle = tariffTitle,
             LastPaymentText = lastPayment,
-            SourceText = source,
             Hint = hint,
             HasHint = hint.Length > 0,
             DailySummary = dailySummary,
@@ -752,34 +1112,253 @@ public partial class MainViewModel
             CanGoPrevMonth = displayMonth > currentMonth.AddMonths(-24),
             CanGoNextMonth = displayMonth < currentMonth,
             TariffItems = tariffItems,
+            TariffTiers = tariffTiers,
+            BillYear = billYear,
+            BillYearText = billYear is { } billYearLabel ? $"{billYearLabel}年" : "",
+            HasBillYears = billRange.HasYears,
+            CanGoPrevBillYear = billRange.CanPrev,
+            CanGoNextBillYear = billRange.CanNext,
             Bills = bills,
-            Payments = payments,
+            NoBillsText = billRange.HasYears ? "该年暂无账单记录" : "暂无账单记录",
         };
     }
 
-    private static List<UtilityTariffItemVm> BuildTariffItems(
-        ElectricityTariff? tariff, DateOnly displayMonth, double? monthCharge, IReadOnlyList<UtilityBill> bills)
+    private static readonly IReadOnlyDictionary<string, DateOnly> EmptyPaidMarks =
+        new Dictionary<string, DateOnly>(StringComparer.Ordinal);
+
+    /// <summary>解析 yyyy-MM 月份键；格式不对时返回 null。</summary>
+    private static DateOnly? TryParseMonth(string? key)
     {
+        if (string.IsNullOrWhiteSpace(key) || key.Length != 7 || key[4] != '-') return null;
+        return DateOnly.TryParseExact(key + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var month)
+            ? month
+            : null;
+    }
+
+    /// <summary>
+    /// 月度账单的年份范围与边界：默认落在最新一笔记录所在年；超过最新年份夹回最新，
+    /// 早于 <paramref name="floorYear"/>（可回看的最早年份，如最近 5 年起点）时夹到 <paramref name="floorYear"/>；
+    /// 不传 floorYear 时以最早一笔记录所在年为下界。没有任何账单记录时返回 (null, false, false, false)。
+    /// </summary>
+    internal static (int? Year, bool HasYears, bool CanPrev, bool CanNext) ResolveBillYear(
+        IReadOnlyList<UtilityDetailBillVm> allBills, int? preferredYear, int? floorYear = null)
+    {
+        var years = allBills
+            .Select(b => TryParseMonth(b.MonthKey))
+            .Where(m => m is not null)
+            .Select(m => m!.Value.Year)
+            .Distinct()
+            .OrderBy(y => y)
+            .ToList();
+        if (years.Count == 0) return (null, false, false, false);
+        var earliest = years[0];
+        var latest = years[^1];
+        var lower = floorYear is { } floor && floor < earliest ? floor : earliest;
+        var year = preferredYear ?? latest;
+        if (year < lower) year = lower;
+        if (year > latest) year = latest;
+        return (year, true, year > lower, year < latest);
+    }
+
+    /// <summary>
+    /// 把月度账单与缴费记录合成一份列表：
+    /// 账单按账期匹配官方缴费流水，匹配到就显示「已缴费」；没匹配到的在线账单显示「未缴费」，
+    /// 可手动标已缴费（标记存本机，刷新后仍在）；没有对应账单的缴费流水也作为已缴费记录一并列出。
+    /// </summary>
+    internal static List<UtilityDetailBillVm> BuildBillRecords(
+        UtilityAccount account,
+        ProviderSnapshot? snapshot,
+        IReadOnlyDictionary<string, DateOnly> manualPaidMarks)
+    {
+        var bills = snapshot?.Bills ?? Array.Empty<UtilityBill>();
+        var payments = snapshot?.Payments ?? Array.Empty<UtilityPayment>();
+        var isManual = string.Equals(account.ProviderId, "manual", StringComparison.OrdinalIgnoreCase);
+
+        var paymentsByPeriod = payments
+            .Where(p => !string.IsNullOrWhiteSpace(p.Period))
+            .GroupBy(p => CsgUtilityProvider.NormalizePeriod(p.Period))
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderByDescending(p => p.PaidOn).ToList(),
+                StringComparer.Ordinal);
+
+        var billPeriods = new HashSet<string>(
+            bills.Select(b => CsgUtilityProvider.NormalizePeriod(b.Period)).Where(p => p.Length > 0),
+            StringComparer.Ordinal);
+
+        var fallbackMonth = (snapshot?.FetchedAt.LocalDateTime ?? DateTime.Now)
+            .ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        var rows = new List<(string SortKey, UtilityDetailBillVm Vm)>();
+
+        foreach (var bill in bills)
+        {
+            var key = CsgUtilityProvider.NormalizePeriod(bill.Period);
+            var monthKey = TryParseMonth(key) is not null ? key : fallbackMonth;
+            paymentsByPeriod.TryGetValue(key, out var linkedPayments);
+            var linked = linkedPayments?.FirstOrDefault();
+
+            bool paid;
+            bool manualPaid;
+            string tip;
+            if (isManual)
+            {
+                paid = bill.IsPaid;
+                manualPaid = paid;
+                tip = paid
+                    ? (bill.PaidOn is { } manualPaidOn ? $"手动标记于 {manualPaidOn:yyyy-MM-dd}" : "已缴费")
+                    : "未查到缴费记录，可手动标为已缴费";
+            }
+            else if (linked is not null)
+            {
+                paid = true;
+                manualPaid = false;
+                tip = PaymentTip(linked);
+            }
+            else if (key.Length > 0 && manualPaidMarks.TryGetValue(key, out var markedOn))
+            {
+                paid = true;
+                manualPaid = true;
+                tip = $"手动标记于 {markedOn:yyyy-MM-dd}";
+            }
+            else if (bill.IsPaid)
+            {
+                paid = true;
+                manualPaid = false;
+                tip = bill.PaidOn is { } paidOn ? $"缴费日期 {paidOn:yyyy-MM-dd}" : "已缴费";
+            }
+            else
+            {
+                paid = false;
+                manualPaid = false;
+                tip = "未查到缴费记录，可手动标为已缴费";
+            }
+
+            var periodText = string.IsNullOrWhiteSpace(bill.Period) ? key : bill.Period;
+            rows.Add((monthKey, new UtilityDetailBillVm
+            {
+                Period = key,
+                MonthKey = monthKey,
+                MonthText = TryParseMonth(monthKey) is { } billLabelMonth ? $"{billLabelMonth.Month}月" : periodText,
+                PeriodText = periodText,
+                AmountText = Money(bill.Amount),
+                UsageText = string.IsNullOrWhiteSpace(bill.Note) ? "—" : bill.Note!,
+                StatusText = paid ? "已缴费" : "未缴费",
+                StatusTip = tip,
+                IsPaid = paid,
+                IsUnpaid = !paid,
+                IsManualPaid = paid && manualPaid,
+                CanMarkPaid = !paid && key.Length > 0,
+                CanUnmarkPaid = paid && manualPaid && key.Length > 0,
+            }));
+        }
+
+        // 没挂在任何账单上的缴费流水（如去年的缴费、官方没返回账期）也并进同一份列表
+        foreach (var payment in payments)
+        {
+            var key = CsgUtilityProvider.NormalizePeriod(payment.Period);
+            if (key.Length > 0 && billPeriods.Contains(key)) continue;
+            var dateText = payment.PaidOn.ToString("yyyy-MM-dd");
+            var monthKey = TryParseMonth(key) is not null
+                ? key
+                : payment.PaidOn.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            var note = string.IsNullOrWhiteSpace(payment.Method) ? "缴费记录" : $"缴费记录 · {payment.Method}";
+            var periodText = key.Length > 0 ? key : dateText;
+            rows.Add((monthKey, new UtilityDetailBillVm
+            {
+                Period = "",
+                MonthKey = monthKey,
+                MonthText = TryParseMonth(monthKey) is { } paymentLabelMonth ? $"{paymentLabelMonth.Month}月" : periodText,
+                PeriodText = periodText,
+                AmountText = Money(payment.Amount),
+                UsageText = note,
+                StatusText = "已缴费",
+                StatusTip = PaymentTip(payment),
+                IsPaid = true,
+                IsUnpaid = false,
+                IsManualPaid = false,
+                CanMarkPaid = false,
+                CanUnmarkPaid = false,
+            }));
+        }
+
+        return rows
+            .OrderByDescending(r => r.SortKey, StringComparer.Ordinal)
+            .Select(r => r.Vm)
+            .ToList();
+    }
+
+    private static string PaymentTip(UtilityPayment payment)
+    {
+        var tip = $"缴费日期 {payment.PaidOn:yyyy-MM-dd}";
+        if (!string.IsNullOrWhiteSpace(payment.Method)) tip += $" · {payment.Method}";
+        if (payment.Amount > 0) tip += $" · {Money(payment.Amount)}";
+        return tip;
+    }
+
+    /// <summary>
+    /// 电价数据解析：快照自带 Tariff 直接用；旧缓存没有 Tariff 时用最近账单金额 / 用电量折算单价；
+    /// 南网贵州账号再由兜底标准补齐三档档位表。
+    /// </summary>
+    private static ElectricityTariff? ResolveUtilityTariff(UtilityAccountRuntime runtime)
+    {
+        var account = runtime.Account;
+        var snapshot = runtime.Snapshot;
+        var tariff = snapshot?.Tariff;
+        if (tariff is null && account.Kind == UtilityKind.Electricity)
+            tariff = ElectricityTariffFallback.DeriveFromBills(snapshot?.Bills);
+        if (string.Equals(account.ProviderId, CsgUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase))
+            tariff = ElectricityTariffFallback.ForCsgGuizhou(tariff, account.AccountNo, account.Region ?? "");
+        return tariff;
+    }
+
+    private static List<UtilityTariffTierVm> BuildTariffTiers(ElectricityTariff? tariff, UtilityKind kind)
+    {
+        if (tariff?.Tiers is not { Count: > 0 } tiers) return new List<UtilityTariffTierVm>();
+        var isGas = kind == UtilityKind.Gas;
+        var isWater = kind == UtilityKind.Water;
+        var priceUnit = isGas || isWater ? "元/m³" : "元/度";
+        var quantityUnit = isGas || isWater ? "m³" : "度";
+        var result = new List<UtilityTariffTierVm>();
+        foreach (var tier in tiers)
+        {
+            var range = (tier.FromKwh, tier.ToKwh) switch
+            {
+                ({ } from, { } to) => $"{from:0.##}–{to:0.##} {quantityUnit}",
+                ({ } from, null) => $"{from:0.##} {quantityUnit}以上",
+                (null, { } to) => $"0–{to:0.##} {quantityUnit}",
+                _ => "",
+            };
+            var price = tier.PricePerKwh is { } p ? $"{p:0.####} {priceUnit}" : "—";
+            result.Add(new UtilityTariffTierVm
+            {
+                Name = tier.Name,
+                RangeText = range,
+                PriceText = price,
+                TierLevel = Math.Clamp(result.Count + 1, 1, 3),
+            });
+        }
+        return result;
+    }
+
+    private static List<UtilityTariffItemVm> BuildTariffItems(
+        ElectricityTariff? tariff, UtilityKind kind = UtilityKind.Electricity)
+    {
+        var isGas = kind == UtilityKind.Gas;
+        var isWater = kind == UtilityKind.Water;
+        var priceUnit = isGas || isWater ? "元/m³" : "元/度";
+        var usageWord = isGas ? "气" : isWater ? "水" : "电";
+        var priceLabel = isGas ? "燃气单价" : isWater ? "水费单价" : "电费单价";
+        var quantityUnit = isGas || isWater ? "m³" : "度";
         var items = new List<UtilityTariffItemVm>();
         if (tariff?.Tier is { } tier)
-            items.Add(new UtilityTariffItemVm { Label = "当前阶梯", Value = $"第 {tier} 档" });
+            items.Add(new UtilityTariffItemVm { Label = "当前阶梯", Value = $"第 {tier} 档", TierLevel = tier });
         if (tariff?.UnitPrice is { } price)
-            items.Add(new UtilityTariffItemVm { Label = "阶梯电价", Value = $"{price:0.####} 元/度" });
+            items.Add(new UtilityTariffItemVm { Label = priceLabel, Value = $"{price:0.####} {priceUnit}" });
         else if (tariff?.AveragePrice is { } avg)
-            items.Add(new UtilityTariffItemVm { Label = "综合电价", Value = $"{avg:0.####} 元/度" });
+            items.Add(new UtilityTariffItemVm { Label = priceLabel, Value = $"{avg:0.####} {priceUnit}" });
         if (tariff?.TierRemainingKwh is { } remaining)
-            items.Add(new UtilityTariffItemVm { Label = "本档剩余电量", Value = $"{remaining:0.##} 度" });
-        if (monthCharge is { } charge)
-        {
-            items.Add(new UtilityTariffItemVm { Label = $"{displayMonth.Month}月电费", Value = $"{charge:0.00} 元" });
-        }
-        else
-        {
-            var period = displayMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
-            var bill = bills.FirstOrDefault(b => string.Equals(b.Period, period, StringComparison.Ordinal) && b.Amount > 0);
-            if (bill is not null)
-                items.Add(new UtilityTariffItemVm { Label = $"{displayMonth.Month}月电费", Value = $"{bill.Amount:0.00} 元" });
-        }
+            items.Add(new UtilityTariffItemVm { Label = $"本档剩余{usageWord}量", Value = $"{remaining:0.##} {quantityUnit}" });
         return items;
     }
 
@@ -845,38 +1424,10 @@ public partial class MainViewModel
         return total;
     }
 
-    /// <summary>
-    /// 日用电量配色：和图三一致，按 5 档离散取色（不是连续渐变）——
-    /// 当月图例上限分成 5 段，每段 1/5 对应图例上的一个纯色：0 绿、0.2 黄绿、0.4 黄、0.6 橙、0.8 橙红、1 红。
-    /// 颜色值取自参考截图实测像素。
-    /// </summary>
-    private static readonly (double T, uint R, uint G, uint B)[] CalendarHeatStops =
-    {
-        (0.0, 0x05, 0xE7, 0x5F),
-        (0.2, 0xCE, 0xEB, 0x5D),
-        (0.4, 0xFF, 0xE4, 0x21),
-        (0.6, 0xFF, 0xB6, 0x00),
-        (0.8, 0xFE, 0x46, 0x00),
-        (1.0, 0xE1, 0x01, 0x35),
-    };
-
     private static readonly IBrush CalendarDataForeground = new SolidColorBrush(Color.Parse("#1F2328"));
     private static readonly IBrush CalendarMutedForeground = new SolidColorBrush(Color.Parse("#8B94A3"));
     private static readonly IBrush CalendarNoDataBackground = new SolidColorBrush(Color.Parse("#247C8696"));
-
-    private static double CalendarLegendMax(double maxKwh)
-        => Math.Max(5, Math.Ceiling(maxKwh / 5.0) * 5.0);
-
-    private static IBrush CalendarHeatBrush(double kwh, double legendMax)
-    {
-        // 按 5 等分落桶（floor），像图三一样 9.55 与 9.79 同色、10.06 起跳到黄色
-        var bucket = legendMax <= 0
-            ? 0
-            : Math.Clamp((int)Math.Floor(kwh / legendMax * 5.0), 0, CalendarHeatStops.Length - 1);
-        var stop = CalendarHeatStops[bucket];
-        return new SolidColorBrush(Color.FromRgb((byte)stop.R, (byte)stop.G, (byte)stop.B));
-    }
-
+    
     private static List<UtilityCalendarCellVm> BuildCalendarCells(
         IReadOnlyList<UtilityDailyPoint> monthPoints, DateOnly month, DateOnly today)
     {
@@ -887,7 +1438,7 @@ public partial class MainViewModel
             .GroupBy(p => p.Date)
             .ToDictionary(g => g.Key, g => g.First());
         var max = byDate.Count > 0 ? byDate.Values.Max(p => p.Kwh) : 0;
-        var legendMax = CalendarLegendMax(max);
+        var legendMax = UtilityHeatScale.LegendMax(max);
 
         var cells = new List<UtilityCalendarCellVm>(offset + days);
         for (var i = 0; i < offset; i++)
@@ -918,7 +1469,7 @@ public partial class MainViewModel
                     ToolTipText = $"{date:yyyy-MM-dd} · {point.Kwh:0.##} kWh{temp}{charge}",
                     HasData = true,
                     IsToday = isToday,
-                    Background = CalendarHeatBrush(point.Kwh, legendMax),
+                    Background = UtilityHeatScale.BrushAt(point.Kwh, legendMax),
                     Foreground = CalendarDataForeground,
                 });
             }
@@ -989,6 +1540,44 @@ public partial class MainViewModel
 
     private static string Money(double value) => "¥" + value.ToString("0.00", CultureInfo.InvariantCulture);
 
+    /// <summary>在线账单（南网 / 国网 / 贵州燃气）超过这个间隔就自动重抓一次。</summary>
+    private static readonly TimeSpan UtilityAutoRefreshInterval = TimeSpan.FromMinutes(30);
+
+    /// <summary>切到「第三方 · 水电燃气」页签时补拉过期账单，不用等用户手动点刷新。</summary>
+    partial void OnThirdPartyPageTabChanged(int value)
+    {
+        if (value == 1 && SelectedNavIndex == 4) _ = RefreshUtilitiesIfStaleAsync();
+    }
+
+    /// <summary>
+    /// 自动刷新过期的在线账单：只抓有有效登录态、且上次抓取已超过
+    /// <see cref="UtilityAutoRefreshInterval"/> 或还没抓过的户号；失败退避由同步服务按退避窗口拦着。
+    /// 手动记账 / 演示账户不联网，直接跳过。
+    /// </summary>
+    private async Task RefreshUtilitiesIfStaleAsync()
+    {
+        if (_utilitySync is null) return;
+        var now = DateTimeOffset.Now;
+        foreach (var runtime in _utilitySync.Runtimes)
+        {
+            var providerId = runtime.Account.ProviderId;
+            if (_utilitySync.Registry.Find(providerId) is not { } provider
+                || provider.Descriptor.AuthModes.Contains(UtilityAuthMode.None)) continue;
+            if (runtime.SessionState is not (UtilityAuthState.Valid or UtilityAuthState.Expiring)) continue;
+            if (runtime.IsBusy) continue;
+            if (runtime.NextAttemptAt is { } next && now < next) continue;
+            if (runtime.Snapshot is { } snapshot && now - snapshot.FetchedAt < UtilityAutoRefreshInterval) continue;
+            try
+            {
+                await _utilitySync.RefreshAsync(runtime.Account.Id, force: false);
+            }
+            catch (Exception ex) when (ex is UtilityProviderException or OperationCanceledException or InvalidOperationException)
+            {
+                // 单个户号刷新失败不影响其他户号，失败原因已由同步服务记到该户号状态里
+            }
+        }
+    }
+
     /// <summary>刷新所有账户（无视退避窗口）。结果与失败原因写到提示行，不弹窗。</summary>
     [RelayCommand]
     private async Task RefreshUtilitiesAsync()
@@ -1005,7 +1594,52 @@ public partial class MainViewModel
         }
     }
 
-    /// <summary>按已保存的登录记录与会话状态刷新两个平台的「已登录」界面。</summary>
+    /// <summary>
+    /// 账单卡片上点「标为已缴费 / 取消标记」：在线户号把手动标记记在本机（刷新后仍保留），
+    /// 手动记账户号直接回写账单本身。
+    /// </summary>
+    public async Task ToggleUtilityBillPaidAsync(UtilityDetailBillVm? bill)
+    {
+        if (_utilitySync is null || bill is null || bill.Period.Length == 0) return;
+        var accountId = SelectedUtilityDetail?.Id;
+        if (string.IsNullOrWhiteSpace(accountId)) return;
+        var runtime = _utilitySync.FindRuntime(accountId);
+        if (runtime is null) return;
+
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        if (string.Equals(runtime.Account.ProviderId, "manual", StringComparison.OrdinalIgnoreCase))
+        {
+            var existing = runtime.Snapshot?.Bills.FirstOrDefault(b =>
+                string.Equals(CsgUtilityProvider.NormalizePeriod(b.Period), bill.Period, StringComparison.Ordinal));
+            if (existing is null) return;
+            var updated = bill.IsPaid
+                ? existing with { IsPaid = false, PaidOn = null, PaidAmount = null }
+                : existing with { IsPaid = true, PaidOn = today, PaidAmount = existing.PaidAmount ?? existing.Amount };
+            try
+            {
+                await _utilitySync.RecordManualBillAsync(accountId, updated);
+            }
+            catch (Exception ex)
+            {
+                UtilityNotice = "更新账单失败：" + ex.Message;
+            }
+            return;
+        }
+
+        if (bill.IsPaid && !bill.IsManualPaid) return;
+        if (!bill.IsPaid)
+        {
+            _utilitySync.SetBillPaidMark(accountId, bill.Period, today);
+            UtilityNotice = $"已把 {bill.Period} 标为已缴费";
+        }
+        else
+        {
+            _utilitySync.SetBillPaidMark(accountId, bill.Period, null);
+            UtilityNotice = $"已取消 {bill.Period} 的已缴费标记";
+        }
+    }
+
+    /// <summary>按已保存的登录记录与会话状态刷新各平台的「已登录」界面。</summary>
     private void RefreshUtilityLoginState()
     {
         if (_utilitySync is null || _logins is null) return;
@@ -1013,33 +1647,15 @@ public partial class MainViewModel
         var csgAccounts = _logins.GetAccounts(CsgUtilityProvider.ProviderId);
         var sgccActive = HasActiveSession(StateGridUtilityProvider.ProviderId);
         var csgActive = HasActiveSession(CsgUtilityProvider.ProviderId);
+        var gasActive = HasActiveSession(GuizhouGasUtilityProvider.ProviderId);
 
         SgccLoggedIn = sgccActive
                        || (sgccAccounts.Count > 0 && sgccAccounts.Any(a => _logins.HasPassword(StateGridUtilityProvider.ProviderId, a)));
         CsgLoggedIn = csgActive;
-        SgccLoginSummary = LoginSummary(sgccAccounts, _selectedSgccLoginKey, "账号", StateGridUtilityProvider.ProviderId);
-        CsgLoginSummary = LoginSummary(csgAccounts, _selectedCsgLoginKey, "手机号", CsgUtilityProvider.ProviderId);
+        GuizhouGasLoggedIn = gasActive;
 
         if (!SgccLoggedIn && SgccAccount.Length == 0 && sgccAccounts.Count > 0) SgccAccount = sgccAccounts[0];
         if (!CsgLoggedIn && CsgPhone.Length == 0 && csgAccounts.Count > 0) CsgPhone = csgAccounts[0];
-    }
-
-    private string LoginSummary(IReadOnlyList<string> accounts, string selectedKey, string kind, string providerId)
-    {
-        if (accounts.Count == 0)
-        {
-            var runtime = _utilitySync?.Runtimes.FirstOrDefault(r =>
-                string.Equals(r.Account.Id, _selectedUtilityAccountId, StringComparison.Ordinal))
-                ?? _utilitySync?.Runtimes.FirstOrDefault(r =>
-                    string.Equals(r.Account.ProviderId, providerId, StringComparison.OrdinalIgnoreCase));
-            return runtime is not null
-                ? $"户号 {UtilityMask.Number(runtime.Account.AccountNo)}"
-                : "凭据已加密保存在本机";
-        }
-        var current = !string.IsNullOrWhiteSpace(selectedKey) ? selectedKey : accounts[0];
-        return accounts.Count > 1
-            ? $"{kind} {UtilityMask.Account(current)} · 共 {accounts.Count} 个"
-            : $"{kind} {UtilityMask.Account(current)}";
     }
 
     [RelayCommand]
@@ -1059,6 +1675,15 @@ public partial class MainViewModel
         CsgPhone = "";
         CsgSmsCode = "";
         CsgSmsStatus = "";
+    }
+
+    [RelayCommand]
+    private void ToggleGuizhouGasAddAccount()
+    {
+        GuizhouGasAddingAccount = !GuizhouGasAddingAccount;
+        GuizhouGasCallbackInput = "";
+        GuizhouGasStatus = "";
+        if (GuizhouGasAddingAccount) UtilityNotice = "";
     }
 
     private bool HasActiveSession(string providerId)
@@ -1219,7 +1844,11 @@ public partial class MainViewModel
 
             _logins?.Remember(CsgUtilityProvider.ProviderId, phone);
             _selectedCsgLoginKey = phone;
-            if (firstAddedId.Length > 0) _selectedUtilityAccountId = firstAddedId;
+            if (firstAddedId.Length > 0)
+            {
+                _selectedUtilityAccountId = firstAddedId;
+                AppSettingsStore.SetUtilitySelectedAccountId(firstAddedId);
+            }
             StopCsgSmsCountdown();
             CsgAddingAccount = false;
             CsgPhone = "";
@@ -1320,7 +1949,11 @@ public partial class MainViewModel
             if (!fromAuto)
             {
                 _selectedSgccLoginKey = account;
-                if (firstAddedId.Length > 0) _selectedUtilityAccountId = firstAddedId;
+                if (firstAddedId.Length > 0)
+            {
+                _selectedUtilityAccountId = firstAddedId;
+                AppSettingsStore.SetUtilitySelectedAccountId(firstAddedId);
+            }
                 SgccAddingAccount = false;
             }
             else if (_selectedSgccLoginKey.Length == 0)
@@ -1353,18 +1986,106 @@ public partial class MainViewModel
         }
     }
 
+    /// <summary>贵州燃气：复制授权链接后的提示（由代码后置在写入剪贴板后调用）。</summary>
+    public void NotifyGuizhouGasLinkCopied()
+    {
+        GuizhouGasStatus = "已复制，发送到微信「文件传输助手」里打开并授权；完成后把跳转后的链接复制回来粘到右侧";
+        UtilityNotice = "";
+    }
+
+    /// <summary>贵州燃气：用微信授权回跳链接换登录态，自动添加该微信下绑定的全部燃气户号并抓取一次。</summary>
+    [RelayCommand]
+    private async Task LoginGuizhouGasAsync()
+    {
+        if (_utilitySync is null || _utilityOnlineBusy) return;
+        if (_utilitySync.Registry.Find(GuizhouGasUtilityProvider.ProviderId) is not GuizhouGasUtilityProvider provider)
+        {
+            GuizhouGasStatus = "未见贵州燃气适配器";
+            return;
+        }
+
+        var input = GuizhouGasCallbackInput.Trim();
+        if (input.Length == 0)
+        {
+            GuizhouGasStatus = "请粘贴微信授权后跳转的页面链接";
+            return;
+        }
+        if (!GuizhouGasUtilityProvider.TryExtractAuthCode(input, out _))
+        {
+            GuizhouGasStatus = "没识别到授权码，请粘贴跳转后的完整页面链接";
+            return;
+        }
+
+        _utilityOnlineBusy = true;
+        GuizhouGasBusy = true;
+        GuizhouGasStatus = "正在登录贵州燃气并读取户号…";
+        try
+        {
+            var session = await provider.LoginWithAuthCodeAsync(input);
+            var bound = await provider.DiscoverAccountsAsync(session);
+            if (bound.Count == 0)
+            {
+                GuizhouGasStatus = "该微信账号下没有绑定贵州燃气户号";
+                return;
+            }
+
+            var credentials = new Dictionary<string, string>(session.Credentials, StringComparer.Ordinal);
+            session.Credentials.TryGetValue("openid", out var openid);
+            var loginKey = (openid ?? "").Trim();
+            if (loginKey.Length == 0) loginKey = "wechat";
+
+            var added = 0;
+            var firstAddedId = "";
+            foreach (var item in bound)
+            {
+                var name = item.UserName.Length > 0 ? item.UserName : "贵州燃气";
+                var account = _utilitySync.AddAccount(new UtilityAccount("", GuizhouGasUtilityProvider.ProviderId,
+                    UtilityKind.Gas, name, item.AccountNumber, item.Address) { LoginAccount = loginKey });
+                if (firstAddedId.Length == 0) firstAddedId = account.Id;
+                await _utilitySync.AuthorizeAsync(account.Id, AuthInput.Session(credentials));
+                added++;
+            }
+
+            _logins?.Remember(GuizhouGasUtilityProvider.ProviderId, loginKey);
+            _selectedGuizhouGasLoginKey = loginKey;
+            if (firstAddedId.Length > 0)
+            {
+                _selectedUtilityAccountId = firstAddedId;
+                AppSettingsStore.SetUtilitySelectedAccountId(firstAddedId);
+            }
+            GuizhouGasAddingAccount = false;
+            GuizhouGasCallbackInput = "";
+            GuizhouGasStatus = "";
+            UtilityNotice = $"贵州燃气登录成功，已绑定 {added} 个户号";
+            RebuildUtilityAccounts();
+        }
+        catch (Exception ex)
+        {
+            GuizhouGasStatus = "贵州燃气登录失败：" + ex.Message;
+        }
+        finally
+        {
+            GuizhouGasBusy = false;
+            _utilityOnlineBusy = false;
+        }
+    }
+
     [RelayCommand]
     private void LogoutSgcc() => LogoutUtilityProvider(StateGridUtilityProvider.ProviderId);
 
     [RelayCommand]
     private void LogoutCsg() => LogoutUtilityProvider(CsgUtilityProvider.ProviderId);
 
+    [RelayCommand]
+    private void LogoutGuizhouGas() => LogoutUtilityProvider(GuizhouGasUtilityProvider.ProviderId);
+
     /// <summary>退出当前选中登录账号：清掉该账号的密码、名下户号与会话缓存；同平台的其他账号保留。</summary>
     private void LogoutUtilityProvider(string providerId)
     {
         var isSgcc = string.Equals(providerId, StateGridUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase);
         var isCsg = string.Equals(providerId, CsgUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase);
-        var key = isSgcc ? _selectedSgccLoginKey : _selectedCsgLoginKey;
+        var isGas = string.Equals(providerId, GuizhouGasUtilityProvider.ProviderId, StringComparison.OrdinalIgnoreCase);
+        var key = isSgcc ? _selectedSgccLoginKey : isCsg ? _selectedCsgLoginKey : isGas ? _selectedGuizhouGasLoginKey : "";
         if (key.Length == 0) key = _logins?.GetAccount(providerId) ?? "";
 
         // 先按当前登录账号归属挑出要移除的户号，再清登录记录（旧数据没有 LoginAccount 时依赖记住的账号推断）
@@ -1384,6 +2105,7 @@ public partial class MainViewModel
 
             if (isSgcc) _selectedSgccLoginKey = "";
             else if (isCsg) _selectedCsgLoginKey = "";
+            else if (isGas) _selectedGuizhouGasLoginKey = "";
 
             stillHasAccounts = _utilitySync.Runtimes.Any(r =>
                 string.Equals(r.Account.ProviderId, providerId, StringComparison.OrdinalIgnoreCase));
@@ -1404,12 +2126,20 @@ public partial class MainViewModel
                     CsgSmsStatus = "";
                     CsgAddingAccount = false;
                 }
+                else if (isGas)
+                {
+                    GuizhouGasCallbackInput = "";
+                    GuizhouGasStatus = "";
+                    GuizhouGasAddingAccount = false;
+                }
             }
             else if (_utilitySync.Runtimes.All(r => r.Account.Id != _selectedUtilityAccountId))
             {
                 _selectedUtilityAccountId = _utilitySync.Runtimes
                     .FirstOrDefault(r => string.Equals(r.Account.ProviderId, providerId, StringComparison.OrdinalIgnoreCase))
                     ?.Account.Id;
+                if (!string.IsNullOrEmpty(_selectedUtilityAccountId))
+                    AppSettingsStore.SetUtilitySelectedAccountId(_selectedUtilityAccountId);
             }
         }
 

@@ -60,7 +60,7 @@ public sealed class DesktopGroupModel
 
     /// <summary>
     /// 数据卡是否在桌面上显示。关闭只把卡片收起来（保留位置与尺寸），
-    /// 需要彻底删除时从「移除数据卡」走，删掉这条配置。
+    /// 想再显示时在首页「数据看板」的编辑弹窗里把「桌面」开关打开，原样回来。
     /// </summary>
     public bool Shown { get; set; } = true;
 

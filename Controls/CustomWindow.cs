@@ -69,6 +69,11 @@ public class CustomWindow : Window
     private GlassBackdropHost? _glassHost;
     private bool _glassAttachTried;
     private bool _glassActive;
+    // 已经按「磨砂不生效」通知过派生窗：避免每拍同步失败都重复刷一遍实色画刷
+    private bool _glassInactiveNotified;
+    // 磨砂挂不上时的原因（相同原因只记一次日志）与下一次自动重试时间
+    private string _glassUnavailableReason = "";
+    private long _nextGlassRetryAt;
     private const float GlassHostBlurDip = 32f;
 
     // 开合过渡动画期间卡片的视觉缩放（1 = 正常铺满窗口）与缩放锚点。
@@ -541,13 +546,13 @@ public class CustomWindow : Window
         // 桌面上会留下一块空白磨砂。显隐切换后补一次几何/采样同步。
         if (change.Property == IsVisibleProperty)
         {
-            if (IsVisible) Dispatcher.UIThread.Post(SyncGlassHost, DispatcherPriority.Background);
+            if (IsVisible) Dispatcher.UIThread.Post(RetryOrSyncGlassHost, DispatcherPriority.Background);
             else HideGlassHost();
         }
         else if (change.Property == WindowStateProperty)
         {
             if (WindowState == WindowState.Minimized) HideGlassHost();
-            else Dispatcher.UIThread.Post(SyncGlassHost, DispatcherPriority.Background);
+            else Dispatcher.UIThread.Post(RetryOrSyncGlassHost, DispatcherPriority.Background);
         }
     }
 
@@ -636,7 +641,11 @@ public class CustomWindow : Window
         SyncShadowAfterMove();
         // 毛玻璃宿主每拍对账：owner 组 / Z 序 / 几何被系统改过时 500ms 内自愈
         //（启动阶段主窗的任务栏属性切换会把宿主留在旧的 owned 组里，只靠事件可能等不到下一次同步）。
-        if (UseGlassBackdrop && _glassHost is not null) SyncGlassHost();
+        if (UseGlassBackdrop)
+        {
+            if (_glassHost is not null) SyncGlassHost();
+            else TryRetryGlassHost();
+        }
     }
 
     /// <summary>
@@ -1097,6 +1106,24 @@ public class CustomWindow : Window
             }, TimeSpan.FromMilliseconds(delay));
     }
 
+    /// <summary>
+    /// 显示前先把玻璃宿主内容压住（宿主照常挂在窗口底下采背景），等首帧布局落稳再调
+    /// <see cref="PrimeGlassHostForShow"/> 与卡片同一拍亮出 —— 否则窗口先上屏、磨砂晚一两帧
+    /// 才挂上，打开时看起来就连闪几下。用完记得关掉。
+    /// </summary>
+    protected bool HoldGlassHostOnShow { get; set; }
+
+    /// <summary>
+    /// 首帧就位后放行磨砂内容：只打开合成层内容，不重摆几何、不重采背景，
+    /// 所以磨砂和卡片能在同一个合成帧里一起出现。
+    /// </summary>
+    protected void PrimeGlassHostForShow()
+    {
+        if (_glassHost is null && UseGlassBackdrop && !_glassAttachTried) AttachGlassHost();
+        if (_glassHost is null) return;
+        try { _glassHost.PrimeForShow(_hwnd); } catch { /* 打不开内容时下一次同步会补开 */ }
+    }
+
     /// <summary>运行时开关毛玻璃：关闭释放宿主并回到实色，开启则重新建宿主贴上主窗。</summary>
     public void SetGlassBackdrop(bool enabled)
     {
@@ -1127,7 +1154,13 @@ public class CustomWindow : Window
 
         if (!GlassBackdropHost.Available || !DesktopEmbed.HostBackdropSupported || !DesktopEmbed.SystemEffectsEnabled)
         {
-            DesktopLog.Write("[glass] 主窗磨砂不可用（DLL / Win11 22000+ / 系统透明效果未开），保持实色背景");
+            LogGlassUnavailable(!GlassBackdropHost.Available
+                ? "玻璃组件缺失"
+                : !DesktopEmbed.HostBackdropSupported
+                    ? "系统版本不支持"
+                    : "系统透明效果未开");
+            // 派生窗可能已经预套了玻璃画刷（独立窗第一帧优化），这里必须退回实色，免得能看穿却不模糊
+            SetGlassActive(false);
             return;
         }
 
@@ -1138,14 +1171,24 @@ public class CustomWindow : Window
             {
                 ApplyGlobalAppearance = false,
             };
+            _glassUnavailableReason = "";
             _glassHost.SetShadow(0f, 0f, 0f);
+            if (HoldGlassHostOnShow && _glassHost.SeatBehind(_hwnd, DpiScale(_hwnd), EffectiveCornerRadius))
+            {
+                _glassHost.HoldContentUntilPrime();
+                SetGlassActive(true);
+                // 宿主已摆好并采上背景，内容被压着：等 PrimeGlassHostForShow 再亮
+                return;
+            }
+            _glassHost.EnsureContentVisible();
             SyncGlassHost();
         }
         catch (Exception ex)
         {
             try { _glassHost?.Dispose(); } catch { /* 构造半途失败的宿主直接丢掉 */ }
             _glassHost = null;
-            DesktopLog.Write($"[glass] 主窗玻璃宿主创建失败：{ex.Message}");
+            LogGlassUnavailable($"合成层初始化失败：{ex.Message}");
+            SetGlassActive(false);
         }
     }
 
@@ -1167,9 +1210,68 @@ public class CustomWindow : Window
 
     private void SetGlassActive(bool active)
     {
-        if (_glassActive == active) return;
-        _glassActive = active;
-        try { OnGlassBackdropChanged(active); } catch { /* 派生窗换底色失败不影响窗口 */ }
+        if (active)
+        {
+            _glassInactiveNotified = false;
+            if (_glassActive) return;
+            _glassActive = true;
+            try { OnGlassBackdropChanged(true); } catch { /* 派生窗换底色失败不影响窗口 */ }
+            return;
+        }
+        // 从未生效过也要通知一次：独立窗 / 主窗可能早已预套了玻璃画刷或半透明底色，挂不上宿主时必须退回实色
+        if (!_glassActive && _glassInactiveNotified) return;
+        _glassActive = false;
+        _glassInactiveNotified = true;
+        try { OnGlassBackdropChanged(false); } catch { /* 派生窗换底色失败不影响窗口 */ }
+    }
+
+    /// <summary>磨砂当前挂不上的原因；生效中为空串。</summary>
+    protected string GlassUnavailableReason => _glassUnavailableReason;
+
+    /// <summary>窗口重新露出时：宿主还在就直接同步，之前没挂上就立刻重试一次，不用等看门狗下一拍。</summary>
+    private void RetryOrSyncGlassHost()
+    {
+        if (UseGlassBackdrop && _glassHost is null)
+        {
+            _nextGlassRetryAt = 0;
+            TryRetryGlassHost();
+        }
+        else
+        {
+            SyncGlassHost();
+        }
+    }
+
+    /// <summary>磨砂当前挂不上的原因：相同原因只写一条日志，避免看门狗重试时刷屏。</summary>
+    private void LogGlassUnavailable(string reason)
+    {
+        if (_glassUnavailableReason == reason) return;
+        _glassUnavailableReason = reason;
+        DesktopLog.Write($"[glass] 主窗磨砂不可用（{reason}），保持实色背景");
+        RuntimeDiagnostics.Note($"[glass] 主窗磨砂不可用（{reason}），回退实色背景");
+    }
+
+    /// <summary>
+    /// 磨砂宿主没挂上时的低频自愈：用户重新打开系统「透明效果」、或启动时合成层临时挂不上，
+    /// 不用重启应用，几秒内自动把宿主补上、换回毛玻璃。
+    /// </summary>
+    private void TryRetryGlassHost()
+    {
+        if (!UseGlassBackdrop || !OperatingSystem.IsWindows()) return;
+        if (_hwnd == nint.Zero) _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (_hwnd == nint.Zero) return;
+        if (!GlassBackdropHost.Available || !DesktopEmbed.HostBackdropSupported) return;
+        var now = Environment.TickCount64;
+        if (now < _nextGlassRetryAt) return;
+        _nextGlassRetryAt = now + 3000;
+        DesktopEmbed.RefreshSystemEffects();
+        if (!DesktopEmbed.SystemEffectsEnabled)
+        {
+            LogGlassUnavailable("系统透明效果未开");
+            return;
+        }
+        _glassAttachTried = false;
+        AttachGlassHost();
     }
 
     /// <summary>让玻璃宿主贴着主窗当前矩形（含显隐 / 最小化 / 披风判断）。</summary>
@@ -1233,9 +1335,11 @@ public class CustomWindow : Window
         {
             HideGlassHost();
             // 合成层建不起来（DLL / 驱动异常）：玻璃画刷退回实色，免得窗口能看穿却不模糊
+            LogGlassUnavailable("合成层同步失败");
             SetGlassActive(false);
             return;
         }
+        _glassUnavailableReason = "";
         SetGlassActive(true);
         // 宿主必须紧贴主窗正下方：被系统或别的窗口翻到上面时（只剩一块模糊盖住内容）立刻重钉。
         if (!_glassHost.IsDirectlyBelowOwner)

@@ -126,6 +126,30 @@
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
+        <!-- 家电卡片图标底座：沿用全站统一的浅紫底 + 紫色线性图标，无描边、不另分色；
+             尺寸放大到 40（小号 34），视觉更饱满但不打乱暗色卡片层次 -->
+        <Style Selector="Border.AppBadge">
+            <Setter Property="Width" Value="40" />
+            <Setter Property="Height" Value="40" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.AppBadge.small">
+            <Setter Property="Width" Value="34" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="12" />
+        </Style>
+        <!-- 美的冰箱：运行模式 / 保鲜功能小磁贴（只读状态；开启时浅紫底 + 紫色图标） -->
+        <Style Selector="Border.ModeTile">
+            <Setter Property="Background" Value="{DynamicResource SubCardBrush}" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="10,9" />
+        </Style>
+        <Style Selector="Border.ModeTile.on">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
         <!-- 极客版地址栏：地址前缀和「自动查找」塞进输入框自带的左右内容槽，
              整条只留输入框一层描边，焦点态直接复用全局输入框样式 -->
         <Style Selector="TextBox.HubAddr">
@@ -1189,6 +1213,37 @@
         <Style Selector="Button.CopyCell:pointerover TextBlock.CopyText">
             <Setter Property="TextDecorations" Value="Underline" />
         </Style>
+        <!-- 电子围栏「设备群」：成员状态文字与信号图标按在线 / 离线点亮或压暗，静态展示不做悬停过渡 -->
+        <Style Selector="TextBlock.FenceState">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.FenceState.is-on">
+            <Setter Property="Foreground" Value="{DynamicResource GreenBrush}" />
+        </Style>
+        <Style Selector="Path.FenceSignal">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="StrokeThickness" Value="1.8" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <Style Selector="Path.FenceSignal.is-on">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.FenceIcon">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Rectangle.FenceRule">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Fill" Value="{DynamicResource LineBrush}" />
+        </Style>
     </UserControl.Styles>
     <!-- 卡片之间的留白统一在这里收：16 显得一张一张离得远，整列读下来一直在断 -->
     <StackPanel Spacing="12">
@@ -1625,12 +1680,92 @@
                            Text="该型号无实时读数，有人状态按上报的移动事件推算。" />
             </StackPanel>
         </Border>
+        <!-- 电子围栏传感器：按设备群规格列出成员设备（在线在前、离线在后），对齐米家的「设备群」列表 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasFencePanel}">
+            <Border.Resources>
+                <DataTemplate x:Key="FenceMemberTemplate" x:DataType="m:AiniceFenceMemberState">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,5">
+                        <Border Classes="FenceIcon">
+                            <Viewbox Width="15" Height="15" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoPhone}"
+                                          Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.8"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Ellipse Classes="StatusDot" Classes.is-on="{Binding IsOnline}" />
+                                <TextBlock Classes="FenceState" Classes.is-on="{Binding IsOnline}"
+                                           Text="{Binding StatusText}" />
+                                <TextBlock Classes="FenceState" Text="{Binding DurationText}" />
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Viewbox Width="15" Height="15" Stretch="Uniform">
+                                <Canvas Width="24" Height="24">
+                                    <Path Classes="FenceSignal" Classes.is-on="{Binding BtActive}"
+                                          Data="{StaticResource GeoBluetooth}" />
+                                </Canvas>
+                            </Viewbox>
+                            <Viewbox Width="15" Height="15" Stretch="Uniform">
+                                <Canvas Width="24" Height="24">
+                                    <Path Classes="FenceSignal" Classes.is-on="{Binding WifiActive}"
+                                          Data="{StaticResource GeoWifi}" />
+                                </Canvas>
+                            </Viewbox>
+                        </StackPanel>
+                    </Grid>
+                </DataTemplate>
+            </Border.Resources>
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                        <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource GeoGroup}"
+                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="设备群" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Classes="Hint" Text="{Binding DrawerDevice.FenceSummaryText}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                            <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.FenceGroupOnline}" />
+                            <TextBlock Classes="FenceState" Classes.is-on="{Binding DrawerDevice.FenceGroupOnline}"
+                                       Text="{Binding DrawerDevice.FenceGroupStateText}" />
+                        </StackPanel>
+                        <TextBlock Classes="FenceState" HorizontalAlignment="Right"
+                                   Text="{Binding DrawerDevice.FenceGroupDurationText}" />
+                    </StackPanel>
+                </Grid>
+                <ItemsControl ItemsSource="{Binding DrawerDevice.FenceOnlineMembers}"
+                              ItemTemplate="{StaticResource FenceMemberTemplate}" />
+                <StackPanel Spacing="10" IsVisible="{Binding DrawerDevice.HasFenceOfflineMembers}">
+                    <Rectangle Classes="FenceRule" Margin="0,1" />
+                    <ItemsControl ItemsSource="{Binding DrawerDevice.FenceOfflineMembers}"
+                                  ItemTemplate="{StaticResource FenceMemberTemplate}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding DrawerDevice.ShowPowerCard}"
                 IsEnabled="{Binding DrawerDevice.IsOnline}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
-                    <Viewbox Width="17" Height="17" Stretch="Uniform"
+                <Border Classes="AppBadge small">
+                    <Viewbox Width="18" Height="18" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Canvas Width="24" Height="24">
                             <Path Data="{StaticResource GeoPower}"
@@ -1991,89 +2126,495 @@
                                IsVisible="{Binding DrawerDevice.HasFeederLogs}" />
             </StackPanel>
         </Border>
-        <!-- 家电（洗衣机 / 干衣机 / 蒸烤箱）：状态与剩余时间放首屏，前两者再给启动 / 暂停 -->
+        <!-- 美的燃气热水器（0xE3，局域网直连）：状态 + 当前水温 + 目标水温 + 快捷档 + 零冷水 / 单次零冷水 / 水量增压 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasMideaWaterHeaterPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <Border Classes="AppBadge" VerticalAlignment="Center">
+                        <Viewbox Width="20" Height="20" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource GeoThermo}"
+                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Text="燃气热水器" FontSize="11.5" Foreground="{DynamicResource Text3Brush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.MideaHeaterStatusOn}"
+                                     VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DrawerDevice.MideaHeaterStatusText}" FontSize="18"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding DrawerDevice.MideaHeaterCurrentText}" FontSize="16"
+                                   FontWeight="SemiBold" Foreground="{DynamicResource Accent2Brush}"
+                                   HorizontalAlignment="Right" />
+                        <TextBlock Text="当前水温" FontSize="11" Foreground="{DynamicResource Text3Brush}"
+                                   HorizontalAlignment="Right" />
+                    </StackPanel>
+                </Grid>
+                <Border Classes="DrSubCard">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="目标水温" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBlock Classes="Hint" Text="32–65℃" TextWrapping="NoWrap" />
+                        </StackPanel>
+                        <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                           Value="{Binding DrawerDevice.MideaHeaterTargetTempInput, Mode=TwoWay}"
+                                           Minimum="32" Maximum="65" Step="1" Unit="℃"
+                                           ValueWidth="56" ValueFontSize="15.5" ValueFontWeight="Bold" />
+                    </Grid>
+                </Border>
+                <StackPanel Spacing="7">
+                    <TextBlock Text="快捷模式" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Classes="BtnGhost" Height="32" Padding="14,0" FontSize="12.5"
+                                Content="高温水 55℃"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                                Command="{Binding MideaHeaterHighTempCommand}" />
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Spacing="8">
+                    <TextBlock Text="特色功能" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <TextBlock Text="零冷水" FontSize="13" Foreground="{DynamicResource TextBrush}"
+                                   VerticalAlignment="Center" />
+                        <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                      IsChecked="{Binding DrawerDevice.MideaHeaterZeroCold, Mode=TwoWay}"
+                                      IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                                      Command="{Binding ToggleMideaHeaterOptionCommand}"
+                                      CommandParameter="zeroCold" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <TextBlock Text="单次零冷水" FontSize="13" Foreground="{DynamicResource TextBrush}"
+                                   VerticalAlignment="Center" />
+                        <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                      IsChecked="{Binding DrawerDevice.MideaHeaterZeroColdPulse, Mode=TwoWay}"
+                                      IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                                      Command="{Binding ToggleMideaHeaterOptionCommand}"
+                                      CommandParameter="zeroColdPulse" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <TextBlock Text="水量增压" FontSize="13" Foreground="{DynamicResource TextBrush}"
+                                   VerticalAlignment="Center" />
+                        <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                      IsChecked="{Binding DrawerDevice.MideaHeaterSmartVolume, Mode=TwoWay}"
+                                      IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                                      Command="{Binding ToggleMideaHeaterOptionCommand}"
+                                      CommandParameter="smartVolume" />
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+        <!-- 美的冰箱（0xCA，局域网只读）：三区温度与设定、门状态、24 小时耗电、运行模式与保鲜功能 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasMideaFridgePanel}">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <Border Classes="AppBadge" VerticalAlignment="Center">
+                        <Viewbox Width="20" Height="20" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource GeoClock}"
+                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Text="冰箱" FontSize="11.5" Foreground="{DynamicResource Text3Brush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.FridgeStatusOn}"
+                                     VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DrawerDevice.FridgeStatusText}" FontSize="18"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding DrawerDevice.FridgeEnergyText}" FontSize="16"
+                                   FontWeight="SemiBold" Foreground="{DynamicResource Accent2Brush}"
+                                   HorizontalAlignment="Right" />
+                        <TextBlock Text="24 小时耗电" FontSize="11" Foreground="{DynamicResource Text3Brush}"
+                                   HorizontalAlignment="Right" />
+                    </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                    <Border Classes="DrSubCard" Padding="12,10">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="冷藏" FontSize="12" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBlock Text="{Binding DrawerDevice.FridgeTempText}" FontSize="24"
+                                       FontWeight="Bold" Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="{Binding DrawerDevice.FridgeSetText}" FontSize="11.5"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="1" Classes="DrSubCard" Padding="12,10">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="冷冻" FontSize="12" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBlock Text="{Binding DrawerDevice.FreezerTempText}" FontSize="24"
+                                       FontWeight="Bold" Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="{Binding DrawerDevice.FreezerSetText}" FontSize="11.5"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+                <Border Classes="DrSubCard" Padding="12,10" IsVisible="{Binding DrawerDevice.HasFlexZone}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="变温" FontSize="12" Foreground="{DynamicResource Text2Brush}" />
+                            <TextBlock Text="{Binding DrawerDevice.FlexSetText}" FontSize="11.5"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{Binding DrawerDevice.FlexTempText}" FontSize="24"
+                                   FontWeight="Bold" Foreground="{DynamicResource TextBrush}"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+                <Border CornerRadius="10" Padding="10,7" Background="{DynamicResource AmberSoftBrush}"
+                        IsVisible="{Binding DrawerDevice.HasDoorWarning}">
+                    <TextBlock Text="{Binding DrawerDevice.DoorWarningText}" FontSize="12"
+                               Foreground="{DynamicResource AmberTextBrush}" TextWrapping="Wrap" />
+                </Border>
+                <StackPanel Spacing="7">
+                    <TextBlock Text="快捷模式" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Grid ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8">
+                        <Border Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeQuickCool}">
+                            <StackPanel Spacing="5">
+                                <Viewbox Width="16" Height="16" HorizontalAlignment="Left" Stretch="Uniform">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoClock}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="速冷" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeQuickCool}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeQuickCool}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeQuickFreeze}">
+                            <StackPanel Spacing="5">
+                                <Viewbox Width="16" Height="16" HorizontalAlignment="Left" Stretch="Uniform">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoSparkle}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="速冻" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeQuickFreeze}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeQuickFreeze}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="2" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeDeepFreeze}">
+                            <StackPanel Spacing="5">
+                                <Viewbox Width="16" Height="16" HorizontalAlignment="Left" Stretch="Uniform">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoThermo}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="深冻锁鲜" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeDeepFreeze}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeDeepFreeze}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeHoliday}">
+                            <StackPanel Spacing="5">
+                                <Viewbox Width="16" Height="16" HorizontalAlignment="Left" Stretch="Uniform">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoMoon}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="长假节能" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeHoliday}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeHoliday}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="1" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeMoisturize}">
+                            <StackPanel Spacing="5">
+                                <Viewbox Width="16" Height="16" HorizontalAlignment="Left" Stretch="Uniform">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoDrop}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="恒温恒湿" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeMoisturize}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeMoisturize}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="2" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeSmart}">
+                            <StackPanel Spacing="5">
+                                <Viewbox Width="16" Height="16" HorizontalAlignment="Left" Stretch="Uniform">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoPurity}"
+                                              Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="智能保鲜" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeSmart}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeSmart}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+                <StackPanel Spacing="7">
+                    <TextBlock Text="保鲜与净化" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8">
+                        <Border Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeElectronicSmell}">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="电子净味" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeElectronicSmell}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeElectronicSmell}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeMicrocrystalFresh}">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="微晶保鲜" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeMicrocrystalFresh}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeMicrocrystalFresh}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeDryZone}">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="干区" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeDryZone}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeDryZone}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="1" Classes="ModeTile" Classes.on="{Binding DrawerDevice.FridgeSmartHumidity}">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="智能湿度" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="已开启" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}"
+                                           IsVisible="{Binding DrawerDevice.FridgeSmartHumidity}" />
+                                <TextBlock Text="未开启" FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           IsVisible="{Binding !DrawerDevice.FridgeSmartHumidity}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Classes="Hint" Text="{Binding DrawerDevice.FridgeFastColdText}"
+                               TextWrapping="NoWrap"
+                               IsVisible="{Binding DrawerDevice.HasFridgeFastCold}" />
+                    <TextBlock Classes="Hint" Text="{Binding DrawerDevice.FridgeFastFreezeText}"
+                               TextWrapping="NoWrap"
+                               IsVisible="{Binding DrawerDevice.HasFridgeFastFreeze}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+        <!-- 家电（洗衣机 / 干衣机 / 蒸烤箱）：运行状态 + 剩余时间；洗衣机 / 干衣机开机后才露出启动 / 暂停 -->
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding DrawerDevice.HasAppliancePanel}"
                 IsEnabled="{Binding DrawerDevice.IsOnline}">
-            <!-- 左右布局：左边图标 + 状态读数，右边剩余时间与启动 / 暂停 -->
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
-                    <Viewbox Width="17" Height="17" Stretch="Uniform"
-                             HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Canvas Width="24" Height="24">
-                            <Path Data="{StaticResource GeoClock}"
-                                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
-                                  StrokeLineCap="Round" StrokeJoin="Round" />
-                        </Canvas>
-                    </Viewbox>
-                </Border>
-                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                    <TextBlock Text="设备状态" FontSize="11.5" Foreground="{DynamicResource Text3Brush}" />
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.ApplianceRunning}"
-                                 VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding DrawerDevice.ApplianceStatusText}" FontSize="16"
-                                   FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
-                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <Border Classes="AppBadge" VerticalAlignment="Center">
+                        <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Viewbox Width="20" Height="20" Stretch="Uniform"
+                                     IsVisible="{Binding DrawerDevice.IsWasherCategory}">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoDrop}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <Viewbox Width="20" Height="20" Stretch="Uniform"
+                                     IsVisible="{Binding DrawerDevice.IsDryerCategory}">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoSparkle}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <Viewbox Width="20" Height="20" Stretch="Uniform"
+                                     IsVisible="{Binding DrawerDevice.IsOven}">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoThermo}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <Viewbox Width="20" Height="20" Stretch="Uniform"
+                                     IsVisible="{Binding DrawerDevice.IsWaterPurifier}">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoDrop}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <Viewbox Width="19" Height="19" Stretch="Uniform"
+                                     IsVisible="{Binding DrawerDevice.ShowGenericApplianceIcon}">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoClock}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.1"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Grid>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Text="运行状态" FontSize="11.5" Foreground="{DynamicResource Text3Brush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.ApplianceStatusOn}"
+                                     VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DrawerDevice.ApplianceDisplayStatus}" FontSize="18"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                    <StackPanel Spacing="2" VerticalAlignment="Center"
-                                IsVisible="{Binding DrawerDevice.HasApplianceRemain}">
-                        <TextBlock Classes="StatTileLabel" Text="剩余时间" HorizontalAlignment="Right" />
-                        <TextBlock Text="{Binding DrawerDevice.ApplianceRemainText}" FontSize="15"
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10"
+                                VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding DrawerDevice.MoppingMachineBatteryText}" FontSize="15"
                                    FontWeight="SemiBold" Foreground="{DynamicResource Accent2Brush}"
-                                   HorizontalAlignment="Right" />
+                                   VerticalAlignment="Center"
+                                   IsVisible="{Binding DrawerDevice.IsMoppingMachine}" />
+                        <Grid Width="64" Height="64"
+                              IsVisible="{Binding DrawerDevice.HasApplianceRemain}"
+                              ToolTip.Tip="{Binding DrawerDevice.ApplianceRemainText}">
+                            <ctl:CircularProgress Width="64" Height="64" Thickness="5"
+                                                  Value="{Binding DrawerDevice.ApplianceProgress}"
+                                                  TrackBrush="{DynamicResource Surface5Brush}"
+                                                  FillBrush="{DynamicResource MainActionBrush}" />
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="0">
+                                <TextBlock Text="{Binding DrawerDevice.ApplianceRemainPrefix}" FontSize="8.5"
+                                           HorizontalAlignment="Center" Foreground="{DynamicResource Text3Brush}" />
+                                <TextBlock Text="{Binding DrawerDevice.ApplianceRemainNumberText}" FontSize="17"
+                                           FontWeight="Bold" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="分钟" FontSize="8.5" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                            </StackPanel>
+                        </Grid>
                     </StackPanel>
-                    <Button Classes="BtnPrimary" Height="34" Padding="16,0" FontSize="13"
-                            Content="{Binding DrawerDevice.ApplianceStartPauseLabel}"
-                            IsVisible="{Binding DrawerDevice.CanStartPause}" VerticalAlignment="Center"
-                            IsEnabled="{Binding !DrawerDevice.IsBusy}"
-                            Command="{Binding StartPauseDeviceCommand}"
-                            CommandParameter="{Binding DrawerDevice}" />
-                </StackPanel>
-            </Grid>
+                </Grid>
+                <!-- 唯一主按钮独立成底栏：不再和进度环挤在右侧角落，开机待机 / 运行 / 暂停时才出现 -->
+                <Button Classes="BtnPrimary" Height="38" Padding="0" FontSize="13.5"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Content="{Binding DrawerDevice.ApplianceStartPauseLabel}"
+                        IsVisible="{Binding DrawerDevice.ApplianceActionVisible}"
+                        IsEnabled="{Binding DrawerDevice.ApplianceActionEnabled}"
+                        Command="{Binding StartPauseDeviceCommand}"
+                        CommandParameter="{Binding DrawerDevice}" />
+            </StackPanel>
         </Border>
-        <!-- 洗衣机 / 干衣机高级参数（试验）：改洗涤参数再启动，设备不接受会直接报错 -->
+        <!-- 洗衣机 / 干衣机面板参数：选的时候只改本地不发指令，点启动时和启动一起下发 -->
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding DrawerDevice.CanStartWithParams}"
                 IsEnabled="{Binding DrawerDevice.IsOnline}">
-            <StackPanel Spacing="10">
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="程序" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+            <StackPanel Spacing="11">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                    <Border Classes="AppBadge small">
+                        <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                     IsVisible="{Binding DrawerDevice.IsWasherCategory}">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoDrop}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                     IsVisible="{Binding DrawerDevice.IsDryerCategory}">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoSparkle}"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Grid>
+                    </Border>
+                    <TextBlock Grid.Column="1" Text="{Binding DrawerDevice.WasherSettingsTitle}"
+                               FontSize="14" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+                </Grid>
+                <!-- 复式 / 三筒洗衣机：先选哪个桶（运行中也能切到别的桶去看 / 操作） -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                      IsVisible="{Binding DrawerDevice.IsDuplexWasher}">
+                    <TextBlock Text="选择桶" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
                                VerticalAlignment="Center" />
-                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
-                                       Value="{Binding DrawerDevice.WasherProgramInput, Mode=TwoWay}"
-                                       Minimum="0" Maximum="31" Step="1"
-                                       ValueWidth="56" ValueFontSize="15.5"
-                                       ValueFontWeight="Bold" />
+                    <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                      IsEnabled="{Binding !DrawerDevice.IsBusy}"
+                                      Options="{Binding DrawerDevice.DuplexBucketOptions}"
+                                      SelectedValue="{Binding DrawerDevice.DuplexBucketInput, Mode=TwoWay}" />
                 </Grid>
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="{Binding DrawerDevice.WasherParam1Label}" FontSize="12.5"
-                               Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
-                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
-                                       Value="{Binding DrawerDevice.WasherParam1Input, Mode=TwoWay}"
-                                       Minimum="0" Maximum="31" Step="1"
-                                       ValueWidth="56" ValueFontSize="15.5"
-                                       ValueFontWeight="Bold" />
-                </Grid>
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="{Binding DrawerDevice.WasherParam2Label}" FontSize="12.5"
-                               Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
-                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
-                                       Value="{Binding DrawerDevice.WasherParam2Input, Mode=TwoWay}"
-                                       Minimum="0" Maximum="31" Step="1"
-                                       ValueWidth="56" ValueFontSize="15.5"
-                                       ValueFontWeight="Bold" />
-                </Grid>
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                    <TextBlock Classes="Hint" Text="试验功能：数值取自设备上报，改错会被设备拒绝（不影响设备）"
-                               VerticalAlignment="Center" TextWrapping="Wrap" />
-                    <Button Grid.Column="1" Classes="BtnGhost" Content="按参数启动"
-                            IsEnabled="{Binding !DrawerDevice.IsBusy}"
-                            Command="{Binding WasherStartWithParamsCommand}"
-                            CommandParameter="{Binding DrawerDevice}" />
-                </Grid>
+                <Border Classes="DrSubCard" IsEnabled="{Binding DrawerDevice.WasherSettingsEditable}">
+                    <StackPanel Spacing="11">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="程序" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                                       VerticalAlignment="Center" />
+                            <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                              Options="{Binding DrawerDevice.WasherProgramPickerOptions}"
+                                              SelectedValue="{Binding DrawerDevice.WasherProgramInput, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="{Binding DrawerDevice.WasherParam1Label}" FontSize="12.5"
+                                       Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                            <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                              Options="{Binding DrawerDevice.WasherParam1PickerOptions}"
+                                              SelectedValue="{Binding DrawerDevice.WasherParam1Input, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                              IsVisible="{Binding DrawerDevice.IsWasherParam2Visible}">
+                            <TextBlock Text="{Binding DrawerDevice.WasherParam2Label}" FontSize="12.5"
+                                       Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                            <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                              Options="{Binding DrawerDevice.SpinOptions}"
+                                              SelectedValue="{Binding DrawerDevice.WasherParam2Input, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                              IsVisible="{Binding DrawerDevice.IsWasherWaterLevelVisible}">
+                            <TextBlock Text="水位" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                                       VerticalAlignment="Center" />
+                            <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                              Options="{Binding DrawerDevice.WaterLevelOptions}"
+                                              SelectedValue="{Binding DrawerDevice.WasherWaterLevelInput, Mode=TwoWay}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <TextBlock Classes="Hint" Text="{Binding DrawerDevice.WasherSettingsHint}" TextWrapping="Wrap" />
             </StackPanel>
         </Border>
         <!-- 蒸烤箱开火：模式 + 温度 + 时长，点「开始烹饪」才下发（下发即开始加热） -->
@@ -2082,12 +2623,12 @@
                 IsEnabled="{Binding DrawerDevice.IsOnline}">
             <StackPanel Spacing="10">
                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                    <Border Classes="SecIcon" Background="{DynamicResource AmberSoftBrush}">
-                        <Viewbox Width="17" Height="17" Stretch="Uniform"
+                    <Border Classes="AppBadge small">
+                        <Viewbox Width="18" Height="18" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Canvas Width="24" Height="24">
                                 <Path Data="{StaticResource GeoThermo}"
-                                      Stroke="{DynamicResource AmberBrush}" StrokeThickness="2.2"
+                                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.2"
                                       StrokeLineCap="Round" StrokeJoin="Round" />
                             </Canvas>
                         </Viewbox>
@@ -2191,9 +2732,7 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
                                     VerticalAlignment="Center"
                                     IsVisible="{Binding IsVacuumSendingShown}">
-                            <Path Classes="Spinner" Classes.run="True" Width="11" Height="11" Stretch="Uniform"
-                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.8"
-                                  StrokeLineCap="Round" Data="{StaticResource GeoSpinner}" />
+                            <ctl:LoadingSpinner Size="11" Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.8" />
                             <TextBlock Classes="Hint" Text="正在下发…" VerticalAlignment="Center" />
                         </StackPanel>
                     </Grid>
@@ -3622,9 +4161,8 @@
                     </Grid>
 
                     <!-- 画面按 16:9 出高度：容器宽度定死，上下就不会多出两条黑边 -->
-                    <Border CornerRadius="14" ClipToBounds="True" BorderThickness="1"
-                            BorderBrush="{DynamicResource CamStageLineBrush}"
-                            Background="{DynamicResource CamStageBrush}"
+                    <Border CornerRadius="14" ClipToBounds="True"
+                            Classes="CamStage" Classes.play="{Binding IsCameraPreviewVisible}"
                             DoubleTapped="OnCameraStageDoubleTapped"
                             PointerEntered="OnCameraStagePointerEntered" PointerExited="OnCameraStagePointerExited">
                         <ctl:AspectRatioBox Ratio="1.7777">
@@ -4315,36 +4853,51 @@
                 </StackPanel>
             </StackPanel>
         </Border>
-        <!-- 高级设置：常用控制卡之外的规格属性，默认折叠，点击展开（无入参动作已提到顶部快捷操作） -->
+        <!-- 高级设置：常用控制卡之外的规格属性，默认折叠，点击展开（无入参动作已提到顶部快捷操作）；
+             第三方 AI 优化面板直接复用这张卡，标题栏右侧「重新优化」与状态行合并在一起 -->
         <Border Classes="DrCard" IsVisible="{Binding HasAdvancedPanel}">
             <StackPanel Spacing="8">
-                <Button Classes="SectionHeader" Margin="-16,-15,-16,0" Padding="16,15,16,0"
-                        Command="{Binding ToggleAdvancedCommand}">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                        <Border Classes="SecIcon" Background="{DynamicResource GreenSoftBrush}">
-                            <Viewbox Width="18" Height="18" Stretch="Uniform"
-                                     HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="{StaticResource GeoSliders}"
-                                          Stroke="{DynamicResource GreenBrush}" StrokeThickness="2.4"
-                                          StrokeLineCap="Round" StrokeJoin="Round" />
-                                </Canvas>
-                            </Viewbox>
-                        </Border>
-                        <TextBlock Grid.Column="1" Text="高级设置" FontSize="14" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                        <Path Grid.Column="2" Width="9" Height="9" Stretch="Uniform" Margin="8,0,0,0"
-                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
-                              VerticalAlignment="Center"
-                              IsVisible="{Binding !IsAdvancedExpanded}"
-                              Data="M4,3 L8,7 L4,11" />
-                        <Path Grid.Column="2" Width="9" Height="9" Stretch="Uniform" Margin="8,0,0,0"
-                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
-                              VerticalAlignment="Center"
-                              IsVisible="{Binding IsAdvancedExpanded}"
-                              Data="M3,4 L7,8 L11,4" />
-                    </Grid>
-                </Button>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="-16,-15,-16,0">
+                    <Button Grid.Column="0" Classes="SectionHeader" Padding="16,15,16,0"
+                            HorizontalAlignment="Stretch"
+                            Command="{Binding ToggleAdvancedCommand}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <Border Classes="SecIcon" Background="{DynamicResource GreenSoftBrush}">
+                                <Viewbox Width="18" Height="18" Stretch="Uniform"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource GeoSliders}"
+                                              Stroke="{DynamicResource GreenBrush}" StrokeThickness="2.4"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <TextBlock Grid.Column="1" Text="{Binding AdvancedPanelTitle}" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            <Path Grid.Column="2" Width="9" Height="9" Stretch="Uniform" Margin="8,0,0,0"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
+                                  VerticalAlignment="Center"
+                                  IsVisible="{Binding !IsAdvancedExpanded}"
+                                  Data="M4,3 L8,7 L4,11" />
+                            <Path Grid.Column="2" Width="9" Height="9" Stretch="Uniform" Margin="8,0,0,0"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
+                                  VerticalAlignment="Center"
+                                  IsVisible="{Binding IsAdvancedExpanded}"
+                                  Data="M3,4 L7,8 L11,4" />
+                        </Grid>
+                    </Button>
+                    <Button Grid.Column="1" Classes="BtnGhost" Height="28" Padding="10,0" Margin="0,11,14,0"
+                            VerticalAlignment="Center"
+                            IsVisible="{Binding DrawerAiPanelActive}"
+                            Command="{Binding OptimizeDrawerThirdPartyCommand}"
+                            IsEnabled="{Binding CanOptimizeDrawerThirdParty}"
+                            ToolTip.Tip="只优化这台设备：按真实协议字段重排控制面板，不打开对话">
+                        <TextBlock Text="{Binding DrawerAiOptimizeButtonText}" FontSize="12" FontWeight="Normal" />
+                    </Button>
+                </Grid>
+                <TextBlock Text="{Binding DrawerAiOptimizeStatus}" FontSize="11.5"
+                           Foreground="{DynamicResource Text3Brush}" TextWrapping="Wrap"
+                           IsVisible="{Binding HasDrawerAiOptimizeStatus}" />
                 <StackPanel Spacing="16" IsVisible="{Binding IsAdvancedExpanded}"
                             Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                             IsEnabled="{Binding DrawerDevice.IsOnline}">
@@ -4359,6 +4912,33 @@
                     </ItemsControl>
                 </StackPanel>
             </StackPanel>
+        </Border>
+        <!-- 第三方设备 AI 优化入口放在详情底部：只按这台设备的真实协议字段重排控制面板，
+             不打开对话；优化完成后入口并入上面的 AI 优化面板，按钮变成「重新优化」 -->
+        <Border Classes="DrCard" IsVisible="{Binding ShowDrawerAiPrompt}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <StackPanel Spacing="4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Viewbox Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="2.2" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource Accent2Brush}"
+                                      Data="M4,7 H11 M17,7 H20 M4,17 H7 M13,17 H20 M14,4 V10 M10,14 V20" />
+                            </Panel>
+                        </Viewbox>
+                        <TextBlock Text="AI 优化" FontSize="13" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding DrawerAiOptimizeSummary}" FontSize="11.5"
+                               Foreground="{DynamicResource Text3Brush}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button Grid.Column="1" Classes="BtnGhost" Height="30" Padding="12,0" VerticalAlignment="Center"
+                        Command="{Binding OptimizeDrawerThirdPartyCommand}"
+                        IsEnabled="{Binding CanOptimizeDrawerThirdParty}"
+                        ToolTip.Tip="只优化这台设备：按真实协议字段重排控制面板，不打开对话">
+                    <TextBlock Text="{Binding DrawerAiOptimizeButtonText}" FontSize="12" FontWeight="Normal" />
+                </Button>
+            </Grid>
         </Border>
 <!-- 协议能力（调试）：所有第三方品牌统一走这一块——扫地机看能力位、涂鸦看功能点表、
              空调与家电看能力清单 + 原始字段，默认收起，换型号 / 排障时展开对照，
@@ -4447,6 +5027,38 @@
                                        Foreground="{DynamicResource GreenTextBrush}" />
                         </Panel>
                     </Button>
+                </Grid>
+                <!-- 隐藏 / 移除：从抽屉头部挪到这里，和普通信息分开一行；
+                     隐藏只是折进列表末尾「已隐藏」区，移除则整台拿掉、可在设置「已移除设备」里恢复 -->
+                <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,2,0,0" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <Button Classes="BtnGhost" HorizontalAlignment="Left" Height="32" Padding="12,0"
+                            FontSize="12"
+                            Command="{Binding HideDeviceCommand}"
+                            CommandParameter="{Binding DrawerDevice}"
+                            ToolTip.Tip="{Binding DrawerDevice.IsHidden, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='放回原房间宫格|从房间宫格收起，留在列表末尾「已隐藏」区'}">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Viewbox Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          IsVisible="{Binding !DrawerDevice.IsHidden}"
+                                          Data="M2,12 C5,7 8.5,5 12,5 C15.5,5 19,7 22,12 C19,17 15.5,19 12,19 C8.5,19 5,17 2,12 Z M12,8.6 A3.4,3.4 0 1,1 11.99,8.6 M4,4 L20,20" />
+                                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          IsVisible="{Binding DrawerDevice.IsHidden}"
+                                          Data="M2,12 C5,7 8.5,5 12,5 C15.5,5 19,7 22,12 C19,17 15.5,19 12,19 C8.5,19 5,17 2,12 Z M12,8.6 A3.4,3.4 0 1,1 11.99,8.6" />
+                                </Panel>
+                            </Viewbox>
+                            <TextBlock FontSize="12" VerticalAlignment="Center"
+                                       Text="{Binding DrawerDevice.IsHidden, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='恢复|隐藏设备'}"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        </StackPanel>
+                    </Button>
+                    <Button Grid.Column="1" Classes="BtnDanger" Height="32" Padding="12,0" FontSize="12"
+                            Content="移除设备"
+                            Click="OnRemoveDeviceClick"
+                            ToolTip.Tip="从设备列表里拿掉，刷新也不会再出现；可在设置 → 设备 → 已移除设备 里恢复" />
                 </Grid>
             </StackPanel>
         </Border>

@@ -45,11 +45,16 @@ public sealed partial class TimerEditorVm : ObservableObject
     /// <summary>运行限制提醒是否显示：用户在智能页点掉过就一并隐藏。</summary>
     public bool ShowRuntimeHint => !AppSettingsStore.TimerRuntimeHintDismissed;
 
+    /// <summary>弹窗底部那条运行限制提醒：联动与定时说法不同。</summary>
+    public string RuntimeHintText => IsConditionMode
+        ? "联动只在本软件运行时有效（收进托盘也算运行）：软件退出后，条件满足也不会触发"
+        : "定时任务只在本软件运行时有效（收进托盘也算运行）：软件退出或电脑休眠后，到点不会执行";
+
     /// <summary>点动作行回填后，请求视图把下方编辑区滚进视野。</summary>
     public event Action? ActionEditRequested;
 
     public TimerEditorVm(MainViewModel host, HomeTimer? existing,
-        Action<HomeTimer> onSave, Action<HomeTimer> onDelete)
+        Action<HomeTimer> onSave, Action<HomeTimer> onDelete, bool presetCondition = false)
     {
         _host = host;
         _existing = existing;
@@ -60,6 +65,7 @@ public sealed partial class TimerEditorVm : ObservableObject
         ModeOptions.Add(new OptionItem { Label = "定时", Value = "clock" });
         ModeOptions.Add(new OptionItem { Label = "倒计时", Value = "countdown" });
         ModeOptions.Add(new OptionItem { Label = "循环", Value = "interval" });
+        ModeOptions.Add(new OptionItem { Label = "联动", Value = "condition" });
 
         UnitOptions.Add(new OptionItem { Label = "秒", Value = "sec" });
         UnitOptions.Add(new OptionItem { Label = "分钟", Value = "min" });
@@ -72,7 +78,7 @@ public sealed partial class TimerEditorVm : ObservableObject
 
         _filling = true;
         SelectedActionTypeValue = HomeTimerAction.TypeDevice;
-        SelectedModeValue = "clock";
+        SelectedModeValue = presetCondition && existing == null ? "condition" : "clock";
         Time = new TimeSpan(22, 0, 0);
         RepeatCode = HomeTimerSchedule.RepeatDaily;
         WeekdaysCsv = "";
@@ -88,6 +94,7 @@ public sealed partial class TimerEditorVm : ObservableObject
             {
                 HomeTimerMode.Countdown => "countdown",
                 HomeTimerMode.Interval => "interval",
+                HomeTimerMode.Condition => "condition",
                 _ => "clock"
             };
             if (TimeSpan.TryParseExact(existing.TimeOfDay, @"hh\:mm", CultureInfo.InvariantCulture, out var time))
@@ -100,6 +107,16 @@ public sealed partial class TimerEditorVm : ObservableObject
             (IntervalAmount, SelectedIntervalUnitValue) = SplitSeconds(existing.IntervalSeconds);
             foreach (var action in existing.Actions)
                 Actions.Add(new TimerActionRow { Model = action });
+
+            if (existing.Trigger is { } trigger)
+            {
+                _filling = true;
+                TriggerDeviceLabel = string.IsNullOrWhiteSpace(trigger.DeviceName) ? "选择设备" : trigger.DeviceName;
+                TriggerNumValue = trigger.NumValue;
+                TriggerTextValue = trigger.TextValue;
+                _filling = false;
+                RestoreTriggerAsync(trigger);
+            }
         }
         _filling = false;
 
@@ -156,9 +173,11 @@ public sealed partial class TimerEditorVm : ObservableObject
 
     public bool IsNew => _existing == null;
 
-    public string HeaderTitle => IsNew ? "新建定时" : "编辑定时";
+    public string HeaderTitle => IsNew
+        ? (IsConditionMode ? "新建联动" : "新建定时")
+        : (IsConditionMode ? "编辑联动" : "编辑定时");
 
-    public string HeaderSubtitle => "到点由本软件直接执行";
+    public string HeaderSubtitle => IsConditionMode ? "条件满足时由本软件直接执行" : "到点由本软件直接执行";
 
     [ObservableProperty] private string _name = "";
 
@@ -171,10 +190,14 @@ public sealed partial class TimerEditorVm : ObservableObject
     public bool IsClockMode => ModeValue == "clock";
     public bool IsCountdownMode => ModeValue == "countdown";
     public bool IsIntervalMode => ModeValue == "interval";
+    public bool IsConditionMode => ModeValue == "condition";
 
-    /// <summary>「② 时间 / ② 倒计时 / ② 循环」这级小标题。</summary>
+    /// <summary>「② 时间 / ② 倒计时 / ② 循环 / ② 触发条件」这级小标题。</summary>
     public string ModeStepLabel =>
-        IsCountdownMode ? "② 倒计时" : IsIntervalMode ? "② 循环间隔" : "② 时间与重复";
+        IsCountdownMode ? "② 倒计时"
+        : IsIntervalMode ? "② 循环间隔"
+        : IsConditionMode ? "② 触发条件"
+        : "② 时间与重复";
 
     private string ModeValue => SelectedModeValue?.ToString() ?? "clock";
 
@@ -197,7 +220,253 @@ public sealed partial class TimerEditorVm : ObservableObject
         OnPropertyChanged(nameof(IsClockMode));
         OnPropertyChanged(nameof(IsCountdownMode));
         OnPropertyChanged(nameof(IsIntervalMode));
+        OnPropertyChanged(nameof(IsConditionMode));
         OnPropertyChanged(nameof(ModeStepLabel));
+        OnPropertyChanged(nameof(HeaderTitle));
+        OnPropertyChanged(nameof(HeaderSubtitle));
+        OnPropertyChanged(nameof(RuntimeHintText));
+    }
+
+    // ===== 联动触发条件 =====
+
+    [ObservableProperty] private string _triggerDeviceLabel = "选择设备";
+
+    public System.Collections.Generic.IReadOnlyList<MijiaDevice> TriggerDeviceCandidates => _host.TimerDeviceCandidates;
+
+    public ObservableCollection<OptionItem> TriggerCapabilityOptions { get; } = new();
+
+    [ObservableProperty] private object? _selectedTriggerCapabilityKey;
+
+    public bool HasTriggerCapabilities => TriggerCapabilityOptions.Count > 0;
+
+    public ObservableCollection<OptionItem> TriggerOpOptions { get; } = new();
+
+    [ObservableProperty] private object? _selectedTriggerOp;
+
+    [ObservableProperty] private double _triggerNumValue;
+
+    [ObservableProperty] private string _triggerTextValue = "";
+
+    [ObservableProperty] private string _triggerHint = "先选设备，再选要监听的属性";
+
+    [ObservableProperty] private bool _triggerIsBool;
+
+    [ObservableProperty] private bool _triggerIsNumber;
+
+    [ObservableProperty] private bool _triggerIsText;
+
+    public bool ShowTriggerNumEditor => TriggerIsNumber;
+
+    public bool ShowTriggerTextEditor => TriggerIsText;
+
+    private MijiaDevice? _triggerDevice;
+    private DeviceSpec? _triggerSpec;
+    private SpecPropertyDef? _triggerProp;
+    private int _triggerLoadToken;
+
+    partial void OnTriggerIsBoolChanged(bool value) => RaiseTriggerKindFlags();
+    partial void OnTriggerIsNumberChanged(bool value)
+    {
+        RaiseTriggerKindFlags();
+        OnPropertyChanged(nameof(ShowTriggerNumEditor));
+    }
+    partial void OnTriggerIsTextChanged(bool value)
+    {
+        RaiseTriggerKindFlags();
+        OnPropertyChanged(nameof(ShowTriggerTextEditor));
+    }
+
+    private void RaiseTriggerKindFlags()
+    {
+        OnPropertyChanged(nameof(ShowTriggerNumEditor));
+        OnPropertyChanged(nameof(ShowTriggerTextEditor));
+    }
+
+    partial void OnSelectedTriggerCapabilityKeyChanged(object? value)
+    {
+        if (_filling) return;
+        BuildTriggerOps();
+        UpdatePreview();
+    }
+
+    partial void OnSelectedTriggerOpChanged(object? value)
+    {
+        if (!_filling) UpdatePreview();
+    }
+
+    partial void OnTriggerNumValueChanged(double value)
+    {
+        if (!_filling) UpdatePreview();
+    }
+
+    partial void OnTriggerTextValueChanged(string value)
+    {
+        if (!_filling) UpdatePreview();
+    }
+
+    /// <summary>设备选择窗确认后回填：清掉旧属性，按新设备拉可读属性。</summary>
+    public void SelectTriggerDevice(MijiaDevice? device)
+    {
+        _triggerDevice = device;
+        TriggerDeviceLabel = device?.Name ?? "选择设备";
+        var token = ++_triggerLoadToken;
+        _ = LoadTriggerPropsAsync(device, token, null);
+    }
+
+    private void RestoreTriggerAsync(HomeTimerTrigger trigger)
+    {
+        var device = _host.TimerDeviceCandidates
+            .FirstOrDefault(d => MijiaScene.SameDid(d.Did, trigger.Did));
+        if (device == null)
+        {
+            TriggerHint = "触发设备已不在设备列表里，重新选一台";
+            return;
+        }
+        _triggerDevice = device;
+        var token = ++_triggerLoadToken;
+        _ = LoadTriggerPropsAsync(device, token, trigger);
+    }
+
+    private async Task LoadTriggerPropsAsync(MijiaDevice? device, int token, HomeTimerTrigger? restore)
+    {
+        _triggerProp = null;
+        _triggerSpec = null;
+        TriggerCapabilityOptions.Clear();
+        TriggerOpOptions.Clear();
+        TriggerIsBool = TriggerIsNumber = TriggerIsText = false;
+        OnPropertyChanged(nameof(HasTriggerCapabilities));
+
+        if (device == null)
+        {
+            TriggerHint = "先选设备，再选要监听的属性";
+            return;
+        }
+
+        TriggerHint = "正在读取设备能力…";
+        DeviceSpec? spec = null;
+        try
+        {
+            spec = await _host.GetTimerDeviceSpecAsync(device);
+        }
+        catch (Exception ex)
+        {
+            if (token == _triggerLoadToken) TriggerHint = $"读取设备能力失败：{ex.Message}";
+        }
+
+        if (token != _triggerLoadToken) return;
+
+        _triggerSpec = spec;
+        if (spec == null)
+        {
+            TriggerHint = "这台设备的能力暂时取不到，换一台试试";
+            return;
+        }
+
+        foreach (var p in spec.Properties)
+        {
+            if (!p.Readable) continue;
+            var name = string.IsNullOrWhiteSpace(p.Desc) ? p.Name : p.Desc;
+            var label = string.IsNullOrEmpty(p.Unit) ? name : $"{name}（{p.Unit}）";
+            TriggerCapabilityOptions.Add(new OptionItem { Label = label, Value = $"{p.Siid}.{p.Piid}", Meta = p.ServiceDesc });
+        }
+
+        OnPropertyChanged(nameof(HasTriggerCapabilities));
+        if (TriggerCapabilityOptions.Count == 0)
+        {
+            TriggerHint = "这台设备没有可监听的属性";
+            return;
+        }
+
+        OptionItem? picked = null;
+        if (restore != null)
+        {
+            var key = $"{restore.Siid}.{restore.Piid}";
+            picked = TriggerCapabilityOptions.FirstOrDefault(o => string.Equals(o.Value?.ToString(), key, StringComparison.Ordinal));
+        }
+        picked ??= TriggerCapabilityOptions.FirstOrDefault();
+
+        _filling = true;
+        SelectedTriggerCapabilityKey = picked?.Value;
+        _filling = false;
+        BuildTriggerOps();
+
+        if (restore != null)
+        {
+            _filling = true;
+            var op = TriggerOpOptions.FirstOrDefault(o => string.Equals(o.Value?.ToString(), restore.Op, StringComparison.Ordinal));
+            SelectedTriggerOp = op?.Value ?? TriggerOpOptions.FirstOrDefault()?.Value;
+            TriggerNumValue = restore.NumValue;
+            TriggerTextValue = restore.TextValue;
+            _filling = false;
+            TriggerHint = picked == null ? "原来的属性已经不可读，重新选一个" : "选好条件和值，点「保存」";
+            UpdatePreview();
+            return;
+        }
+
+        TriggerHint = "选好属性和条件，条件满足时执行下面动作";
+        UpdatePreview();
+    }
+
+    private void BuildTriggerOps()
+    {
+        TriggerOpOptions.Clear();
+        TriggerIsBool = TriggerIsNumber = TriggerIsText = false;
+        _triggerProp = null;
+        _filling = true;
+        SelectedTriggerOp = null;
+        _filling = false;
+
+        var key = SelectedTriggerCapabilityKey?.ToString() ?? "";
+        var seg = key.Split('.');
+        if (_triggerSpec == null || seg.Length != 2 ||
+            !int.TryParse(seg[0], out var siid) || !int.TryParse(seg[1], out var piid)) return;
+
+        var prop = _triggerSpec.FindProp(siid, piid);
+        if (prop == null) return;
+        _triggerProp = prop;
+
+        _filling = true;
+        if (prop.IsBool)
+        {
+            TriggerIsBool = true;
+            TriggerOpOptions.Add(new OptionItem { Label = "变为开", Value = HomeTimerTrigger.OpOn });
+            TriggerOpOptions.Add(new OptionItem { Label = "变为关", Value = HomeTimerTrigger.OpOff });
+        }
+        else if (prop.IsNumeric)
+        {
+            TriggerIsNumber = true;
+            TriggerOpOptions.Add(new OptionItem { Label = "高于", Value = HomeTimerTrigger.OpGt });
+            TriggerOpOptions.Add(new OptionItem { Label = "低于", Value = HomeTimerTrigger.OpLt });
+            TriggerOpOptions.Add(new OptionItem { Label = "等于", Value = HomeTimerTrigger.OpEq });
+            TriggerNumValue = prop.HasRange ? Math.Round(prop.Min) : 0;
+        }
+        else
+        {
+            TriggerIsText = true;
+            TriggerOpOptions.Add(new OptionItem { Label = "等于", Value = HomeTimerTrigger.OpEq });
+        }
+        SelectedTriggerOp = TriggerOpOptions.FirstOrDefault()?.Value;
+        _filling = false;
+    }
+
+    /// <summary>把编辑区里的触发条件整理成模型；还没选好返回 null。</summary>
+    private HomeTimerTrigger? BuildTrigger()
+    {
+        if (_triggerDevice == null || _triggerProp == null) return null;
+        var kind = TriggerIsBool ? "bool" : TriggerIsNumber ? "number" : "text";
+        return new HomeTimerTrigger
+        {
+            Did = _triggerDevice.Did,
+            DeviceName = _triggerDevice.Name,
+            Siid = _triggerProp.Siid,
+            Piid = _triggerProp.Piid,
+            PropName = string.IsNullOrWhiteSpace(_triggerProp.Desc) ? _triggerProp.Name : _triggerProp.Desc,
+            Unit = _triggerProp.Unit,
+            Kind = kind,
+            Op = SelectedTriggerOp?.ToString() ?? (kind == "bool" ? HomeTimerTrigger.OpOn : HomeTimerTrigger.OpEq),
+            NumValue = TriggerNumValue,
+            TextValue = (TriggerTextValue ?? "").Trim()
+        };
     }
 
     // ===== 定时：时刻 + 重复 =====
@@ -928,6 +1197,14 @@ public sealed partial class TimerEditorVm : ObservableObject
     {
         var actions = Actions.Count == 0 ? "还没有动作" : $"共 {Actions.Count} 项动作";
 
+        if (IsConditionMode)
+        {
+            var trig = BuildTrigger();
+            var trigText = trig == null ? "还没有设置触发条件" : $"当 {trig.SummaryText}";
+            PreviewText = $"{trigText} → 执行动作（本机执行，需保持软件运行） · {actions}";
+            return;
+        }
+
         if (IsCountdownMode)
         {
             PreviewText = $"保存后开始倒计时，{HomeTimerSchedule.FormatAmount(CountdownSeconds)}后执行一次 · {actions}";
@@ -1003,13 +1280,31 @@ public sealed partial class TimerEditorVm : ObservableObject
 
         var mode = IsCountdownMode ? HomeTimerMode.Countdown
             : IsIntervalMode ? HomeTimerMode.Interval
+            : IsConditionMode ? HomeTimerMode.Condition
             : HomeTimerMode.Clock;
+
+        if (mode == HomeTimerMode.Condition && Actions.Count == 0)
+        {
+            ErrorText = "至少添加一条动作，否则条件满足时没有东西可执行";
+            return;
+        }
 
         if (mode == HomeTimerMode.Clock && RepeatValue == HomeTimerSchedule.RepeatCustom &&
             WeekdayList.Count == 0)
         {
             ErrorText = "自定义重复至少选一天";
             return;
+        }
+
+        HomeTimerTrigger? trigger = null;
+        if (mode == HomeTimerMode.Condition)
+        {
+            trigger = BuildTrigger();
+            if (trigger == null || !trigger.IsUsable)
+            {
+                ErrorText = "先选触发设备和要监听的属性";
+                return;
+            }
         }
 
         var timer = new HomeTimer
@@ -1026,16 +1321,24 @@ public sealed partial class TimerEditorVm : ObservableObject
             IntervalSeconds = IntervalSeconds,
             Enabled = true,
             LastRunUnix = _existing?.LastRunUnix ?? 0,
+            Trigger = trigger,
             Actions = Actions.Select(r => r.Model).ToList()
         };
 
-        var next = HomeTimerSchedule.ComputeFromNow(timer, DateTimeOffset.Now);
-        if (next <= 0)
+        if (timer.Mode == HomeTimerMode.Condition)
         {
-            ErrorText = "算不出下次执行时间，检查时刻与重复";
-            return;
+            timer.NextRunUnix = 0;
         }
-        timer.NextRunUnix = next;
+        else
+        {
+            var next = HomeTimerSchedule.ComputeFromNow(timer, DateTimeOffset.Now);
+            if (next <= 0)
+            {
+                ErrorText = "算不出下次执行时间，检查时刻与重复";
+                return;
+            }
+            timer.NextRunUnix = next;
+        }
 
         _onSave(timer);
         CloseRequested?.Invoke();

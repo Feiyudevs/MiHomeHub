@@ -22,6 +22,12 @@ public sealed record AiHomeSnapshot(
     /// <summary>界面上选中的家庭 id：新建场景要落在同一个家庭里，不能一律取第一个。</summary>
     public string HomeId { get; init; } = "";
 
+    /// <summary>
+    /// 开着「监控显示所有家庭」时拉进来的其他家庭摄像头（带家庭名）：
+    /// 只给「看画面」工具用，不进设备清单，也不参与控制。
+    /// </summary>
+    public IReadOnlyList<(MijiaDevice Device, string HomeName)> ExtraCameras { get; init; } = [];
+
     public static AiHomeSnapshot Empty { get; } = new("", [], []);
 }
 
@@ -146,6 +152,11 @@ public static partial class AiHomeTools
                 "diagnose_device" => await DiagnoseDeviceAsync(call, ctx, ct).ConfigureAwait(false),
                 "lookup_device_model" => await LookupDeviceModelAsync(call, ctx, ct).ConfigureAwait(false),
                 "capture_camera_frame" => await CaptureCameraFrameAsync(call, ctx, ct).ConfigureAwait(false),
+                "read_link" => await ReadLinkToolAsync(call, ct).ConfigureAwait(false),
+                "list_skills" => ListSkillsTool(call),
+                "search_skill" => await SearchSkillToolAsync(call, ct).ConfigureAwait(false),
+                "load_skill" => LoadSkillTool(call),
+                "read_skill_file" => ReadSkillFileTool(call),
                 _ => AiToolResult.Fail(call, $"没有这个工具：{call.Name}"),
             };
         }

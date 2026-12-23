@@ -84,8 +84,8 @@ public static class UserDataPackage
         },
         [UserDataCategory.Ordering] = new[]
         {
-            "roomOrder", "automationGroupByRoom", "roomDeviceOrder", "sceneOrder", "hiddenDids", "hideSwitches", "splitSwitchKeys",
-            "switchSplit", "cardMetrics", "trendSources", "trendCards", "trendCardOrder", "dataBoardHidden",
+            "roomOrder", "automationGroupByRoom", "roomDeviceOrder", "sceneOrder", "hiddenDids", "deletedDids", "hiddenRoomScenes", "hideSwitches", "splitSwitchKeys",
+            "switchSplit", "cardMetrics", "trendSources", "trendCards", "trendCardOrder", "utilitySelectedAccountId", "dataBoardHidden",
             "dataBoardAllHomes", "cameraWallAllHomes", "dataBoardRefreshMinutes", "trendPreviewNoticeSeen", "pollIntervalSeconds",
             "backgroundPollIntervalSeconds", "closeToTray", "showTrayQuick", "trayQuickTwoColumn",
         },
@@ -127,7 +127,7 @@ public static class UserDataPackage
     /// <summary>集合字段：取并集。</summary>
     private static readonly HashSet<string> UnionArrayFields = new(StringComparer.Ordinal)
     {
-        "hiddenDids",
+        "hiddenDids", "deletedDids", "hiddenRoomScenes",
     };
 
     private static string AppSettingsPath => Path.Combine(AppPaths.ConfigDir, "app.json");

@@ -6,8 +6,10 @@ using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Services;
 #if MHH_WEBVIEW
@@ -111,6 +113,16 @@ public sealed class WebViewHost : NativeControlHost
     public WebViewHost()
     {
         SizeChanged += (_, _) => UpdateBounds();
+        LayoutUpdated += (_, _) =>
+        {
+            // 首帧前本控件是隐藏的、不参与布局（Bounds 为 0），由这里跟着父容器布局刷新网页的实际尺寸
+            if (_awaitingFirstPaint) UpdateBounds();
+        };
+#if MHH_WEBVIEW
+        // Windows：首帧前保持隐藏，Avalonia 的 NativeControlHost 不会把空的原生宿主窗口提前摆出来
+        // （那层空窗口会露出它底下旧的主界面像素）；等网页能画画了再显示并定位。
+        IsVisible = false;
+#endif
         AttachedToVisualTree += (_, _) =>
         {
             _topLevel = TopLevel.GetTopLevel(this);
@@ -164,13 +176,31 @@ public sealed class WebViewHost : NativeControlHost
         }
     }
 
+    /// <summary>
+    /// 网页该占的尺寸（DIP）。首帧前本控件隐藏、不参与布局（Bounds 为 0），
+    /// 按父容器扣掉 Margin 推算；这样 WebView2 一开始就按真实视口加载，露出来时不会从 1×1 突然放大。
+    /// </summary>
+    private Size HostSize()
+    {
+        var size = Bounds.Size;
+        if (size.Width >= 1 && size.Height >= 1) return size;
+        if (this.GetVisualParent() is Layoutable parent && parent.Bounds.Width >= 1 && parent.Bounds.Height >= 1)
+        {
+            var w = parent.Bounds.Width - Margin.Left - Margin.Right;
+            var h = parent.Bounds.Height - Margin.Top - Margin.Bottom;
+            if (w >= 1 && h >= 1) return new Size(w, h);
+        }
+        return size;
+    }
+
     private void UpdateBounds()
     {
 #if MHH_WEBVIEW
         var scale = _topLevel?.RenderScaling ?? 1.0;
         if (scale <= 0) scale = 1.0;
-        var width = Math.Max(1, (int)Math.Round(Bounds.Width * scale));
-        var height = Math.Max(1, (int)Math.Round(Bounds.Height * scale));
+        var size = HostSize();
+        var width = Math.Max(1, (int)Math.Round(size.Width * scale));
+        var height = Math.Max(1, (int)Math.Round(size.Height * scale));
 
         if (_controller is not null)
         {
@@ -183,6 +213,11 @@ public sealed class WebViewHost : NativeControlHost
         {
             try
             {
+                // 控件隐藏时 Avalonia 的 HideWithSize 会把原生子窗口缩成 1×1；
+                // 这里按真实像素尺寸重新摆好（保持隐藏），网页一进来就是完整视口，
+                // 不会按 1×1 的比例算镜头；等露出来时 Avalonia 还会再对齐一次位置。
+                DesktopNative.SetWindowPos(_hostHandle, nint.Zero, 0, 0, width, height,
+                    DesktopNative.SWP_NOZORDER | DesktopNative.SWP_NOACTIVATE | DesktopNative.SWP_NOSENDCHANGING);
                 DesktopNative.ShowWindow(_hostHandle, DesktopNative.SW_HIDE);
             }
             catch
@@ -194,7 +229,7 @@ public sealed class WebViewHost : NativeControlHost
         if (!_loggedGeometry)
         {
             _loggedGeometry = true;
-            Log($"geometry: hwnd={width}x{height}px dip={Bounds.Width:0}x{Bounds.Height:0} " +
+            Log($"geometry: hwnd={width}x{height}px dip={size.Width:0}x{size.Height:0} " +
                 $"at={Origin()} window={_topLevel?.ClientSize.Width:0}x{_topLevel?.ClientSize.Height:0} " +
                 $"card={CardGeometry()}");
         }
@@ -430,6 +465,9 @@ public sealed class WebViewHost : NativeControlHost
     {
         if (_hostHandle == nint.Zero || _hostHandle == InvalidHandle) return;
         _awaitingFirstPaint = true;
+        // 整个宿主控件也保持隐藏：只藏子窗口不够，Avalonia 的 NativeControlHost 会按可见状态
+        // 把外面那层空的原生宿主窗口摆出来（ShowInBounds），那层空窗口会把旧的主界面像素露出来。
+        IsVisible = false;
         try
         {
             DesktopNative.ShowWindow(_hostHandle, DesktopNative.SW_HIDE);
@@ -447,6 +485,8 @@ public sealed class WebViewHost : NativeControlHost
         if (!_awaitingFirstPaint) return;
         _awaitingFirstPaint = false;
         Log("reveal page");
+        // 放出来：Avalonia 的 NativeControlHost 看到控件可见后才会把原生宿主窗口定位并摆到网页位置
+        IsVisible = true;
         if (_hostHandle == nint.Zero || _hostHandle == InvalidHandle) return;
         try
         {
@@ -550,7 +590,8 @@ public sealed class WebViewHost : NativeControlHost
             _core = core;
             IsAvailable = true;
             UpdateBounds();
-            Log($"bounds={Bounds.Width:0}x{Bounds.Height:0} scale={_topLevel?.RenderScaling ?? 0:0.00}");
+            var hostSize = HostSize();
+            Log($"bounds={hostSize.Width:0}x{hostSize.Height:0} scale={_topLevel?.RenderScaling ?? 0:0.00}");
 
             if (!string.IsNullOrWhiteSpace(InitialUrl)) core.Navigate(InitialUrl);
             // 兜底：真收不到任何信号（页面报错、脚本没跑起来）也别一直藏着，八秒后照常显示

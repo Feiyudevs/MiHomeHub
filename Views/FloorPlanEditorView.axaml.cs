@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -27,6 +28,7 @@ using VA = Avalonia.Layout.VerticalAlignment;
 using APath = Avalonia.Controls.Shapes.Path;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.FloorPlanAi;
 using MiHomeHub.ViewModels;
 using SkiaSharp;
 
@@ -38,7 +40,7 @@ namespace MiHomeHub.Views;
 /// 坐标单位米；家具记录左上角，设备记录中心点（与场景模型一致）。
 /// 它现在是主界面里的一屏（不是独立窗口），返回 / 预览都交给外层的户型工作区。
 /// </summary>
-public partial class FloorPlanEditorView : UserControl
+public partial class FloorPlanEditorView : UserControl, IFloorPlanAiHost
 {
     private FloorPlanDocument _doc;
     private string? _filePath;
@@ -421,6 +423,7 @@ public partial class FloorPlanEditorView : UserControl
         // 绑定时再自动用真实设备的名称。只清自动名，手动改过的保留。
         if (NormalizeDeviceNames()) ScheduleAutoSave();
         NormalizeOpeningSizes();
+        SyncDoorToneDefaultsFromDoc();
 
         BuildTypeGrids();
         BuildRoomList();
@@ -456,6 +459,8 @@ public partial class FloorPlanEditorView : UserControl
             EnsureViewReady();
             SyncObjectListWidth();   // 折叠胶囊和下面的缩放条对齐宽度
             Focus();
+            // 上次 AI 生成户型中途退出 / 结果还没载入：进编辑器就把结果找回来
+            Dispatcher.UIThread.Post(() => _ = CheckAiRecoveryAsync(), DispatcherPriority.Loaded);
         };
         // 改窗尺寸时：用户没动过视图就重新适应窗口（户型始终居中），动过的只按新尺寸重画、保持比例与位置
         CanvasHost.SizeChanged += (_, _) =>
@@ -465,11 +470,13 @@ public partial class FloorPlanEditorView : UserControl
         // 离开可视树（切页 / 关窗）时把帧缓存还给系统，回来重画时再按新尺寸建
         DetachedFromVisualTree += (_, _) =>
         {
+            FloorPlanAiBridge.Detach(this);
             ReleaseFrameCache();
             ThemeStore.Changed -= OnThemeStoreChanged;
         };
         AttachedToVisualTree += (_, _) =>
         {
+            FloorPlanAiBridge.Attach(this);
             ThemeStore.Changed -= OnThemeStoreChanged;
             ThemeStore.Changed += OnThemeStoreChanged;
             UpdateThemeButton();
@@ -548,6 +555,8 @@ public partial class FloorPlanEditorView : UserControl
     private bool _deviceDoubleCurtain;    // 设备库选的是「双层窗帘」而不是单层窗帘
     private bool _doorMain = true;
     private bool _doorIsWindow;
+    private string _doorToneMain = "White";     // 新放大门 / 室内门沿用上一次选过的门扇颜色
+    private string _doorToneInner = "White";
     private string _windowStyle = FloorPlanDocument.OpeningDto.WindowStyleNormal;   // 放置窗户时用的窗型：普通窗 / 落地窗 / 飘窗
     private bool _doorHingeAtEnd;
     private int _doorSide = 1;
@@ -2988,7 +2997,7 @@ public partial class FloorPlanEditorView : UserControl
         var hasDoor = _doc.Walls.Any(w => (w.Openings ?? new List<FloorPlanDocument.OpeningDto>())
             .Any(o => string.Equals(o.Kind, "Door", StringComparison.OrdinalIgnoreCase)));
         if (_baseBitmap is null && _doc.Walls.Count == 0)
-            return "第一步先导入户型底图，第二步用尺寸比例校准定好比例，再照着描墙；没有底图也可以直接画。";
+            return "第一步先导入户型底图，第二步用尺寸比例校准定好比例，再照着描墙；也可以点顶部「AI 生成」用一张户型图直接出骨架，或直接画。";
         if (_doc.Walls.Count == 0)
             return "单击落点连续画墙：点起点→点转角自动连线，靠近端点 / 交叉点吸附封口，右键 / Esc 结束。";
         if (!hasDoor)
@@ -3352,65 +3361,136 @@ public partial class FloorPlanEditorView : UserControl
             WindowBay.Classes.Set("accent", _doorIsWindow && _windowStyle == FloorPlanDocument.OpeningDto.WindowStyleBay);
         }
         SyncDoorWidthNum();
+        RefreshDoorColorButtons();
     }
 
-    /// <summary>大门颜色：白（浅色门扇）/ 黑（深色入户门）。只影响 3D 里的大门，室内门不变。</summary>
-    private void OnDoorColorWhite(object? s, PointerPressedEventArgs e) => SetMainDoorDark(false);
-
-    private void OnDoorColorBlack(object? s, PointerPressedEventArgs e) => SetMainDoorDark(true);
-
-    private void SetMainDoorDark(bool dark)
+    private static readonly (string Label, string Tone, string Swatch)[] DoorToneChoices =
     {
-        if (_doc.DarkMainDoor == dark)
+        ("白色", "White", "#E8EDF3"),
+        ("黑色", "Black", "#1B1F25"),
+        ("棕色", "Brown", "#C8A388"),
+        ("灰色", "Gray", "#9AA0A8")
+    };
+
+    private static string DoorToneLabel(string tone) => tone switch
+    {
+        "Black" => "黑色",
+        "Brown" => "棕色",
+        "Gray" => "灰色",
+        _ => "白色"
+    };
+
+    /// <summary>门窗面板里的门扇颜色：大门 / 室内门各选各的，作用于当前这一类的全部门，也作为新放门的默认色。</summary>
+    private void OnDoorColorWhite(object? s, PointerPressedEventArgs e) => ApplyDoorToneToCurrentKind("White");
+
+    private void OnDoorColorBlack(object? s, PointerPressedEventArgs e) => ApplyDoorToneToCurrentKind("Black");
+
+    private void OnDoorColorBrown(object? s, PointerPressedEventArgs e) => ApplyDoorToneToCurrentKind("Brown");
+
+    private void OnDoorColorGray(object? s, PointerPressedEventArgs e) => ApplyDoorToneToCurrentKind("Gray");
+
+    private void ApplyDoorToneToCurrentKind(string tone)
+    {
+        if (_doorIsWindow) return;
+
+        var main = _doorMain;
+        var label = main ? "大门" : "室内门";
+        var category = main
+            ? FloorPlanDocument.OpeningDto.CategoryMainDoor
+            : FloorPlanDocument.OpeningDto.CategoryInnerDoor;
+        if (main) _doorToneMain = tone;
+        else _doorToneInner = tone;
+
+        var targets = _doc.Walls.SelectMany(w => w.Openings)
+            .Where(o => string.Equals(o.Kind, "Door", StringComparison.OrdinalIgnoreCase)
+                        && o.ResolveCategory() == category)
+            .ToList();
+        var needsWrite = targets.Any(o => !string.Equals(o.Tone, tone, StringComparison.OrdinalIgnoreCase));
+        var mainFlagChanged = main && _doc.DarkMainDoor != (tone == "Black");
+        if (!needsWrite && !mainFlagChanged)
         {
+            RefreshDoorColorButtons();
             return;
         }
 
         MarkPropsDirty();
-        _doc.DarkMainDoor = dark;
+        if (main)
+        {
+            MaterializeLegacyMainDoorTones();
+            _doc.DarkMainDoor = tone == "Black";
+        }
+        foreach (var o in targets) o.Tone = tone;
         RefreshDoorColorButtons();
-        UpdateStatus(dark ? "大门已改为黑色（3D 生效）" : "大门已改为白色（3D 生效）");
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus(targets.Count > 0
+            ? $"{label}已改为{DoorToneLabel(tone)}（{targets.Count} 扇，3D 生效）"
+            : $"新放的{label}将用{DoorToneLabel(tone)}（3D 生效）");
+    }
+
+    /// <summary>把没写过 Tone 的老大门按当前 DarkMainDoor 落成明确颜色，避免改其中一扇时把其他门带跑。</summary>
+    private void MaterializeLegacyMainDoorTones()
+    {
+        foreach (var o in _doc.Walls.SelectMany(w => w.Openings))
+        {
+            if (!string.Equals(o.Kind, "Door", StringComparison.OrdinalIgnoreCase)) continue;
+            if (o.ResolveCategory() != FloorPlanDocument.OpeningDto.CategoryMainDoor) continue;
+            if (string.IsNullOrWhiteSpace(o.Tone)) o.Tone = _doc.DarkMainDoor ? "Black" : "White";
+        }
+    }
+
+    /// <summary>切方案 / 撤销重做后，按方案里已有的门同步门窗面板的默认颜色（老方案大门仍认 DarkMainDoor）。</summary>
+    private void SyncDoorToneDefaultsFromDoc()
+    {
+        var openings = _doc.Walls.SelectMany(w => w.Openings).ToList();
+        var main = openings.FirstOrDefault(o => o.ResolveCategory() == FloorPlanDocument.OpeningDto.CategoryMainDoor);
+        _doorToneMain = main is not null
+            ? main.ResolveDoorTone(_doc.DarkMainDoor)
+            : (_doc.DarkMainDoor ? "Black" : "White");
+        var inner = openings.FirstOrDefault(o => o.ResolveCategory() == FloorPlanDocument.OpeningDto.CategoryInnerDoor);
+        _doorToneInner = inner is not null ? inner.ResolveDoorTone(_doc.DarkMainDoor) : "White";
+        RefreshDoorColorButtons();
     }
 
     private void RefreshDoorColorButtons()
     {
-        if (DoorColorWhite is null || DoorColorBlack is null)
+        if (DoorColorSection is null || DoorColorLabel is null || DoorColorWhite is null || DoorColorBlack is null
+            || DoorColorBrown is null || DoorColorGray is null)
         {
             return;
         }
 
-        var dark = _doc.DarkMainDoor;
-        DoorColorWhite.Classes.Set("accent", !dark);
-        DoorColorBlack.Classes.Set("accent", dark);
+        DoorColorSection.IsVisible = !_doorIsWindow;
+        DoorColorLabel.Text = _doorMain ? "大门颜色 · 3D 里的门扇" : "室内门颜色 · 3D 里的门扇";
+        var tone = _doorMain ? _doorToneMain : _doorToneInner;
+        DoorColorWhite.Classes.Set("accent", tone == "White");
+        DoorColorBlack.Classes.Set("accent", tone == "Black");
+        DoorColorBrown.Classes.Set("accent", tone == "Brown");
+        DoorColorGray.Classes.Set("accent", tone == "Gray");
     }
 
-    /// <summary>右栏的大门配色：两枚可点选的色块，点一下立刻生效，和门窗面板里的开关同步。</summary>
-    private Control MainDoorColorPicker()
+    /// <summary>右栏门扇配色：每扇门（大门 / 室内门）都能单独选白 / 黑 / 棕 / 灰，点一下立刻在 3D 生效。</summary>
+    private Control BuildDoorTonePicker(FloorPlanDocument.OpeningDto op)
     {
-        var row = new StackPanel
+        var wrap = new StackPanel { Spacing = 4 };
+        var row = new Avalonia.Controls.Primitives.UniformGrid { Columns = 4 };
+        var current = op.ResolveDoorTone(_doc.DarkMainDoor);
+        var isMain = op.ResolveCategory() == FloorPlanDocument.OpeningDto.CategoryMainDoor;
+        var opLabel = isMain ? "大门" : "室内门";
+        foreach (var (label, tone, swatch) in DoorToneChoices)
         {
-            Orientation = Avalonia.Layout.Orientation.Horizontal,
-            Spacing = 6
-        };
-
-        foreach (var (label, dark, swatch) in new[]
-                 {
-                     ("白色", false, "#EDF1F7"),
-                     ("黑色", true, "#1B1F25")
-                 })
-        {
-            var on = _doc.DarkMainDoor == dark;
             var inner = new StackPanel
             {
                 Orientation = Avalonia.Layout.Orientation.Horizontal,
-                Spacing = 6,
+                Spacing = 4,
+                HorizontalAlignment = HA.Center,
                 VerticalAlignment = VA.Center
             };
             inner.Children.Add(new Border
             {
-                Width = 12,
-                Height = 12,
-                CornerRadius = new CornerRadius(4),
+                Width = 10,
+                Height = 10,
+                CornerRadius = new CornerRadius(3),
                 Background = new SolidColorBrush(Color.Parse(swatch)),
                 BorderBrush = new SolidColorBrush(Color.Parse("#33000000")),
                 BorderThickness = new Thickness(1)
@@ -3418,37 +3498,42 @@ public partial class FloorPlanEditorView : UserControl
             inner.Children.Add(new TextBlock
             {
                 Text = label,
-                FontSize = 11.5,
+                FontSize = 11,
                 VerticalAlignment = VA.Center
             });
-
             var chip = new Border
             {
-                Height = 30,
-                Padding = new Thickness(10, 0, 12, 0),
-                CornerRadius = new CornerRadius(15),
+                Height = 26,
+                CornerRadius = new CornerRadius(13),
+                Margin = new Thickness(0, 0, 4, 0),
                 Child = inner
             };
             chip.Classes.Add("OptionChip");
-            if (on) chip.Classes.Add("on");
+            if (current == tone) chip.Classes.Add("on");
             chip.PointerPressed += (_, _) =>
             {
-                if (_doc.DarkMainDoor == dark)
-                {
-                    return;
-                }
-
+                if (op.ResolveDoorTone(_doc.DarkMainDoor) == tone) return;
                 MarkPropsDirty();
-                _doc.DarkMainDoor = dark;
+                if (isMain) MaterializeLegacyMainDoorTones();
+                op.Tone = tone;
+                if (isMain)
+                {
+                    _doc.DarkMainDoor = tone == "Black";
+                    _doorToneMain = tone;
+                }
+                else
+                {
+                    _doorToneInner = tone;
+                }
                 RefreshDoorColorButtons();
                 BuildProps();
                 RenderCanvas();
-                UpdateStatus(dark ? "大门已改为黑色（3D 生效）" : "大门已改为白色（3D 生效）");
+                UpdateStatus($"{opLabel}颜色已改为{label}（3D 生效）");
             };
             row.Children.Add(chip);
         }
-
-        return row;
+        wrap.Children.Add(Field("门扇颜色 · 3D", row));
+        return wrap;
     }
 
     /// <summary>窗户属性里的窗型：普通窗 / 落地窗 / 飘窗，点一下立刻改洞口标高与窗型。</summary>
@@ -4101,6 +4186,7 @@ public partial class FloorPlanEditorView : UserControl
             TrimRoomAreasToInterior();
             NormalizeWallHeights();
             NormalizeOpeningSizes();
+            SyncDoorToneDefaultsFromDoc();
             SyncViewChecks();
             _lastSavedJson = _doc.ToJson();
             HealPlanFileName();   // 老方案只改了 JSON 里的名字：切过来时顺手把文件名对齐
@@ -4134,6 +4220,7 @@ public partial class FloorPlanEditorView : UserControl
             TrimRoomAreasToInterior();
             NormalizeWallHeights();
             NormalizeOpeningSizes();
+            SyncDoorToneDefaultsFromDoc();
             SyncViewChecks();
             _lastSavedJson = _doc.ToJson();
             CancelAutoSave();
@@ -4607,6 +4694,7 @@ public partial class FloorPlanEditorView : UserControl
         _doc.Name = "未命名户型";
         NormalizeWallHeights();
         NormalizeOpeningSizes();
+        SyncDoorToneDefaultsFromDoc();
         SyncViewChecks();
         _filePath = null;
         _autoSavePath = null;              // 没名字：第一次改动时自动存成「未命名户型」方案
@@ -4686,6 +4774,754 @@ public partial class FloorPlanEditorView : UserControl
         {
             UpdateStatus($"导入失败：{ex.Message}");
         }
+    }
+
+// ================= AI 户型助手（侧边栏） =================
+
+    private readonly FloorPlanJobStore _aiJobStore = FloorPlanJobStore.Default;
+    private bool _aiBusy;
+    private bool _aiRecoveryChecked;
+    private bool _aiChatStarted;
+    private CancellationTokenSource? _aiGenCts;
+    private readonly List<Bitmap> _aiChatPreviews = new();
+
+    private sealed class AiRunCard
+    {
+        private readonly FloorPlanEditorView _owner;
+        private readonly AiFlowLoader _loader;
+        private readonly StackPanel _steps = new() { Spacing = 7 };
+        private readonly TextBlock _streamText;
+        private readonly TextBlock _errorText;
+        private readonly Button _cancelButton;
+        private (Panel Indicator, TextBlock Text)? _active;
+        private string _stream = "";
+
+        public Border Bubble { get; }
+
+        public AiRunCard(FloorPlanEditorView owner)
+        {
+            _owner = owner;
+            _loader = new AiFlowLoader { Width = 164, Height = 48, HorizontalAlignment = HA.Center };
+            _streamText = new TextBlock
+            {
+                FontSize = 11.5,
+                LineHeight = 17,
+                TextWrapping = TextWrapping.Wrap,
+                IsVisible = false,
+            };
+            _streamText.Bind(TextBlock.ForegroundProperty, owner.GetResourceObservable("Text2Brush"));
+            _errorText = new TextBlock
+            {
+                FontSize = 12,
+                LineHeight = 18,
+                TextWrapping = TextWrapping.Wrap,
+                IsVisible = false,
+            };
+            _errorText.Bind(TextBlock.ForegroundProperty, owner.GetResourceObservable("DangerBrush"));
+
+            _cancelButton = new Button
+            {
+                Content = "取消",
+                Height = 30,
+                FontSize = 12,
+                HorizontalAlignment = HA.Left,
+            };
+            _cancelButton.Classes.Add("BtnGhost");
+            _cancelButton.Click += (_, _) =>
+            {
+                _cancelButton.IsEnabled = false;
+                _cancelButton.Content = "正在取消…";
+                _owner._aiGenCts?.Cancel();
+            };
+
+            var content = new StackPanel { Spacing = 9 };
+            content.Children.Add(_loader);
+            content.Children.Add(_steps);
+            content.Children.Add(_streamText);
+            content.Children.Add(_errorText);
+            content.Children.Add(_cancelButton);
+
+            Bubble = new Border
+            {
+                HorizontalAlignment = HA.Left,
+                MaxWidth = 286,
+                CornerRadius = new CornerRadius(12, 12, 12, 4),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(11, 10, 11, 11),
+                Child = content,
+            };
+            Bubble.Bind(Border.BackgroundProperty, owner.GetResourceObservable("SearchBgBrush"));
+            Bubble.Bind(Border.BorderBrushProperty, owner.GetResourceObservable("LineBrush"));
+        }
+
+        public void Step(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            CompleteActive();
+
+            var indicator = new Panel { Width = 12, Height = 12, VerticalAlignment = VA.Top, Margin = new Thickness(0, 3, 0, 0) };
+            var spinner = new LoadingSpinner { Size = 11, HorizontalAlignment = HA.Center, VerticalAlignment = VA.Center };
+            spinner.Bind(LoadingSpinner.StrokeProperty, _owner.GetResourceObservable("AccentBrush"));
+            indicator.Children.Add(spinner);
+
+            var label = new TextBlock
+            {
+                Text = text,
+                FontSize = 12,
+                LineHeight = 18,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VA.Center,
+            };
+            label.Bind(TextBlock.ForegroundProperty, _owner.GetResourceObservable("TextBrush"));
+
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 7 };
+            Grid.SetColumn(indicator, 0);
+            Grid.SetColumn(label, 1);
+            row.Children.Add(indicator);
+            row.Children.Add(label);
+            _steps.Children.Add(row);
+            _active = (indicator, label);
+            _owner.ScrollAiChatToEnd();
+        }
+
+        private void CompleteActive()
+        {
+            if (_active is not { } active) return;
+            _active = null;
+            active.Indicator.Children.Clear();
+            var tick = new TextBlock
+            {
+                Text = "✓",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center,
+            };
+            tick.Bind(TextBlock.ForegroundProperty, _owner.GetResourceObservable("AccentBrush"));
+            active.Indicator.Children.Add(tick);
+            active.Text.Bind(TextBlock.ForegroundProperty, _owner.GetResourceObservable("Text2Brush"));
+        }
+
+        private void FailActive()
+        {
+            if (_active is not { } active) return;
+            _active = null;
+            active.Indicator.Children.Clear();
+            var mark = new TextBlock
+            {
+                Text = "!",
+                FontSize = 12,
+                FontWeight = FontWeight.Bold,
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center,
+            };
+            mark.Bind(TextBlock.ForegroundProperty, _owner.GetResourceObservable("DangerBrush"));
+            active.Indicator.Children.Add(mark);
+            active.Text.Bind(TextBlock.ForegroundProperty, _owner.GetResourceObservable("DangerBrush"));
+        }
+
+        public void AppendStream(string piece)
+        {
+            if (string.IsNullOrEmpty(piece)) return;
+            _stream += piece;
+            var text = _stream.Trim();
+            _streamText.Text = text;
+            _streamText.IsVisible = text.Length > 0;
+            _owner.ScrollAiChatToEnd();
+        }
+
+        public void CompleteAll()
+        {
+            CompleteActive();
+            _loader.IsVisible = false;
+            _cancelButton.IsVisible = false;
+            _owner.ScrollAiChatToEnd();
+        }
+
+        public void MarkCanceled()
+        {
+            CompleteActive();
+            _loader.IsVisible = false;
+            _cancelButton.IsVisible = false;
+            _errorText.Bind(TextBlock.ForegroundProperty, _owner.GetResourceObservable("Text2Brush"));
+            _errorText.Text = "已取消";
+            _errorText.IsVisible = true;
+            _owner.ScrollAiChatToEnd();
+        }
+
+        public void Fail(string message)
+        {
+            FailActive();
+            _loader.IsVisible = false;
+            _cancelButton.IsVisible = false;
+            _errorText.Text = string.IsNullOrWhiteSpace(message) ? "生成失败" : message;
+            _errorText.IsVisible = true;
+            _owner.ScrollAiChatToEnd();
+        }
+    }
+
+    private void OnAiGenerateFloorPlan(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        // AI 对话改到 AI 小爱管家窗口里操作（两窗通信）：带上「3D Home」标签直接进入户型助手
+        if (DataContext is MainViewModel vm) vm.OpenFloorPlanAiChat();
+        else UpdateStatus("AI 小管家打不开：请返回后重新进入户型编辑器再试");
+    }
+
+    // ===== IFloorPlanAiHost：把编辑器里的方案交给 AI 小爱管家读写 =====
+
+    FloorPlanDocument? IFloorPlanAiHost.CurrentDocument => _doc;
+
+    string IFloorPlanAiHost.ApplyDraft(FloorPlanDraft draft) => ApplyAiDraftToCurrent(draft);
+
+    /// <summary>AI 生成期间临时记下原方案，失败 / 取消时切回去；成功时清掉。</summary>
+    private string? _aiGenPrevPlanPath;
+
+    string IFloorPlanAiHost.BeginGeneratedPlan()
+    {
+        FlushAutoSave();     // 先把原方案的待写改动落盘，切走不丢
+        _aiGenPrevPlanPath = _filePath;
+        var name = UniquePlanName("AI 户型");
+        var blank = FloorPlanDocument.CreateBlank();
+        blank.Name = name;
+        var path = blank.SaveAsPlan(name);
+        LoadPlan(path);
+        UpdateStatus("已新建方案，AI 正在识别户型图…");
+        return path;
+    }
+
+    string? IFloorPlanAiHost.CompleteGeneratedPlan(string planPath, FloorPlanDraft draft)
+    {
+        if (!File.Exists(planPath)) return null;
+        // 生成期间用户切到别处了：把新方案切回来再写结果
+        if (!string.Equals(_filePath, planPath, StringComparison.OrdinalIgnoreCase)) LoadPlan(planPath);
+        ApplyAiDraftToCurrent(draft);
+        var want = string.IsNullOrWhiteSpace(draft.Name) ? "AI 户型" : draft.Name.Trim();
+        if (want.Length > 24) want = want[..24];
+        want = FloorPlanDocument.SanitizeFileName(want);
+        // 新方案一开始的临时名（AI 户型 / AI 户型 2…）只在撞名时加序号；换成模型起的名字
+        var target = want;
+        var currentName = System.IO.Path.GetFileNameWithoutExtension(_filePath ?? "");
+        for (var i = 2; !string.Equals(target, currentName, StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(FloorPlanDocument.PlanPath(target)); i++)
+            target = $"{want} {i}";
+        if (!string.Equals(target, currentName, StringComparison.OrdinalIgnoreCase))
+            RenamePlanFileTo(target);
+        _aiGenPrevPlanPath = null;
+        RefreshPlans();
+        UpdateStatus($"AI 户型已生成：{_doc.Name}");
+        return _doc.Name;
+    }
+
+    void IFloorPlanAiHost.AbortGeneratedPlan(string planPath)
+    {
+        if (string.Equals(_filePath, planPath, StringComparison.OrdinalIgnoreCase))
+        {
+            // 当前就是刚建的空方案：删掉空文件并切回原方案
+            CancelAutoSave();
+            try { if (File.Exists(planPath)) File.Delete(planPath); } catch { /* 删不掉就留在列表里，不影响原方案 */ }
+            var prev = _aiGenPrevPlanPath;
+            _aiGenPrevPlanPath = null;
+            if (!string.IsNullOrEmpty(prev) && File.Exists(prev)) LoadPlan(prev);
+            else LoadDefaultPlan();
+            RefreshPlans();
+            UpdateStatus("AI 生成未完成，已回到原方案");
+            return;
+        }
+        // 已经切到别的方案了：只把空的新方案删掉
+        _aiGenPrevPlanPath = null;
+        try { if (File.Exists(planPath)) File.Delete(planPath); } catch { /* 删不掉不影响当前方案 */ }
+    }
+
+    /// <summary>给新建的 AI 方案起一个不撞名的名字：AI 户型、AI 户型 2…</summary>
+    private static string UniquePlanName(string baseName)
+    {
+        var name = baseName;
+        for (var i = 2; File.Exists(FloorPlanDocument.PlanPath(name)); i++)
+            name = $"{baseName} {i}";
+        return name;
+    }
+
+    private void OnAiSidebarCollapseClick(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        HideAiSidebar();
+    }
+
+    private void OpenAiSidebar(bool welcome = true)
+    {
+        AiSidebar.IsVisible = true;
+        if (AiGenTopChevron is not null) AiGenTopChevron.Data = Geo("FpChevronUp");
+        if (welcome) EnsureAiWelcome();
+    }
+
+    private void HideAiSidebar()
+    {
+        AiSidebar.IsVisible = false;
+        if (AiGenTopChevron is not null) AiGenTopChevron.Data = Geo("FpChevronDown");
+    }
+
+    private void EnsureAiWelcome()
+    {
+        if (AiChatStack.Children.Count > 0) return;
+        AddAiActionMessage("发一张户型图，我来生成可编辑的户型；生成后可以直接在这里告诉我要怎么改。",
+            ("选户型图", true, PickAiImageAsync));
+    }
+
+    private async void OnAiSidebarPickClick(object? s, RoutedEventArgs e) => await PickAiImageAsync();
+
+    private async void OnAiSidebarSendClick(object? s, RoutedEventArgs e) => await SendAiSidebarInputAsync();
+
+    private void OnAiSidebarNewClick(object? s, RoutedEventArgs e) => ResetAiChat();
+
+    private void ResetAiChat()
+    {
+        if (_aiBusy) return;
+        AiChatStack.Children.Clear();
+        foreach (var bmp in _aiChatPreviews) bmp.Dispose();
+        _aiChatPreviews.Clear();
+        _aiChatStarted = false;
+        EnsureAiWelcome();
+        AiSidebarInput.Text = "";
+        AiSidebarInput.Focus();
+    }
+
+    private async void OnAiSidebarInputKeyDown(object? s, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await SendAiSidebarInputAsync();
+    }
+
+    private bool EnsureAiReady(out string error)
+    {
+        error = "";
+        if (!AiConfigStore.IsFeatureEnabled(AiFeatures.FloorPlanAi))
+        {
+            error = "「AI 生成户型」已在设置里关掉，打开后可以再用。";
+            return false;
+        }
+        if (!AiConfigStore.IsConfigured)
+        {
+            error = "还没配置 AI 服务：请先到「设置 → AI 小爱管家」配置服务商和模型。";
+            return false;
+        }
+        return true;
+    }
+
+    private bool EnsureAiVisionReady(out string error)
+    {
+        if (!EnsureAiReady(out error)) return false;
+        var model = AiConfigStore.Current.Model;
+        if (AiVision.Supports(model)) return true;
+        error = $"当前模型「{model}」不支持图片识别，请换一个支持视觉的模型（如 deepseek-flash、qwen3-vl-plus）。";
+        return false;
+    }
+
+    /// <summary>选一张户型图：先作为用户消息贴进对话，当前方案已有内容就先在对话里确认会另存为新方案。</summary>
+    private async Task PickAiImageAsync()
+    {
+        if (_aiBusy) return;
+        OpenAiSidebar();
+        if (!EnsureAiVisionReady(out var error))
+        {
+            _aiChatStarted = true;
+            AddAiAssistantMessage(error, isError: true);
+            return;
+        }
+        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage) return;
+        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择户型图",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("图片") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp"] }
+            ]
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (string.IsNullOrEmpty(path)) return;
+
+        AiImage image;
+        Bitmap preview;
+        try
+        {
+            (image, preview) = AiImageCodec.Load(path);
+        }
+        catch (Exception ex)
+        {
+            _aiChatStarted = true;
+            AddAiAssistantMessage($"图片打不开：{ex.Message}", isError: true);
+            return;
+        }
+
+        _aiChatStarted = true;
+        _aiChatPreviews.Add(preview);
+        AddAiUserMessage("按这张户型图生成", preview);
+
+        var hasContent = _doc.Walls.Count > 0 || _doc.Furniture.Count > 0 || _doc.Devices.Count > 0;
+        if (hasContent)
+        {
+            AddAiActionMessage(
+                $"当前方案「{_doc.Name}」已有内容：AI 生成的结果会另存为新方案并打开，不会改动当前方案。",
+                ("取消", false, () => Task.CompletedTask),
+                ("开始生成", true, () => RunAiGenerateAsync(image, path)));
+        }
+        else
+        {
+            await RunAiGenerateAsync(image, path);
+        }
+    }
+
+    /// <summary>在侧边栏里跑一次识别生成：进度步骤逐条追加，成功 / 失败都在同一条消息里收尾。</summary>
+    private async Task RunAiGenerateAsync(AiImage image, string path)
+    {
+        if (_aiBusy) return;
+        try
+        {
+            _aiJobStore.Begin(path);
+        }
+        catch
+        {
+            /* 任务文件写不下去不拦本次生成，只是退出后没法恢复 */
+        }
+
+        _aiBusy = true;
+        _aiGenCts = new CancellationTokenSource();
+        SetAiSidebarBusy(true, "生成中");
+        var card = AddAiRunCard();
+        UpdateAiStatus("AI 正在识别户型图…");
+        try
+        {
+            var result = await FloorPlanGenerator.GenerateAsync(
+                image,
+                progress => Dispatcher.UIThread.Post(() =>
+                {
+                    if (_aiBusy) card.Step(progress);
+                }),
+                _aiGenCts.Token,
+                _aiJobStore,
+                onDelta: text => Dispatcher.UIThread.Post(() => card.AppendStream(text)));
+
+            if (result.Ok && !string.IsNullOrEmpty(result.PlanPath))
+            {
+                card.CompleteAll();
+                LoadPlan(result.PlanPath);
+                _aiJobStore.Clear();
+                UpdateStatus($"AI 户型已生成：{result.PlanName}");
+                AddAiAssistantMessage($"已生成并打开新方案「{result.PlanName}」。接下来可以直接告诉我怎么改，比如移动墙、加门改窗或改房间名。");
+            }
+            else if (string.Equals(result.Error, "已取消", StringComparison.Ordinal))
+            {
+                card.MarkCanceled();
+                UpdateStatus("已取消 AI 生成");
+                AddAiAssistantMessage("已取消本次生成。");
+            }
+            else
+            {
+                card.Fail(result.Error ?? "生成失败");
+                UpdateStatus("AI 生成失败");
+            }
+        }
+        catch (Exception ex)
+        {
+            card.Fail($"生成失败：{ex.Message}");
+            UpdateStatus("AI 生成失败");
+        }
+        finally
+        {
+            _aiBusy = false;
+            _aiGenCts?.Dispose();
+            _aiGenCts = null;
+            SetAiSidebarBusy(false, "就绪");
+        }
+    }
+
+    /// <summary>把输入框里的话发给 AI，在当前户型上继续修改。</summary>
+    private async Task SendAiSidebarInputAsync()
+    {
+        if (_aiBusy) return;
+        var text = (AiSidebarInput.Text ?? "").Trim();
+        if (text.Length == 0) return;
+        OpenAiSidebar();
+        _aiChatStarted = true;
+        if (_doc.Walls.Count == 0)
+        {
+            AddAiUserMessage(text, null);
+            AddAiAssistantMessage("当前方案还是空的，先发一张户型图或手动画墙后再让我改。", isError: true);
+            return;
+        }
+        if (!EnsureAiReady(out var configError))
+        {
+            AddAiUserMessage(text, null);
+            AddAiAssistantMessage(configError, isError: true);
+            return;
+        }
+        AiSidebarInput.Text = "";
+        AddAiUserMessage(text, null);
+        await RunAiModifyAsync(text);
+    }
+
+    /// <summary>在当前户型上跑一次对话修改：校验通过后写回当前文档并保留撤销记录。</summary>
+    private async Task RunAiModifyAsync(string instruction)
+    {
+        if (_aiBusy) return;
+        _aiBusy = true;
+        _aiGenCts = new CancellationTokenSource();
+        SetAiSidebarBusy(true, "修改中");
+        var card = AddAiRunCard();
+        UpdateAiStatus("AI 正在理解修改要求…");
+        try
+        {
+            var result = await FloorPlanGenerator.ModifyAsync(
+                _doc,
+                instruction,
+                progress => Dispatcher.UIThread.Post(() =>
+                {
+                    if (_aiBusy) card.Step(progress);
+                }),
+                _aiGenCts.Token,
+                onDelta: text => Dispatcher.UIThread.Post(() => card.AppendStream(text)));
+
+            if (result.Ok && result.Draft is not null)
+            {
+                card.CompleteAll();
+                var summary = ApplyAiDraftToCurrent(result.Draft);
+                UpdateStatus("AI 已修改当前方案");
+                AddAiAssistantMessage(summary);
+            }
+            else if (string.Equals(result.Error, "已取消", StringComparison.Ordinal))
+            {
+                card.MarkCanceled();
+                UpdateStatus("已取消 AI 修改");
+                AddAiAssistantMessage("已取消本次修改。");
+            }
+            else
+            {
+                card.Fail(result.Error ?? "修改失败");
+                UpdateStatus("AI 修改失败");
+            }
+        }
+        catch (Exception ex)
+        {
+            card.Fail($"修改失败：{ex.Message}");
+            UpdateStatus("AI 修改失败");
+        }
+        finally
+        {
+            _aiBusy = false;
+            _aiGenCts?.Dispose();
+            _aiGenCts = null;
+            SetAiSidebarBusy(false, "就绪");
+        }
+    }
+
+    /// <summary>把 AI 改好的草稿写回当前方案：保留家具设备与方案名，可 Ctrl+Z 撤销。</summary>
+    private string ApplyAiDraftToCurrent(FloorPlanDraft draft)
+    {
+        FlushAutoSave();
+        PushHistory();
+        var (removedFurniture, removedDevices) = draft.ApplyTo(_doc);
+        NormalizeWallHeights();
+        NormalizeOpeningSizes();
+        TrimRoomAreasToInterior();
+        SyncDoorToneDefaultsFromDoc();
+        SyncViewChecks();
+        ClearSelection();
+        FitIfNeeded(force: true);
+        BuildRoomList();
+        RefreshObjectList(force: true);
+        RenderCanvas();
+        AutoSaveNow();
+
+        var names = _doc.Rooms
+            .Select(r => (r.Name ?? "").Trim())
+            .Where(n => n.Length > 0)
+            .Take(6)
+            .ToList();
+        var rooms = names.Count > 0
+            ? $"{_doc.Rooms.Count} 个房间（{string.Join("、", names)}）"
+            : $"{_doc.Rooms.Count} 个房间";
+        var summary = $"已更新当前方案：{_doc.Walls.Count} 面墙、{rooms}。";
+        if (removedFurniture + removedDevices > 0)
+            summary += $"新户型范围外的 {removedFurniture + removedDevices} 件家具 / 设备已移除。";
+        summary += $"家具和设备点位保持不动；不满意可以按 {PrimaryModifierName}+Z 撤销。";
+        return summary;
+    }
+
+    private void UpdateAiStatus(string text)
+    {
+        if (AiSidebarStatus is not null) AiSidebarStatus.Text = text;
+    }
+
+    private void SetAiSidebarBusy(bool busy, string status)
+    {
+        UpdateAiStatus(status);
+        if (AiSidebarInput is not null) AiSidebarInput.IsEnabled = !busy;
+        if (AiSidebarSendBtn is not null) AiSidebarSendBtn.IsEnabled = !busy;
+        if (AiSidebarPickBtn is not null) AiSidebarPickBtn.IsEnabled = !busy;
+        if (AiSidebarNewBtn is not null) AiSidebarNewBtn.IsEnabled = !busy;
+    }
+
+    private AiRunCard AddAiRunCard()
+    {
+        var card = new AiRunCard(this);
+        AiChatStack.Children.Add(card.Bubble);
+        ScrollAiChatToEnd();
+        return card;
+    }
+
+    private void AddAiUserMessage(string text, Bitmap? preview)
+    {
+        var stack = new StackPanel { Spacing = 6 };
+        if (preview is not null)
+        {
+            var frame = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                ClipToBounds = true,
+                HorizontalAlignment = HA.Left,
+                Child = new Image
+                {
+                    Source = preview,
+                    Width = 232,
+                    Height = 128,
+                    Stretch = Stretch.UniformToFill,
+                },
+            };
+            stack.Children.Add(frame);
+        }
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = text,
+                FontSize = 12.5,
+                LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = Brushes.White,
+            });
+        }
+
+        var bubble = new Border
+        {
+            HorizontalAlignment = HA.Right,
+            MaxWidth = 262,
+            CornerRadius = new CornerRadius(12, 12, 4, 12),
+            Padding = new Thickness(11, 9, 11, 9),
+            Child = stack,
+        };
+        bubble.Bind(Border.BackgroundProperty, this.GetResourceObservable("MsgUserBgBrush"));
+        AiChatStack.Children.Add(bubble);
+        ScrollAiChatToEnd();
+    }
+
+    private void AddAiAssistantMessage(string text, bool isError = false)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var body = new AiMessageText
+        {
+            Text = text,
+            BodyFontSize = 12.5,
+            ForegroundResourceKey = isError ? "DangerBrush" : "TextBrush",
+        };
+        var bubble = new Border
+        {
+            HorizontalAlignment = HA.Left,
+            MaxWidth = 286,
+            CornerRadius = new CornerRadius(12, 12, 12, 4),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 9, 11, 10),
+            Child = body,
+        };
+        bubble.Bind(Border.BackgroundProperty, this.GetResourceObservable("SearchBgBrush"));
+        bubble.Bind(Border.BorderBrushProperty, this.GetResourceObservable("LineBrush"));
+        AiChatStack.Children.Add(bubble);
+        ScrollAiChatToEnd();
+    }
+
+    private void AddAiActionMessage(string text, params (string Label, bool Primary, Func<Task> Action)[] actions)
+    {
+        var content = new StackPanel { Spacing = 9 };
+        content.Children.Add(new AiMessageText { Text = text, BodyFontSize = 12.5 });
+        var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8 };
+        content.Children.Add(row);
+        foreach (var act in actions)
+        {
+            var button = new Button
+            {
+                Content = act.Label,
+                Height = 30,
+                FontSize = 12,
+                Padding = new Thickness(12, 0, 12, 0),
+                MinWidth = 64,
+            };
+            button.Classes.Add(act.Primary ? "BtnPrimary" : "BtnGhost");
+            var captured = act;
+            button.Click += async (_, _) =>
+            {
+                row.IsVisible = false;
+                await captured.Action();
+            };
+            row.Children.Add(button);
+        }
+
+        var bubble = new Border
+        {
+            HorizontalAlignment = HA.Left,
+            MaxWidth = 286,
+            CornerRadius = new CornerRadius(12, 12, 12, 4),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 9, 11, 10),
+            Child = content,
+        };
+        bubble.Bind(Border.BackgroundProperty, this.GetResourceObservable("SearchBgBrush"));
+        bubble.Bind(Border.BorderBrushProperty, this.GetResourceObservable("LineBrush"));
+        AiChatStack.Children.Add(bubble);
+        ScrollAiChatToEnd();
+    }
+
+    private void ScrollAiChatToEnd()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (AiSidebar.IsVisible) AiChatScroll.ScrollToEnd();
+        }, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// 启动 / 进入编辑器时检查上次没走完的 AI 任务：
+    /// 结果已拿到（方案文件或校验过的草稿还在）就直接恢复打开；只留着户型图的就问要不要继续生成。
+    /// </summary>
+    private Task CheckAiRecoveryAsync(bool force = false)
+    {
+        if (_aiBusy || (_aiRecoveryChecked && !force)) return Task.CompletedTask;
+        _aiRecoveryChecked = true;
+        var job = _aiJobStore.Load();
+        if (job is null) return Task.CompletedTask;
+
+        FloorPlanGenResult? recovered = null;
+        try
+        {
+            recovered = FloorPlanGenerator.RecoverCompleted(_aiJobStore);
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"恢复上次 AI 生成失败：{ex.Message}");
+        }
+
+        if (recovered is { Ok: true } && !string.IsNullOrEmpty(recovered.PlanPath))
+        {
+            var name = recovered.PlanName ?? "AI 户型";
+            LoadPlan(recovered.PlanPath);
+            _aiJobStore.Clear();
+            UpdateStatus($"已恢复上次 AI 生成的方案：{name}");
+            return Task.CompletedTask;
+        }
+
+        // 只留着户型图、还没拿到结果的旧任务：编辑器里不再弹 AI 对话，直接清掉，改由小爱管家重新发起
+        _aiJobStore.Clear();
+        return Task.CompletedTask;
     }
 
     private void LoadBaseBitmap()
@@ -4976,6 +5812,7 @@ public partial class FloorPlanEditorView : UserControl
         _undoStack.RemoveAt(_undoStack.Count - 1);
         NormalizeWallHeights();
         NormalizeOpeningSizes();
+        SyncDoorToneDefaultsFromDoc();
         SyncViewChecks();
         HealPlanFileName();   // 撤销 / 重做可能把名字退回去：文件名跟着回到同一个名字
         ClearSelection();
@@ -5016,6 +5853,7 @@ public partial class FloorPlanEditorView : UserControl
         _redoStack.RemoveAt(_redoStack.Count - 1);
         NormalizeWallHeights();
         NormalizeOpeningSizes();
+        SyncDoorToneDefaultsFromDoc();
         SyncViewChecks();
         HealPlanFileName();   // 重做把名字改回去时，文件名也跟着对齐
         ClearSelection();
@@ -6198,7 +7036,8 @@ public partial class FloorPlanEditorView : UserControl
                     WindowStyle = op.WindowStyle,
                     Category = op.Category,
                     HasCurtain = op.HasCurtain,
-                    CurtainFullWall = op.CurtainFullWall
+                    CurtainFullWall = op.CurtainFullWall,
+                    Tone = op.Tone
                 });
             }
 
@@ -7991,7 +8830,8 @@ public partial class FloorPlanEditorView : UserControl
             HingeAtEnd = hingeAtEnd ?? _doorHingeAtEnd,
             Side = side ?? _doorSide,
             // 新放的窗默认带帘：属性里那枚勾默认就是选上的
-            HasCurtain = _doorIsWindow ? true : null
+            HasCurtain = _doorIsWindow ? true : null,
+            Tone = _doorIsWindow ? null : (_doorMain ? _doorToneMain : _doorToneInner)
         });
         wall.Openings = wall.Openings.OrderBy(o => o.From).ToList();
         // 落位后直接选中这扇门/窗，方便马上微调宽度和开启方向
@@ -12604,7 +13444,13 @@ public partial class FloorPlanEditorView : UserControl
         {
             ItemsSource = items,
             SelectedIndex = selected,
-            HorizontalAlignment = HA.Stretch
+            HorizontalAlignment = HA.Stretch,
+            // 控制器名字可能很长：下拉项与已选项都允许折行，别截成省略号
+            ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((text, _) => new TextBlock
+            {
+                Text = text,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap
+            })
         };
         box.SelectionChanged += (_, _) =>
         {
@@ -12651,9 +13497,9 @@ public partial class FloorPlanEditorView : UserControl
         if (index < 0) return null;
         var row = new Border
         {
-            Height = 28,
+            MinHeight = 28,
             CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(9, 0, 9, 0),
+            Padding = new Thickness(9, 4, 9, 4),
             Background = BrushOf("FieldBgBrush", "#0A7C5CFC"),
             BorderBrush = BrushOf("FpSelLineBrush", "#2E7C5CFC"),
             BorderThickness = new Thickness(1),
@@ -12663,7 +13509,7 @@ public partial class FloorPlanEditorView : UserControl
                 Text = $"挂靠在「{FurnitureDisplayName(host.Kind)}」旁 · 点此选中家具",
                 FontSize = 10.5,
                 VerticalAlignment = VA.Center,
-                TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
                 Foreground = BrushOf("Accent2Brush", "#B9B0FF")
             }
         };
@@ -12795,14 +13641,14 @@ public partial class FloorPlanEditorView : UserControl
                 Text = ControllerDisplayName(dv),
                 FontSize = 11,
                 Foreground = BrushOf("TextBrush", "#EEF1F6"),
-                TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap
             });
             textWrap.Children.Add(new TextBlock
             {
                 Text = meta,
                 FontSize = 9,
                 Foreground = BrushOf("Text2Brush", "#99A1B3"),
-                TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap
             });
             var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
             rowGrid.Children.Add(glyphBox);
@@ -12929,9 +13775,8 @@ public partial class FloorPlanEditorView : UserControl
         {
             var f = _doc.Furniture[sel.Index];
             var current = _doc.DeviceDidsOf(f);
-            var controllerIcon = _doc.ControllerOf(f)?.Icon
-                ?? InferControllerKindForFurniture(f).ToString();
-            var candidates = BindableDevicesForController(controllerIcon, current);
+            // 不按控制器类型筛选：账号里的设备全部可选，房间也按设备实际所在房间完整列出
+            var candidates = BindableDevices();
 
             var picker = new TargetPickerWindow();
             picker.ConfigureMultipleDevices(
@@ -13299,7 +14144,7 @@ public partial class FloorPlanEditorView : UserControl
             Text = string.IsNullOrWhiteSpace(roomName) ? kindLabel : $"{kindLabel} · {roomName}",
             FontSize = 9.5,
             Foreground = BrushOf("Text2Brush", "#99A1B3"),
-            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
         });
 
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
@@ -13581,14 +14426,14 @@ public partial class FloorPlanEditorView : UserControl
             Text = name,
             FontSize = 11,
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
-            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
         });
         text.Children.Add(new TextBlock
         {
             Text = meta,
             FontSize = 9,
             Foreground = BrushOf("Text2Brush", "#99A1B3"),
-            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
         });
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
@@ -14792,14 +15637,14 @@ public partial class FloorPlanEditorView : UserControl
             Text = real is null ? "已失效设备" : real.Name,
             FontSize = 11,
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
-            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
         };
         var meta = new TextBlock
         {
             Text = real is null ? did : string.IsNullOrWhiteSpace(real.RoomName) ? "未分配房间" : real.RoomName,
             FontSize = 9,
             Foreground = BrushOf("Text2Brush", "#99A1B3"),
-            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
         };
         var text = new StackPanel { Spacing = 1, VerticalAlignment = VA.Center, Margin = new Thickness(8, 0, 4, 0) };
         text.Children.Add(name);
@@ -14872,10 +15717,10 @@ public partial class FloorPlanEditorView : UserControl
 
         var row = new Border
         {
-            Height = 32,
+            MinHeight = 32,
             CornerRadius = new CornerRadius(9),
             Background = BrushOf("FieldBgBrush", "#07141728"),
-            Padding = new Thickness(5, 0, 4, 0),
+            Padding = new Thickness(5, 4, 4, 4),
             Child = grid
         };
         row.PointerEntered += (_, _) => row.Background = BrushOf("FieldBgHoverBrush", "#0F141728");
@@ -15223,18 +16068,37 @@ public partial class FloorPlanEditorView : UserControl
         ApplyPanelCollapseState();
     }
 
-    /// <summary>把两张卡的标题从内容栈第一行拎到固定标题行里，右上角箭头才能收起 / 展开整张卡。</summary>
-    private static void AdoptPanelTitle(StackPanel stack, TextBlock title)
+    private Control? _propsHeaderContent;
+    private Control? _actionHeaderContent;
+
+    /// <summary>把两张卡的标题从内容栈第一行拎到固定标题行里，右侧箭头才能收起 / 展开整张卡。
+    /// 第一行不是纯文字（比如设备图标头部）时整块搬进标题行左侧，避免标题栏左上角空一块。</summary>
+    private static void AdoptPanelTitle(StackPanel stack, Grid header, TextBlock title, ref Control? adopted)
     {
-        if (stack.Children.Count > 0 && stack.Children[0] is TextBlock first)
+        if (adopted is not null)
         {
-            title.Text = first.Text ?? "";
+            header.Children.Remove(adopted);
+            adopted = null;
+        }
+        title.IsVisible = true;
+        if (stack.Children.Count > 0 && stack.Children[0] is Control first)
+        {
+            if (first is TextBlock text)
+            {
+                title.Text = text.Text ?? "";
+                stack.Children.RemoveAt(0);
+                return;
+            }
             stack.Children.RemoveAt(0);
-        }
-        else
-        {
             title.Text = "";
+            title.IsVisible = false;
+            Grid.SetColumn(first, 0);
+            first.VerticalAlignment = VA.Center;
+            header.Children.Insert(0, first);
+            adopted = first;
+            return;
         }
+        title.Text = "";
     }
 
     private void ApplyPanelCollapseState()
@@ -15251,8 +16115,8 @@ public partial class FloorPlanEditorView : UserControl
     private void BuildProps()
     {
         BuildPropsCore();
-        AdoptPanelTitle(PropsStack, PropsTitle);
-        AdoptPanelTitle(ActionStack, ActionTitle);
+        AdoptPanelTitle(PropsStack, PropsHeader, PropsTitle, ref _propsHeaderContent);
+        AdoptPanelTitle(ActionStack, ActionHeader, ActionTitle, ref _actionHeaderContent);
         ApplyPanelCollapseState();
     }
 
@@ -15705,17 +16569,9 @@ public partial class FloorPlanEditorView : UserControl
                     });
                 }
 
-                if (!isWindow && op.ResolveCategory() == FloorPlanDocument.OpeningDto.CategoryMainDoor)
+                if (!isWindow)
                 {
-                    PropsStack.Children.Add(Field("大门颜色 · 3D", MainDoorColorPicker()));
-                    PropsStack.Children.Add(new TextBlock
-                    {
-                        Text = "只改 3D 里的入户门扇颜色，室内门不受影响。",
-                        Foreground = BrushOf("Text2Brush", "#99A1B3"),
-                        FontSize = 11.5,
-                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-                        Margin = new Thickness(0, -2, 0, 4)
-                    });
+                    PropsStack.Children.Add(BuildDoorTonePicker(op));
                 }
 
                 // ---- 独立操作面板：同类同步和删除按钮不和尺寸、样式挤在同一张卡里 ----
@@ -16184,69 +17040,6 @@ public partial class FloorPlanEditorView : UserControl
         return DeviceCacheStore.Load() ?? new List<MijiaDevice>();
     }
 
-    /// <summary>传感器 / 摄像头这类只上报状态、下发不了开关指令的设备。</summary>
-    private static bool IsStatusOnlyDevice(MijiaDevice d) =>
-        d.IsCamera || d.IsPresenceSensor || d.IsMotionSensor || d.IsContactSensor
-        || d.IsBodySensor || d.HasSensorCard || d.IsEventOnlySensor;
-
-    /// <summary>
-    /// 某类控制器接纳哪些真机：宽松归组，同类互通、相邻品类互选，
-    /// 传感器和摄像头一律不进可开关控制器的候选。
-    /// </summary>
-    private static bool DeviceFitsController(string icon, MijiaDevice d)
-    {
-        // 状态类点位本来就是拿来读数的：摄像头回摄像头，传感器回传感器，门锁回门锁。
-        if (icon == nameof(DeviceIconKind.Camera)) return d.IsCamera;
-        if (icon == nameof(DeviceIconKind.Sensor))
-            return d.IsPresenceSensor || d.IsMotionSensor || d.IsContactSensor
-                   || d.IsBodySensor || d.HasSensorCard;
-        if (icon == nameof(DeviceIconKind.Lock))
-            return d.CategoryName.Contains("lock", StringComparison.OrdinalIgnoreCase)
-                   || d.Model.Contains(".lock.", StringComparison.OrdinalIgnoreCase);
-
-        // 下面都是可开关控制器，只上报状态的设备不掺进来。
-        if (IsStatusOnlyDevice(d)) return false;
-        return icon switch
-        {
-            // 灯光：灯具本身 + 插座 / 单路通断器（可当灯用）
-            nameof(DeviceIconKind.Light) => d.IsLightLike || d.CanStandInForLight,
-            // 空调 / 风扇 / 净化器：送风这一类互选
-            nameof(DeviceIconKind.Ac) or nameof(DeviceIconKind.Fan) or nameof(DeviceIconKind.AirPurifier) =>
-                d.IsAc || d.IsFan
-                || (!d.IsWaterDevice && (d.CategoryName.Contains("purifier", StringComparison.OrdinalIgnoreCase)
-                                       || d.Model.Contains("purifier", StringComparison.OrdinalIgnoreCase))),
-            nameof(DeviceIconKind.BathHeater) => d.IsBathHeater,
-            nameof(DeviceIconKind.WaterHeater) => d.IsWaterHeater,
-            nameof(DeviceIconKind.Airer) => d.IsAirer,
-            nameof(DeviceIconKind.Curtain) => d.IsCurtainLike,
-            nameof(DeviceIconKind.Speaker) => d.IsSpeaker,
-            // 插座 / 开关 / 电器 / 电视 / 洗衣机 / 扫地机…：能开关的真机都行
-            _ => d.IsControllable
-        };
-    }
-
-    /// <summary>
-    /// 给某类控制器挑候选设备：按类型归组；已绑的都留着（否则没法解绑）；
-    /// 这类一台都没同步到时退回通用可开关列表，别让下拉空掉。
-    /// </summary>
-    private IReadOnlyList<MijiaDevice> BindableDevicesForController(
-        string icon, IReadOnlyList<string> current)
-    {
-        var catalog = BindableDevices();
-        if (catalog.Count == 0) return catalog;
-
-        var matched = catalog.Where(d => DeviceFitsController(icon, d)).ToList();
-        foreach (var d in catalog)
-            if (!matched.Any(x => string.Equals(x.Did, d.Did, StringComparison.Ordinal))
-                && current.Contains(d.Did, StringComparer.Ordinal))
-                matched.Add(d);
-
-        if (matched.Count > 0) return matched;
-        return catalog.Any(d => d.IsControllable)
-            ? catalog.Where(d => d.IsControllable || current.Contains(d.Did, StringComparer.Ordinal)).ToList()
-            : catalog;
-    }
-
     private MijiaDevice? FindBindableDevice(string did) =>
         BindableDevices().FirstOrDefault(d => string.Equals(d.Did, did, StringComparison.Ordinal));
 
@@ -16358,9 +17151,8 @@ public partial class FloorPlanEditorView : UserControl
 
             var current = dv.BoundDids ?? new List<string>();
 
-            // 候选按这个控制器的类型归组：灯光连插座 / 通断器，空调风扇互选，
-            // 传感器、摄像头这类只上报状态的不列进来；已绑的始终留着，没同步到同类时退回通用列表。
-            var candidates = BindableDevicesForController(dv.Icon, current);
+            // 不按控制器类型筛选设备：账号里的所有真机都可选，房间按设备实际所在房间完整列出
+            var candidates = BindableDevices();
 
             // 复用全局的设备选择弹窗（房间胶囊 + 搜索 + 卡片网格），只切到「多选真机」这一种用法
             var picker = new TargetPickerWindow();

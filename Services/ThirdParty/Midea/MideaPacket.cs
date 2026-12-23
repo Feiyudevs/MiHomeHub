@@ -166,7 +166,9 @@ internal static class MideaV3Packet
     {
         payload = Array.Empty<byte>();
         if (packet.Length < 6 + 2 + 32 || packet[0] != 0x83 || packet[1] != 0x70) return false;
-        if ((packet[5] & 0xF) != TypeEncryptedResponse) return false;
+        var type = packet[5] & 0xF;
+        // 上游接收侧同时接受 0x3（加密响应）与 0x6（加密消息），个别固件回包类型标成 0x6
+        if (type != TypeEncryptedResponse && type != TypeEncryptedRequest) return false;
 
         var length = BinaryPrimitives.ReadUInt16BigEndian(packet[2..4]);
         if (packet.Length < length + 8) return false;

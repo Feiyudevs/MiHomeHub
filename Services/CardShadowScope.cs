@@ -24,10 +24,20 @@ public static class CardShadowScope
     /// <summary>关闭时用空投影，而不是把控件上的 BoxShadow 置空（动态资源替换后仍可回切）。</summary>
     private static readonly BoxShadows None = default;
 
+    /// <summary>当前是否显示卡片投影；设置页、桌面组件外观窗共用这一份状态。</summary>
+    public static bool Current { get; private set; } = true;
+
+    /// <summary>开关变化通知：多处界面同时开着时，另一边的开关跟着回填。</summary>
+    public static event Action<bool>? Changed;
+
     public static void Apply(bool show)
     {
-        if (Application.Current is not { } app) return;
-        app.Resources[Key] = show ? Normal : None;
-        app.Resources[HoverKey] = show ? Hover : None;
+        Current = show;
+        if (Application.Current is { } app)
+        {
+            app.Resources[Key] = show ? Normal : None;
+            app.Resources[HoverKey] = show ? Hover : None;
+        }
+        Changed?.Invoke(show);
     }
 }

@@ -1679,8 +1679,8 @@ export function buildFurniture(
   }
 
   // 棕 / 黑 / 白三档：给这一件家具的实色材质整体换成对应色系（玻璃、屏幕、灯罩、镜子、画保持原样）
-  const tone = f.Tone || 'Gray';
-  if (tone !== 'Gray') applyFurnitureTone(group, mats, tone);
+  const tone = (f.Tone || 'Gray').toLowerCase();
+  if (tone !== 'gray') applyFurnitureTone(group, mats, tone);
 
   // 落地家具加一层柔和接触阴影，让白模也有“坐在地上”的重量感
   if ((f.Z || 0) < 0.02 && f.Kind !== 'Rug') {

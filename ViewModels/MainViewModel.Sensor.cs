@@ -153,7 +153,7 @@ public partial class MainViewModel
         var nowMs = Environment.TickCount64;
         foreach (var d in _allDevices)
         {
-            if (!d.IsOnline || !d.IsEventOnlySensor) continue;
+            if (IsDeletedDevice(d) || !d.IsOnline || !d.IsEventOnlySensor) continue;
             if (!force && _sensorEventPollAt.TryGetValue(d.TargetDid, out var lastAt) && nowMs - lastAt < 20_000)
                 continue;
             _sensorEventPollAt[d.TargetDid] = nowMs;

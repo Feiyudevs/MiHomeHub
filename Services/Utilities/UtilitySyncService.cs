@@ -20,7 +20,7 @@ public sealed class UtilityAccountRuntime
         Account = account;
     }
 
-    public UtilityAccount Account { get; }
+    public UtilityAccount Account { get; internal set; }
     public ProviderSnapshot? Snapshot { get; internal set; }
     public UtilityDataQuality Quality { get; internal set; } = UtilityDataQuality.Unavailable;
     public UtilityAuthState SessionState { get; internal set; } = UtilityAuthState.NeedsReauth;
@@ -55,6 +55,9 @@ public sealed class UtilitySyncService
 
     private static readonly TimeSpan BaseRetry = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MaxRetry = TimeSpan.FromMinutes(30);
+
+    /// <summary>月度账单最多保留 / 回看最近多少个自然年（含当年）。</summary>
+    public const int BillHistoryYears = 5;
 
     public UtilitySyncService(UtilityAccountStore accounts, UtilitySessionStore sessions,
         UtilityProviderRegistry registry, UtilitySnapshotCache? cache = null, Func<DateTimeOffset>? clock = null)
@@ -116,6 +119,25 @@ public sealed class UtilitySyncService
 
         Changed?.Invoke();
         return saved;
+    }
+
+    /// <summary>设置 / 清除户号别名；只改本地配置，不清快照也不动登录态。</summary>
+    public bool SetAccountAlias(string accountId, string? alias)
+    {
+        if (string.IsNullOrWhiteSpace(accountId)) return false;
+        var updated = _accounts.SetAlias(accountId, alias);
+        if (updated is null) return false;
+        var changed = false;
+        lock (_gate)
+        {
+            if (_runtimes.TryGetValue(accountId, out var runtime))
+            {
+                changed = !string.Equals((runtime.Account.Alias ?? "").Trim(), (updated.Alias ?? "").Trim(), StringComparison.Ordinal);
+                runtime.Account = updated;
+            }
+        }
+        if (changed) Changed?.Invoke();
+        return true;
     }
 
     public bool RemoveAccount(string accountId)
@@ -259,6 +281,50 @@ public sealed class UtilitySyncService
         }
     }
 
+    /// <summary>
+    /// 账单翻月跨到本地还没有数据的年份时，按需向供应商补拉该年逐月账单与缴费流水并并回快照。
+    /// 供应商不支持按年补拉、登录态不可用或该年官方也没有数据时返回 false。
+    /// </summary>
+    public async Task<bool> EnsureBillYearAsync(string accountId, int year, CancellationToken ct = default)
+    {
+        var runtime = FindRuntime(accountId);
+        if (runtime is null) return false;
+        if (runtime.Snapshot?.Bills?.Any(b => BillYear(b) == year) == true) return true;
+        if (!_registry.TryFind(runtime.Account.ProviderId, out var provider)
+            || provider is not IUtilityBillHistoryProvider history)
+            return false;
+        var session = _sessions.Get(accountId);
+        if (session is null || session.State is UtilityAuthState.NeedsReauth or UtilityAuthState.Blocked)
+            return false;
+        if (!await runtime.Gate.WaitAsync(0, ct)) return false;
+        try
+        {
+            var data = await history.FetchBillYearAsync(runtime.Account, session, year, ct);
+            var baseSnapshot = runtime.Snapshot;
+            if (baseSnapshot is null) return false;
+            if (data.Bills.Count == 0 && data.Payments.Count == 0) return true;
+            var merged = MergeBillHistory(baseSnapshot,
+                baseSnapshot with { Bills = data.Bills, Payments = data.Payments },
+                _clock().LocalDateTime.Year);
+            runtime.Snapshot = merged;
+            _cache.Set(accountId, merged, runtime.Quality, runtime.LastError);
+            Changed?.Invoke();
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (UtilityProviderException)
+        {
+            return false;
+        }
+        finally
+        {
+            runtime.Gate.Release();
+        }
+    }
+
     public async Task RefreshAllAsync(bool force = true, CancellationToken ct = default)
     {
         foreach (var runtime in Runtimes)
@@ -271,6 +337,21 @@ public sealed class UtilitySyncService
         var saved = _accounts.UpsertManualBill(accountId, bill);
         await RefreshAsync(accountId, force: true, ct);
         return saved;
+    }
+
+    /// <summary>该户号手动标记过已缴费的账期（yyyy-MM → 标记日期）。</summary>
+    public IReadOnlyDictionary<string, DateOnly> GetPaidMarks(string accountId) =>
+        _accounts.GetPaidMarks(accountId);
+
+    /// <summary>
+    /// 手动标记 / 取消某期账单已缴费（在线户号用，官方没返回缴费状态时靠本机记录补上）。
+    /// <paramref name="paidOn"/> 为 null 表示取消标记。
+    /// </summary>
+    public bool SetBillPaidMark(string accountId, string period, DateOnly? paidOn)
+    {
+        if (!_accounts.SetPaidMark(accountId, period, paidOn)) return false;
+        Changed?.Invoke();
+        return true;
     }
 
     public async Task SetManualSummaryAsync(string accountId, double? balance, double? arrears,
@@ -340,6 +421,7 @@ public sealed class UtilitySyncService
         try
         {
             var snapshot = await provider.FetchAsync(account, session, new FetchScope(), ct);
+            snapshot = MergeBillHistory(runtime.Snapshot, snapshot, now.Year);
             snapshot = MergeDailyHistory(runtime.Snapshot, snapshot);
             runtime.Snapshot = snapshot;
             runtime.Quality = provider is ManualUtilityProvider ? UtilityDataQuality.Manual : UtilityDataQuality.Live;
@@ -372,6 +454,47 @@ public sealed class UtilitySyncService
             // 适配器里未预料的异常按临时故障处理，不能把整个同步拖挂
             Fail(runtime, "未知错误：" + ex.Message, now, isAuthFailure: false);
         }
+    }
+
+    /// <summary>
+    /// 月度账单按年合并新旧两份：同 Id 以新抓到的为准，往年补拉回来的账单 / 缴费流水保留，
+    /// 刷新当前年份时不会把已补拉的历史年份冲掉；最多保留最近 <see cref="BillHistoryYears"/> 个自然年。
+    /// </summary>
+    internal static ProviderSnapshot MergeBillHistory(ProviderSnapshot? previous, ProviderSnapshot latest, int currentYear)
+    {
+        if (previous is null) return latest;
+        var minYear = currentYear - (BillHistoryYears - 1);
+        var bills = new Dictionary<string, UtilityBill>(StringComparer.Ordinal);
+        var payments = new Dictionary<string, UtilityPayment>(StringComparer.Ordinal);
+        foreach (var bill in previous.Bills ?? Array.Empty<UtilityBill>())
+            if (BillYear(bill) >= minYear) bills[bill.Id] = bill;
+        foreach (var bill in latest.Bills ?? Array.Empty<UtilityBill>())
+            if (BillYear(bill) >= minYear) bills[bill.Id] = bill;
+        foreach (var payment in previous.Payments ?? Array.Empty<UtilityPayment>())
+            if (PaymentYear(payment) >= minYear) payments[payment.Id] = payment;
+        foreach (var payment in latest.Payments ?? Array.Empty<UtilityPayment>())
+            if (PaymentYear(payment) >= minYear) payments[payment.Id] = payment;
+        return latest with
+        {
+            Bills = bills.Values.OrderByDescending(b => b.Period, StringComparer.Ordinal).ToList(),
+            Payments = payments.Values
+                .OrderByDescending(p => p.PaidOn)
+                .ThenBy(p => p.Id, StringComparer.Ordinal)
+                .ToList(),
+        };
+    }
+
+    private static int BillYear(UtilityBill bill) => ParseYear(bill.Period, 0);
+
+    private static int PaymentYear(UtilityPayment payment) =>
+        ParseYear(payment.Period, payment.PaidOn.Year);
+
+    private static int ParseYear(string? period, int fallback)
+    {
+        var key = CsgUtilityProvider.NormalizePeriod(period);
+        return key.Length >= 4 && int.TryParse(key.AsSpan(0, 4), out var year) && year is >= 2000 and <= 2100
+            ? year
+            : fallback;
     }
 
     /// <summary>

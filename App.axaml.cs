@@ -453,7 +453,8 @@ public partial class App : Application
                 openMainWindow: () => ShowMainWindow(main),
                 openTrayMenu: () => OpenTrayMenuFromHotkey(main),
                 openCameraWall: () => OpenCameraWall(main),
-                openVoicePopup: () => VoicePopupHost.Open(hotkeyVm));
+                openVoicePopup: () => VoicePopupHost.Open(hotkeyVm),
+                openAiChat: () => hotkeyVm.OpenAiChatCommand.Execute(null));
         }
 
         // 托盘消息挂在窗口句柄上，得等窗口真正创建出来

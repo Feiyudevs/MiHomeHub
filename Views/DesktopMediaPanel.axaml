@@ -112,7 +112,7 @@
 
         <!-- 加载骨架的占位块：卡面是半透明玻璃，全局那套深色 SkelBar 压上去会成一块黑板，
              这里改用与控件常驻底同档的主题自适应色（DskSwitchBrush），浅/深两套都读得出。
-             转圈复用全局 Path.SkelSpinner，run 类跟骨架同开关 —— 收起时动画必须一起停，否则合成器满帧空转 -->
+             转圈复用统一的 LoadingSpinner，IsRunning 跟骨架同开关 —— 收起时动画必须一起停，否则合成器满帧空转 -->
         <Style Selector="Border.DskSkelBar">
             <Setter Property="Height" Value="11" />
             <Setter Property="CornerRadius" Value="5" />
@@ -233,10 +233,9 @@
                 <Grid IsHitTestVisible="False">
                     <Border Classes="SkelSpinnerBox" Width="42" Height="42"
                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <Path Classes="SkelSpinner" Width="26" Height="26"
-                          Data="{StaticResource GeoSpinner}"
-                          Classes.run="{Binding IsLoading}"
-                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <controls:LoadingSpinner Size="26" IsRunning="{Binding IsLoading}"
+                                             Stroke="{DynamicResource AccentBrush}"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
             </Panel>
 

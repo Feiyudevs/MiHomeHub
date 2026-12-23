@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using MiHomeHub.Models;
+using MiHomeHub.Services.DeviceState;
 using MiHomeHub.Services.ThirdParty;
 using MiHomeHub.Services.ThirdParty.Roborock;
 using Xunit;
@@ -532,6 +533,27 @@ public sealed class RoborockProtocolTests
     }
 
     [Fact]
+    public void ConnectTimeoutMessageIsReadableInsteadOfRawCanceled()
+    {
+        // .NET 超时只抛「The operation was canceled.」，展示给用户前要翻成看得懂的话
+        var text = RoborockLocalClient.DescribeConnectError("192.168.31.234", 58867, new OperationCanceledException());
+
+        Assert.Contains("192.168.31.234:58867", text);
+        Assert.Contains("无响应", text);
+        Assert.DoesNotContain("canceled", text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void RefusedConnectionTellsPortIsClosedOrAddressReused()
+    {
+        var text = RoborockLocalClient.DescribeConnectError("192.168.31.234", 58867,
+            new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused));
+
+        Assert.Contains("192.168.31.234:58867", text);
+        Assert.Contains("拒绝连接", text);
+    }
+
+    [Fact]
     public void ClientIdIsAlwaysSixteenChars()
     {
         // 回归：旧实现先 Base64 再删 + / =，长度会缩水，静态字段初始化直接抛异常
@@ -579,6 +601,196 @@ public sealed class RoborockProtocolTests
         Assert.Equal("roborock.vacuum.a134", device.Model);
         Assert.Equal("1.0", device.Pv);
         Assert.True(device.Online);
+    }
+
+    [Fact]
+    public void ParsesWetDryVacCategoryFromProducts()
+    {
+        var result = JsonNode.Parse("""
+        {
+          "products": [ { "id": "p1", "model": "roborock.wetdryvac.a157", "category": "roborock.wetdryvac" } ],
+          "devices": [ {
+            "duid": "DUID-A30",
+            "name": "A30 Pro 3.0",
+            "localKey": "0123456789abcdef",
+            "productId": "p1",
+            "pv": "A01",
+            "online": true,
+            "deviceStatus": { "201": 3, "209": 88, "216": 0 }
+          } ]
+        }
+        """)!.AsObject();
+
+        var device = Assert.Single(RoborockCloudClient.ParseDevices(result));
+
+        Assert.Equal(RoborockCategories.WetDryVacuum, device.Category);
+        Assert.Equal("roborock.wetdryvac.a157", device.Model);
+        Assert.Equal("A01", device.Pv);
+        Assert.Equal(88, (int)device.Status!["209"]!);
+    }
+
+    [Fact]
+    public void InfersWetDryVacFromModelPrefixWhenProductCategoryIsMissing()
+    {
+        // 老接口的 products[] 没有 category：靠型号前缀 roborock.wetdryvac. 认，不能落回扫地机
+        var result = JsonNode.Parse("""
+        {
+          "products": [ { "id": "p1", "model": "roborock.wetdryvac.a154" } ],
+          "devices": [ { "duid": "D1", "localKey": "0123456789abcdef", "productId": "p1", "pv": "A01", "online": true } ]
+        }
+        """)!.AsObject();
+
+        var device = Assert.Single(RoborockCloudClient.ParseDevices(result));
+
+        Assert.Equal(RoborockCategories.WetDryVacuum, device.Category);
+        Assert.True(RoborockCategories.IsWetDryVac(device.Category, device.Model));
+        Assert.False(RoborockCategories.IsWetDryVac(RoborockCategories.Vacuum, "roborock.vacuum.a134"));
+    }
+
+    [Fact]
+    public void ProjectsFloorWasherWithStatusPanelAndBattery()
+    {
+        var device = new ThirdPartyDevice
+        {
+            Brand = "roborock",
+            Id = "DUID-A30",
+            Name = "",
+            Model = "wetdryvac.a157",
+            Category = RoborockCategories.FloorWasher,
+        };
+
+        var projected = ThirdPartyProjection.Create(device, "home-1");
+
+        Assert.Equal("石头洗地机", projected.Name);
+        Assert.Equal("mopping-machine", projected.CategoryName);
+        Assert.Equal(ThirdPartyProjection.RoborockFloorWasherSpecType, projected.SpecType);
+        Assert.True(projected.IsMoppingMachine);
+        Assert.True(projected.HasAppliancePanel);
+        Assert.False(projected.IsVacuum);               // 不套扫地机的本地协议面板
+        Assert.False(projected.HasVacuumPanel);
+        Assert.False(projected.IsAppliance);
+        Assert.False(projected.CanStartPause);         // 只读状态，不给启动 / 暂停
+        Assert.False(projected.HasPower);
+        Assert.Equal("电量 —", projected.MoppingMachineBatteryText);
+
+        var battery = Assert.Single(projected.Consumables);
+        Assert.True(battery.IsBattery);
+        Assert.Equal(ThirdPartyProjection.VacuumBatterySiid, battery.Siid);
+        Assert.Equal(ThirdPartyProjection.VacuumBatteryPiid, battery.Piid);
+    }
+
+    [Fact]
+    public void FloorWasherPollsThroughBatteryKeyLikeVacuum()
+    {
+        var device = new ThirdPartyDevice
+        {
+            Brand = "roborock",
+            Id = "DUID-A30",
+            Name = "石头 A30 Pro 3.0",
+            Model = "wetdryvac.a157",
+            Category = RoborockCategories.FloorWasher,
+        };
+        var projected = ThirdPartyProjection.Create(device, "home-1");
+
+        var query = DeviceStateReader.BuildQuery(new[] { projected }, drawerDevice: null, includeMetrics: false, now: 1000);
+
+        var key = Assert.Single(query);
+        Assert.Equal("roborock:DUID-A30", key.Did);
+        Assert.Equal(ThirdPartyProjection.VacuumBatterySiid, key.Siid);
+        Assert.Equal(ThirdPartyProjection.VacuumBatteryPiid, key.Piid);
+    }
+
+    [Fact]
+    public void ParsesDyadCloudStatusAndBattery()
+    {
+        var snapshot = RoborockDyadStatus.FromCloudStatus(
+            JsonNode.Parse("""{ "201": 4, "209": 76, "216": 0 }""")!.AsObject());
+
+        Assert.True(snapshot.Online);
+        Assert.True(snapshot.Running);
+        Assert.Equal("自清洁中", snapshot.Status);
+        Assert.Equal(76, snapshot.BatteryPercent);
+        Assert.Equal(4, snapshot.Raw["dp201"]);
+    }
+
+    [Theory]
+    [InlineData(1, "洗地中", true)]
+    [InlineData(3, "充电中", false)]
+    [InlineData(6, "深度自清洁中", true)]
+    [InlineData(9, "烘干中", true)]
+    [InlineData(13, "自清洁暂停", false)]
+    [InlineData(15, "洗烘中", true)]
+    [InlineData(99, "未知状态", false)]
+    public void MapsDyadStateNames(int state, string expected, bool running)
+    {
+        var snapshot = RoborockDyadStatus.FromCloudStatus(new JsonObject { ["201"] = state, ["209"] = 100 });
+
+        Assert.Equal(expected, snapshot.Status);
+        Assert.Equal(running, snapshot.Running);
+    }
+
+    [Fact]
+    public void DyadFaultWinsOverStateName()
+    {
+        var snapshot = RoborockDyadStatus.FromCloudStatus(new JsonObject { ["201"] = 2, ["216"] = 20002 });
+
+        Assert.Equal("故障：清水箱缺水，请加水", snapshot.Status);
+        Assert.False(snapshot.Running);
+    }
+
+    [Fact]
+    public void DyadOfflineDeviceReportsOffline()
+    {
+        var snapshot = RoborockDyadStatus.FromCloudStatus(
+            new JsonObject { ["201"] = 2, ["209"] = 80 }, online: false);
+
+        Assert.False(snapshot.Online);
+        Assert.Null(snapshot.Status);
+    }
+
+    [Theory]
+    [InlineData("robot.vacuum.cleaner", "roborock.vacuum.a134", "vacuum", true)]
+    [InlineData("roborock.wetdryvac", "roborock.wetdryvac.a157", "mopping-machine", true)]
+    [InlineData("roborock.wm", "roborock.wm.a1", "washing-machine", false)]
+    [InlineData("roborock.mower", "roborock.mower.a1", "mower", false)]
+    [InlineData("", "roborock.wm.a1", "washing-machine", false)]
+    [InlineData("roborock.something", "roborock.something.x", "roborock-device", false)]
+    public void RecognizesRoborockCategorySemantics(string cloudCategory, string model, string expected, bool supported)
+    {
+        Assert.Equal(expected, RoborockCategories.Semantic(cloudCategory, model));
+        Assert.Equal(supported, RoborockCategories.IsSupported(cloudCategory, model));
+    }
+
+    [Theory]
+    [InlineData("washing-machine", "石头洗衣机")]
+    [InlineData("mower", "石头割草机")]
+    public void ProjectsIdentificationOnlyRoborockDevicesWithoutVacuumPanel(string category, string expectedName)
+    {
+        var device = new ThirdPartyDevice
+        {
+            Brand = "roborock",
+            Id = "DUID-IDONLY",
+            Name = "",
+            Model = "",
+            Category = category,
+        };
+
+        var projected = ThirdPartyProjection.Create(device, "home-1");
+
+        Assert.Equal(expectedName, projected.Name);
+        Assert.Equal(category, projected.CategoryName);
+        Assert.False(projected.IsVacuum);
+        Assert.False(projected.HasVacuumPanel);
+        Assert.False(projected.HasPower);
+        Assert.Empty(projected.Consumables);
+        Assert.Contains($"device:{category}", projected.SpecType);
+    }
+
+    [Fact]
+    public void BrandNameUsesFloorWasherFallbackForWetDryVac()
+    {
+        Assert.Equal("石头洗地机", RoborockProvider.BrandName("", wetDry: true));
+        Assert.Equal("石头 A30 Pro 3.0", RoborockProvider.BrandName("A30 Pro 3.0", wetDry: true));
     }
 
     private static int ReadInt(byte[] data, int offset) =>

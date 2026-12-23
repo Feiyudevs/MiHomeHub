@@ -68,6 +68,12 @@ public static class ImagePresets
     public const string Grsai = "grsai";
     public const string Custom = "custom";
 
+    /// <summary>默认绘图服务商：全新配置默认用 OpenAI，模型取清单第一位（最新的 GPT-2.6 Sunburst）。</summary>
+    public const string DefaultKey = OpenAi;
+
+    /// <summary>默认服务商在配置库里的 id（预设固定 <c>p:预设名</c>）。</summary>
+    public const string DefaultProviderId = "p:" + DefaultKey;
+
     /// <summary>预设顺序即设置页的展示顺序：国内常用在前，自定义兜底。</summary>
     /// <remarks>2026-12 更新：Seedream 5.5 / Wan 2.7 / FLUX.2 / GPT-Image 2.6，旧的 3.0、DALL·E 3 已经下线。</remarks>
     public static IReadOnlyList<ImagePresetInfo> All { get; } =

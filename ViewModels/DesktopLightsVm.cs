@@ -58,6 +58,8 @@ public partial class DesktopLightsVm : DesktopZoneVm, IDeviceCardHost
 
     public ICommand? HideCardCommand => null;
 
+    public ICommand? RemoveCardCommand => null;
+
     public ICommand? EditCardInfoCommand => null;
 
     public override bool ShowCount => true;

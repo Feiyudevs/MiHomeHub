@@ -21,6 +21,12 @@
              少了这一份，弹窗里的分段按钮会退回 Fluent 默认外观，和侧边栏对不上 -->
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
     </Window.Styles>
+    <Window.Resources>
+        <!-- 窗口本身透明：遮罩透明化，只留卡片，四周留白给投影。
+             挂在 Window 上而不是单个弹窗上：这扇窗里叠着设备详情和编辑信息两张弹窗，
+             写在弹窗自己身上时编辑弹窗还会铺一层方角黑遮罩，四个角露在圆角卡片外成了暗影 -->
+        <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
+    </Window.Resources>
 
     <Grid>
         <ctl:DialogPopup CardWidth="456" CardMaxHeight="716"
@@ -42,10 +48,6 @@
                     </StackPanel>
                 </Button>
             </ctl:DialogPopup.HeaderActions>
-            <ctl:DialogPopup.Resources>
-                <!-- 窗口本身透明：遮罩透明化，只留卡片，四周留白给投影 -->
-                <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
-            </ctl:DialogPopup.Resources>
             <views:DeviceDetailView />
         </ctl:DialogPopup>
         <!-- 名称 / 房间 / 图标编辑弹窗：与抽屉共用一份，盖在分区弹窗上面 -->

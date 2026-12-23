@@ -1549,59 +1549,13 @@
             <Setter Property="CornerRadius" Value="20"/>
             <Setter Property="Background" Value="{DynamicResource SkelBarBrush}"/>
         </Style>
-        <!-- 骨架转圈：一枚半环居中匀速转，外面垫一块圆角小底托。
-             底托与半环在 Grid 里同层居中，旋转只作用在半环上，中心对准底托中心。 -->
+        <!-- 骨架转圈底托：半环统一用 ctl:LoadingSpinner，绕自身中心旋转，不再用 Path + RotateTransform 手工摆 -->
         <Style Selector="Border.SkelSpinnerBox">
             <Setter Property="IsHitTestVisible" Value="False"/>
             <Setter Property="CornerRadius" Value="12"/>
             <Setter Property="Background" Value="{DynamicResource SkelBarBrush}"/>
             <Setter Property="Opacity" Value="0.14"/>
             <Setter Property="Padding" Value="0"/>
-        </Style>
-        <Style Selector="Path.SkelSpinner">
-            <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
-            <Setter Property="IsHitTestVisible" Value="False"/>
-            <Setter Property="Stroke" Value="{DynamicResource AccentBrush}"/>
-            <Setter Property="StrokeThickness" Value="2"/>
-            <Setter Property="StrokeLineCap" Value="Round"/>
-            <Setter Property="Data" Value="{StaticResource GeoSpinner}"/>
-            <Setter Property="RenderTransform">
-                <RotateTransform Angle="0"/>
-            </Setter>
-        </Style>
-        <!-- 动画只在骨架真的显示时挂上：Avalonia 的 Style.Animations 不看 IsVisible，
-             无限动画一旦常驻，合成器就按刷新率满帧重绘整棵树（空转掉一个核 + 常驻 GPU 占用）。 -->
-        <Style Selector="Path.SkelSpinner.run">
-            <Style.Animations>
-                <Animation Duration="0:0:1" IterationCount="Infinite" Easing="LinearEasing">
-                    <KeyFrame Cue="0%">
-                        <Setter Property="RotateTransform.Angle" Value="0"/>
-                    </KeyFrame>
-                    <KeyFrame Cue="100%">
-                        <Setter Property="RotateTransform.Angle" Value="360"/>
-                    </KeyFrame>
-                </Animation>
-            </Style.Animations>
-        </Style>
-        <!-- 旋转指示器：绕自身中心匀速转，尺寸/描边色由使用方给。
-             原点必须写百分号：Avalonia 把 "0.5,0.5" 解析成绝对 0.5px，等于绕左上角转，整条弧会被带着甩。 -->
-        <Style Selector="Path.Spinner">
-            <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
-            <Setter Property="RenderTransform">
-                <RotateTransform Angle="0"/>
-            </Setter>
-        </Style>
-        <Style Selector="Path.Spinner.run">
-            <Style.Animations>
-                <Animation Duration="0:0:0.9" IterationCount="Infinite" Easing="LinearEasing">
-                    <KeyFrame Cue="0%">
-                        <Setter Property="RotateTransform.Angle" Value="0"/>
-                    </KeyFrame>
-                    <KeyFrame Cue="100%">
-                        <Setter Property="RotateTransform.Angle" Value="360"/>
-                    </KeyFrame>
-                </Animation>
-            </Style.Animations>
         </Style>
         <!-- 设备状态文本：默认灰，开启绿，离线琥珀（warn 在后，优先生效） -->
         <Style Selector="TextBlock.DevStatus">
@@ -2439,8 +2393,8 @@
 
         <!-- 设备选择行：点一下弹「选择设备」窗，样式与下拉触发器同族（底色 + 描边 + 右箭头） -->
         <Style Selector="Button.DevPick">
-            <Setter Property="Height" Value="40" />
-            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="MinHeight" Value="40" />
+            <Setter Property="Padding" Value="12,6" />
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
@@ -2456,7 +2410,7 @@
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Padding" Value="12,6" />
         </Style>
         <Style Selector="Button.DevPick:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
@@ -3007,4 +2961,15 @@
                 </ControlTemplate>
             </Setter>
         </Style>
+<!-- 监控画面舞台：没出画面时铺主题底（毛玻璃下自动换成淡玻璃，对齐桌面监控卡）；
+         真出画面才铺黑（.play），上下 / 左右留边融进黑色 -->
+    <Style Selector="Border.CamStage">
+        <Setter Property="Background" Value="{DynamicResource CamStageBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource CamStageLineBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.CamStage.play">
+        <Setter Property="Background" Value="#05060A" />
+        <Setter Property="BorderBrush" Value="#1FFFFFFF" />
+    </Style>
 </Styles>

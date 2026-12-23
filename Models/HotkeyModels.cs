@@ -14,7 +14,7 @@ public enum HotkeyTargetType
     Scene = 1,
     Automation = 2,
 
-    /// <summary>内置系统入口：主界面 / 托盘菜单 / 监控大屏 / 小爱同学，不依赖米家登录态。</summary>
+    /// <summary>内置系统入口：主界面 / 托盘菜单 / 监控大屏 / 小爱同学 / 小爱管家，不依赖米家登录态。</summary>
     System = 3,
 }
 
@@ -180,7 +180,7 @@ public sealed class HotkeyTarget
 
 /// <summary>
 /// 快捷键可绑定的内置系统入口。入口是本机窗口 / 弹层，不依赖米家登录态；
-/// 这里只提供候选，**不预置任何默认组合键**，由用户自己录制。
+/// 每个入口带一组默认组合键，首次启动就能直接用，用户仍可在快捷键页改键或停用。
 /// </summary>
 public static class HotkeySystemEntries
 {
@@ -188,16 +188,20 @@ public static class HotkeySystemEntries
     public const string TrayMenu = "system-tray-menu";
     public const string CameraWall = "system-camera-wall";
     public const string XiaoAi = "system-xiaoai";
+    public const string AiChat = "system-ai-chat";
 
     /// <summary>一个入口：id 落盘，Name 进列表，IconKey 指到 Icons.axaml 的几何资源。</summary>
     public sealed class Entry
     {
-        public Entry(string id, string name, string detail, string iconKey)
+        public Entry(string id, string name, string detail, string iconKey,
+            HotkeyModifier defaultModifiers, int defaultVirtualKey)
         {
             Id = id;
             Name = name;
             Detail = detail;
             IconKey = iconKey;
+            DefaultModifiers = defaultModifiers;
+            DefaultVirtualKey = defaultVirtualKey;
         }
 
         public string Id { get; }
@@ -206,17 +210,29 @@ public static class HotkeySystemEntries
         /// <summary>选择弹窗 / 步骤卡上的一句说明。</summary>
         public string Detail { get; }
 
-        /// <summary>Icons.axaml 里的资源键（GeoHome / GeoTray / GeoCamera / GeoSpeaker）。</summary>
+        /// <summary>Icons.axaml 里的资源键（GeoHome / GeoTray / GeoCamera / GeoSpeaker / GeoSparkle）。</summary>
         public string IconKey { get; }
+
+        /// <summary>默认组合键的修饰键（Ctrl + Alt + Shift），Ctrl / Alt 不加用不到的 Win 以免和系统热键打架。</summary>
+        public HotkeyModifier DefaultModifiers { get; }
+
+        /// <summary>默认组合键的主键（Win32 虚拟键码）。</summary>
+        public int DefaultVirtualKey { get; }
     }
 
     /// <summary>顺序即选择弹窗里「系统」组的排列顺序。</summary>
     public static IReadOnlyList<Entry> All { get; } = new List<Entry>
     {
-        new(MainWindow, "主界面", "打开米家控制中心主窗口", "GeoHome"),
-        new(TrayMenu, "托盘菜单", "在鼠标位置弹出托盘菜单", "GeoTray"),
-        new(CameraWall, "监控大屏", "打开摄像头监控大屏", "GeoCamera"),
-        new(XiaoAi, "小爱同学", "弹出小爱语音指令窗", "GeoSpeaker"),
+        new(MainWindow, "主界面", "打开米家控制中心主窗口", "GeoHome",
+            HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x4D),
+        new(TrayMenu, "托盘菜单", "在鼠标位置弹出托盘菜单", "GeoTray",
+            HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x54),
+        new(CameraWall, "监控大屏", "打开摄像头监控大屏", "GeoCamera",
+            HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x43),
+        new(XiaoAi, "小爱同学", "弹出小爱语音指令窗", "GeoSpeaker",
+            HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x41),
+        new(AiChat, "小爱管家", "打开 AI 小爱管家对话窗", "GeoSparkle",
+            HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x4B),
     };
 
     public static Entry? Find(string? id)

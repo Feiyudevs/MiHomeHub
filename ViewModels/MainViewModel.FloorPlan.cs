@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.ViewModels;
 
@@ -218,9 +219,10 @@ public partial class MainViewModel
     {
         if (!_lightStateKnown) return Array.Empty<string>();
         var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var d in _allDevices)
+        // 与侧栏房间灯泡同一口径：按上屏卡算，拆出去的按键归到它自己选的房间
+        foreach (var d in _cardDevices)
         {
-            if (!d.IsOnline || string.IsNullOrEmpty(d.RoomName)) continue;
+            if (!d.IsOnline || d.IsHidden || string.IsNullOrEmpty(d.RoomName)) continue;
             if (d.LitLightUnits <= 0) continue;
             names.Add(d.RoomName);
         }
@@ -814,6 +816,8 @@ public partial class MainViewModel
         foreach (var d in ResolvePlanDevices(dids))
         {
             if (!d.IsOnline) continue;
+            // 第三方设备的规格 / 控制参数 / 状态都由本机品牌客户端维护，云端的规格与空调回读对它们只会拿到空
+            if (ThirdPartyHub.Instance.Handles(d.Did)) continue;
             try
             {
                 if (d.Spec == null)

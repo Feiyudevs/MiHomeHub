@@ -105,7 +105,7 @@ public partial class CameraViewpointsVm : ObservableObject
         ShowStatus("正在读取当前角度…");
         try
         {
-            var (pos, error) = await CameraGo2Rtc.ReadPtzPositionAsync(did, 900).ConfigureAwait(true);
+            var (pos, error) = await CameraGo2Rtc.ReadPtzPositionAsync(_ptz.Source, 900).ConfigureAwait(true);
             if (did != _did) return;
             if (pos == null)
             {
@@ -174,7 +174,7 @@ public partial class CameraViewpointsVm : ObservableObject
 
         try
         {
-            var error = await CameraPtzAim.MoveToAsync(did, item.Angle, item.Elevation, (angle, elevation) =>
+            var error = await CameraPtzAim.MoveToAsync(_ptz.Source, item.Angle, item.Elevation, (angle, elevation) =>
             {
                 Dispatcher.UIThread.Post(() =>
                 {

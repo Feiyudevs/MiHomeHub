@@ -53,6 +53,20 @@
         <Style Selector="controls|OptionPicker.wide Button.PickBtn">
             <Setter Property="HorizontalAlignment" Value="Stretch" />
         </Style>
+        <!-- ======== 无底档（Bare = True）：触发器自己不画底与描边，融进外部的分组胶囊 ========
+             高度与外框一致（32），悬停覆盖层仍是整枚胶囊形，和外框的 17 圆角同心 -->
+        <Style Selector="Button.PickBtn.bare">
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+        <Style Selector="Button.PickBtn.bare /template/ Border#Bd">
+            <Setter Property="CornerRadius" Value="16" />
+        </Style>
+        <Style Selector="Button.PickBtn.bare /template/ Border#Hov">
+            <Setter Property="CornerRadius" Value="16" />
+        </Style>
         <!-- ======== 小号档（Compact = True）：压成小胶囊，嵌在信息卡角上不抢主视觉 ========
              这里的类挂在内部元素上（触发器 / 浮层），不用「OptionPicker.compact」这种以自身打头的
              选择器——控件自己的 Styles 只覆盖子树，选择器根写自身类型是匹配不到的。 -->
@@ -60,6 +74,18 @@
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Height" Value="24" />
             <Setter Property="Padding" Value="8,0,6,0" />
+        </Style>
+        <!-- 底栏里的模型下拉（Tight）：高度 / 圆角对齐同排的 BarTrack / BarBtn（30 高、15 圆角），
+             描边用同一档 PickLineBrush；原来按标准档 32 高 + 16 圆角塞进 30 高宿主里上下会被裁掉 -->
+        <Style Selector="Button.PickBtn.bar">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
+        </Style>
+        <Style Selector="Button.PickBtn.bar /template/ Border#Bd">
+            <Setter Property="CornerRadius" Value="15" />
+        </Style>
+        <Style Selector="Button.PickBtn.bar /template/ Border#Hov">
+            <Setter Property="CornerRadius" Value="14" />
         </Style>
         <Style Selector="Button.PickBtn.mini TextBlock.Cur">
             <Setter Property="FontSize" Value="10.5" />

@@ -481,9 +481,23 @@
                                    Foreground="{DynamicResource Text2Brush}"
                                    HorizontalAlignment="Center" />
                         <Border Classes="WarnHint weak" Padding="10,5" HorizontalAlignment="Center">
-                            <TextBlock Text="确认已插卡并开启录制；回看和手机 App 不能同时占用"
+                            <TextBlock Text="确认已插卡并开启录制；读不到时点刷新再试，回看时别让手机 App 占用"
                                        LineHeight="16" TextWrapping="Wrap" MaxWidth="200" TextAlignment="Center" />
                         </Border>
+                        <Button Classes="SegBtn" Content="刷新" Height="26" Padding="12,0"
+                                HorizontalAlignment="Center"
+                                ToolTip.Tip="重新读取 SD 卡录像"
+                                Command="{Binding RefreshCommand}" />
+                    </StackPanel>
+
+                    <StackPanel IsVisible="{Binding IsFailed}" Spacing="10" MaxWidth="240"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding ErrorText}" FontSize="11.5"
+                                   Foreground="{DynamicResource Text3Brush}"
+                                   TextWrapping="Wrap" TextAlignment="Center" />
+                        <Button Classes="SegBtn" Content="重试" Height="26" Padding="12,0"
+                                HorizontalAlignment="Center"
+                                Command="{Binding RefreshCommand}" />
                     </StackPanel>
                 </Panel>
             </Grid>
@@ -492,8 +506,7 @@
         <!-- 右：画面 + 日期 + 时间轴 + 控制 -->
         <Grid Grid.Column="1" RowDefinitions="*,Auto,Auto,Auto" RowSpacing="8">
             <Border CornerRadius="16" ClipToBounds="True"
-                    Background="{DynamicResource CamStageBrush}"
-                    BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1">
+                    Classes="CamStage" Classes.play="{Binding HasVideo}">
                 <Panel>
                     <ctl:CameraFrameView Frame="{Binding Frame}"
                                          FrameVersion="{Binding FrameVersion}"
@@ -656,8 +669,8 @@
 
                 <Button Grid.Column="2" Classes="CtrlIc" HorizontalAlignment="Left"
                         Command="{Binding ToggleSoundCommand}"
-                        IsEnabled="{Binding CameraSoundAvailable}"
-                        ToolTip.Tip="{Binding CameraSoundLabel}">
+                        IsEnabled="{Binding CanToggleSound}"
+                        ToolTip.Tip="声音开关">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Panel Width="13" Height="11" VerticalAlignment="Center"
                                Classes="SndIc"

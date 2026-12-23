@@ -173,7 +173,7 @@
             <StackPanel Spacing="6">
                 <TextBlock Classes="SecLabel" Text="① 方式" />
                 <Border Classes="ModeTrack">
-                    <Grid ColumnDefinitions="Auto,Auto,Auto" ColumnSpacing="3">
+                    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="3">
                         <Button Classes="ModeSeg" Classes.is-on="{Binding IsClockMode}"
                                 Content="定时"
                                 Command="{Binding SetModeCommand}" CommandParameter="clock" />
@@ -183,6 +183,9 @@
                         <Button Grid.Column="2" Classes="ModeSeg" Classes.is-on="{Binding IsIntervalMode}"
                                 Content="循环"
                                 Command="{Binding SetModeCommand}" CommandParameter="interval" />
+                        <Button Grid.Column="3" Classes="ModeSeg" Classes.is-on="{Binding IsConditionMode}"
+                                Content="联动"
+                                Command="{Binding SetModeCommand}" CommandParameter="condition" />
                     </Grid>
                 </Border>
             </StackPanel>
@@ -278,6 +281,48 @@
                                       Options="{Binding UnitOptions}"
                                       SelectedValue="{Binding SelectedIntervalUnitValue, Mode=TwoWay}" />
                 </StackPanel>
+            </StackPanel>
+
+            <!-- ② 联动：设备 → 属性 → 条件，条件满足时由本机直接执行动作 -->
+            <StackPanel Spacing="8" IsVisible="{Binding IsConditionMode}">
+                <TextBlock Classes="SecLabel" Text="{Binding ModeStepLabel}" />
+                <StackPanel Spacing="6">
+                    <TextBlock Classes="SecLabel" Text="触发设备" />
+                    <Button Classes="DevPick" Click="OnPickTriggerDeviceClick"
+                            ToolTip.Tip="从设备列表里选一台要被监听的设备">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="{Binding TriggerDeviceLabel}" FontSize="13"
+                                       VerticalAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <Path Grid.Column="1" Width="12" Height="12" Stretch="Uniform"
+                                  StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                  VerticalAlignment="Center" Margin="8,0,0,0"
+                                  Stroke="{DynamicResource Text3Brush}"
+                                  Data="{StaticResource GeoArrow}" />
+                        </Grid>
+                    </Button>
+                </StackPanel>
+                <StackPanel Spacing="6" IsEnabled="{Binding HasTriggerCapabilities}">
+                    <TextBlock Classes="SecLabel" Text="监听的属性" />
+                    <ctl:OptionPicker Classes="wide" MetaStrong="True"
+                                      Options="{Binding TriggerCapabilityOptions}"
+                                      SelectedValue="{Binding SelectedTriggerCapabilityKey, Mode=TwoWay}" />
+                </StackPanel>
+                <StackPanel Spacing="6" IsVisible="{Binding IsConditionMode}">
+                    <TextBlock Classes="SecLabel" Text="条件" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <ctl:OptionPicker Width="120"
+                                          Options="{Binding TriggerOpOptions}"
+                                          SelectedValue="{Binding SelectedTriggerOp, Mode=TwoWay}" />
+                        <ctl:NumberStepper IsVisible="{Binding ShowTriggerNumEditor}"
+                                           Value="{Binding TriggerNumValue, Mode=TwoWay}" />
+                        <TextBox IsVisible="{Binding ShowTriggerTextEditor}" Height="32" Width="180"
+                                 Text="{Binding TriggerTextValue, Mode=TwoWay}"
+                                 Watermark="要比对的文字" />
+                    </StackPanel>
+                </StackPanel>
+                <TextBlock Text="{Binding TriggerHint}" FontSize="11" TextWrapping="Wrap"
+                           Foreground="{DynamicResource Text3Brush}" />
             </StackPanel>
 
             <!-- 保存后的排期预览 -->
@@ -385,7 +430,7 @@
                                         ToolTip.Tip="从设备列表里选一台">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{Binding SelectedDeviceLabel}" FontSize="13"
-                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" TextWrapping="Wrap"
                                                    Foreground="{DynamicResource TextBrush}" />
                                         <Path Grid.Column="1" Width="12" Height="12" Stretch="Uniform"
                                               StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
@@ -474,7 +519,7 @@
                     <Path Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Top" Margin="0,1,0,0"
                           StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
                           Data="{StaticResource GeoClock}" />
-                    <TextBlock Text="定时任务只在本软件运行时有效（收进托盘也算运行）：软件退出或电脑休眠后，到点不会执行"
+                    <TextBlock Text="{Binding RuntimeHintText}"
                                TextWrapping="Wrap" MaxWidth="400" />
                 </StackPanel>
             </Border>

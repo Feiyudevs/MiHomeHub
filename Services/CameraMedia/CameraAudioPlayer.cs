@@ -17,10 +17,12 @@ namespace MiHomeHub.Services.CameraMedia;
 /// </summary>
 public sealed class CameraAudioPlayer : IDisposable
 {
+    private readonly object _gate = new();
     private readonly CameraWaveProvider? _buffer;
-    private readonly WaveOutEvent? _output;
+    private WaveOutEvent? _output;
     private readonly MacAudioOutput? _mac;
     private bool _muted;
+    private bool _disposed;
 
     public CameraAudioPlayer()
     {
@@ -31,17 +33,63 @@ public sealed class CameraAudioPlayer : IDisposable
         }
 
         _buffer = new CameraWaveProvider(capacityMs: 700, maxBufferedMs: 220);
+        _output = OpenOutput();
+    }
+
+    /// <summary>
+    /// 建一个波形输出并开播。输出设备被拔掉 / 切换时系统会把播放停掉，
+    /// 这时重建一个接着播，不然声音会一直断着，只能手动关了再开。
+    /// </summary>
+    private WaveOutEvent? OpenOutput()
+    {
         try
         {
             // 延迟压低一点：监控声音和音箱在同一个房间时，延迟越大「回声感」越重
-            _output = new WaveOutEvent { DesiredLatency = 100, NumberOfBuffers = 2 };
-            _output.Init(_buffer);
-            _output.Play();
+            var output = new WaveOutEvent { DesiredLatency = 100, NumberOfBuffers = 2 };
+            output.PlaybackStopped += OnPlaybackStopped;
+            output.Init(_buffer!);
+            output.Play();
+            return output;
         }
         catch
         {
             // 没有可用的输出设备时先不出声，画面照常
+            return null;
+        }
+    }
+
+    private void OnPlaybackStopped(object? sender, StoppedEventArgs e)
+    {
+        WaveOutEvent? dead;
+        lock (_gate)
+        {
+            if (_disposed || _muted || !ReferenceEquals(sender, _output)) return;
+            dead = _output;
             _output = null;
+        }
+        // 不能在这条播放线程上释放自己：交给后台收掉旧输出，再重建一个继续播
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { dead?.Dispose(); } catch { /* 已停 */ }
+            try { System.Threading.Tasks.Task.Delay(300).GetAwaiter().GetResult(); } catch { /* 忽略 */ }
+            RecoverOutput();
+        });
+    }
+
+    private void RecoverOutput()
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            if (attempt > 0)
+            {
+                try { System.Threading.Tasks.Task.Delay(500 * attempt).GetAwaiter().GetResult(); } catch { /* 等不到也接着试 */ }
+            }
+            lock (_gate)
+            {
+                if (_disposed || _muted || _output != null) return;
+                _output = OpenOutput();
+                if (_output != null) return;
+            }
         }
     }
 
@@ -55,24 +103,31 @@ public sealed class CameraAudioPlayer : IDisposable
         get => _muted;
         set
         {
-            if (_muted == value) return;
-            _muted = value;
-
             if (_mac != null)
             {
+                if (_muted == value) return;
+                _muted = value;
                 _mac.Muted = value;
                 return;
             }
 
-            if (_output == null) return;
-            try
+            lock (_gate)
             {
-                if (_muted) _output.Pause();
-                else _output.Play();
-            }
-            catch
-            {
-                // 设备中途被拔掉，忽略
+                if (_muted == value) return;
+                _muted = value;
+                if (_disposed) return;
+                try
+                {
+                    if (_muted) _output?.Pause();
+                    else if (_output != null) _output.Play();
+                    else _output = OpenOutput();
+                }
+                catch
+                {
+                    // 设备中途被拔掉：旧输出已经不可用，下一次出声或恢复时重建
+                    try { _output?.Dispose(); } catch { /* 已停 */ }
+                    _output = null;
+                }
             }
         }
     }
@@ -91,8 +146,16 @@ public sealed class CameraAudioPlayer : IDisposable
     public void Dispose()
     {
         _mac?.Dispose();
-        try { _output?.Stop(); } catch { }
-        try { _output?.Dispose(); } catch { }
+        WaveOutEvent? output;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            output = _output;
+            _output = null;
+        }
+        try { output?.Stop(); } catch { /* 已停 */ }
+        try { output?.Dispose(); } catch { /* 已释放 */ }
     }
 }
 

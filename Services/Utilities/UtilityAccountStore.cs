@@ -16,6 +16,8 @@ public sealed class ManualUtilityData
     public double? Balance { get; set; }
     public double? Arrears { get; set; }
     public List<UtilityBill> Bills { get; set; } = new();
+    /// <summary>在线户号手动标记已缴费的账期（yyyy-MM → 标记日期）；官方刷新没返回缴费状态时靠它记住。</summary>
+    public Dictionary<string, DateOnly> PaidPeriods { get; set; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -93,6 +95,23 @@ public sealed class UtilityAccountStore
         }
     }
 
+    /// <summary>设置或清除户号别名（只改本机账户配置，不动凭据）。</summary>
+    public UtilityAccount? SetAlias(string id, string? alias)
+    {
+        lock (_gate)
+        {
+            var existing = _state.Accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+            if (existing is null) return null;
+            var value = (alias ?? "").Trim();
+            if (string.Equals((existing.Alias ?? "").Trim(), value, StringComparison.Ordinal)) return existing;
+            var updated = existing with { Alias = value };
+            var index = _state.Accounts.IndexOf(existing);
+            if (index >= 0) _state.Accounts[index] = updated;
+            SaveLocked();
+            return updated;
+        }
+    }
+
     /// <summary>移除户号，连同它的手动账单；会话与快照缓存由调用方分别清理。</summary>
     public bool Remove(string id)
     {
@@ -123,7 +142,45 @@ public sealed class UtilityAccountStore
                 Balance = data.Balance,
                 Arrears = data.Arrears,
                 Bills = data.Bills.Select(CloneBill).ToList(),
+                PaidPeriods = new Dictionary<string, DateOnly>(data.PaidPeriods ?? new Dictionary<string, DateOnly>(), StringComparer.Ordinal),
             };
+        }
+    }
+
+    /// <summary>该户号手动标记过已缴费的账期（返回副本）。</summary>
+    public IReadOnlyDictionary<string, DateOnly> GetPaidMarks(string accountId)
+    {
+        lock (_gate)
+        {
+            if (!_state.Manual.TryGetValue(accountId, out var data) || data?.PaidPeriods is null)
+                return new Dictionary<string, DateOnly>(StringComparer.Ordinal);
+            return new Dictionary<string, DateOnly>(data.PaidPeriods, StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>手动标记 / 取消某期账单已缴费；<paramref name="paidOn"/> 为 null 表示取消标记。</summary>
+    public bool SetPaidMark(string accountId, string period, DateOnly? paidOn)
+    {
+        if (string.IsNullOrWhiteSpace(accountId) || string.IsNullOrWhiteSpace(period)) return false;
+        lock (_gate)
+        {
+            if (paidOn is null)
+            {
+                if (!_state.Manual.TryGetValue(accountId, out var existing) || existing?.PaidPeriods is null) return false;
+                if (!existing.PaidPeriods.Remove(period)) return false;
+                SaveLocked();
+                return true;
+            }
+
+            if (!_state.Manual.TryGetValue(accountId, out var data) || data is null)
+            {
+                data = new ManualUtilityData();
+                _state.Manual[accountId] = data;
+            }
+            data.PaidPeriods ??= new Dictionary<string, DateOnly>(StringComparer.Ordinal);
+            data.PaidPeriods[period] = paidOn.Value;
+            SaveLocked();
+            return true;
         }
     }
 
@@ -217,6 +274,9 @@ public sealed class UtilityAccountStore
             foreach (var data in loaded.Manual.Values)
             {
                 data.Bills ??= new List<UtilityBill>();
+                data.PaidPeriods = data.PaidPeriods is null
+                    ? new Dictionary<string, DateOnly>(StringComparer.Ordinal)
+                    : new Dictionary<string, DateOnly>(data.PaidPeriods, StringComparer.Ordinal);
             }
             return loaded;
         }

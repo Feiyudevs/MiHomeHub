@@ -35,7 +35,7 @@
                     Padding="0,14,0,0" Margin="28,0,22,20">
                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                     <Button Classes="BtnGhost" Content="取消" Command="{Binding CancelCommand}" />
-                    <Button Classes="BtnDanger" Content="确认删除"
+                    <Button Classes="BtnDanger" Content="{Binding ConfirmText}"
                             Command="{Binding ConfirmCommand}"
                             IsEnabled="{Binding Acknowledged}" />
                 </StackPanel>
@@ -85,7 +85,7 @@
 
             <CheckBox Classes="ConfirmAck"
                       IsChecked="{Binding Acknowledged, Mode=TwoWay}"
-                      Content="我已知晓，删除后无法恢复" />
+                      Content="{Binding AcknowledgeText}" />
         </StackPanel>
     </ctl:DialogPopup>
 </Window>

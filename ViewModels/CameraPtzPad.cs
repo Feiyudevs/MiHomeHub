@@ -46,6 +46,15 @@ public partial class CameraPtzPad : ObservableObject
 
     public Action<string>? Log { get; set; }
 
+    /// <summary>
+    /// 当前这一路流的名字（宿主注入）：普通单路就是 did，桌面卡固定镜头 / 大屏拆两格时带 -lens1 等后缀。
+    /// 云台命令只认实际在播的那条流，拿 did 去发会打到没连接的流上。
+    /// </summary>
+    public Func<string>? ResolveSource { get; set; }
+
+    /// <summary>云台命令该发往的画面源流名。</summary>
+    public string Source => ResolveSource?.Invoke() is { Length: > 0 } name ? name : _did;
+
     /// <summary>用户手动按了方向键：宿主可借此取消正在自动转视角的动作。</summary>
     public Action? ManualMove { get; set; }
 
@@ -98,7 +107,7 @@ public partial class CameraPtzPad : ObservableObject
         _timer = null;
         if (Active.Length == 0) return;
         Active = "";
-        _ = CameraGo2Rtc.MoveAsync(_did, -1001);
+        _ = CameraGo2Rtc.MoveAsync(Source, -1001);
     }
 
     /// <summary>
@@ -119,7 +128,7 @@ public partial class CameraPtzPad : ObservableObject
 
     private async System.Threading.Tasks.Task FireAsync(int op)
     {
-        var error = await CameraGo2Rtc.MoveAsync(_did, op).ConfigureAwait(true);
+        var error = await CameraGo2Rtc.MoveAsync(Source, op).ConfigureAwait(true);
         if (string.IsNullOrEmpty(error) || error == _lastError) return;
         _lastError = error;
         Log?.Invoke($"云台转动失败：{error}");

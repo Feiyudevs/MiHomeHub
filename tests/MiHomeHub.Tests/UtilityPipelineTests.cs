@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Services.Utilities;
+using MiHomeHub.ViewModels;
 using Xunit;
 
 namespace MiHomeHub.Tests;
@@ -300,6 +301,173 @@ public class UtilityPipelineTests : IDisposable
         Assert.True(sync2.RemoveAccount(added.Id));
         Assert.Null(sync2.FindRuntime(added.Id));
         Assert.Empty(accounts2.Accounts);
+    }
+
+    [Fact]
+    public void AccountStore_PaidMarksPersistAndClearWithAccount()
+    {
+        var path = File("accounts-marks.json");
+        var store = new UtilityAccountStore(path);
+        var account = store.Add(new UtilityAccount("", "state-grid", UtilityKind.Electricity, "家里电费", "1001"));
+        Assert.Empty(store.GetPaidMarks(account.Id));
+
+        var day = new DateOnly(2026, 12, 5);
+        Assert.True(store.SetPaidMark(account.Id, "2026-11", day));
+        Assert.Equal(day, store.GetPaidMarks(account.Id)["2026-11"]);
+
+        // 重新读盘后标记还在：刷新、重启都不会把手动标已缴冲掉
+        var reloaded = new UtilityAccountStore(path);
+        Assert.Equal(day, reloaded.GetPaidMarks(account.Id)["2026-11"]);
+
+        Assert.True(reloaded.SetPaidMark(account.Id, "2026-11", null));
+        Assert.Empty(reloaded.GetPaidMarks(account.Id));
+        Assert.False(reloaded.SetPaidMark(account.Id, "2026-11", null));
+
+        reloaded.SetPaidMark(account.Id, "2026-10", day);
+        Assert.True(reloaded.Remove(account.Id));
+        Assert.Empty(reloaded.GetPaidMarks(account.Id));
+    }
+
+    [Fact]
+    public void BuildBillRecords_MergesPaymentsAndManualPaidMarks()
+    {
+        var account = new UtilityAccount("acc-1", "state-grid", UtilityKind.Electricity, "家里电费", "1001");
+        var bills = new[]
+        {
+            new UtilityBill("acc-1:2026-12", account.Id, "2026-12", 88.5, null, false, null, null, null, "用电量 150 kWh"),
+            new UtilityBill("acc-1:2026-11", account.Id, "2026-11", 76, null, false, null, null, null, "用电量 120 kWh"),
+            new UtilityBill("acc-1:2026-10", account.Id, "2026-10", 64, null, false, null, null, null, "用电量 100 kWh"),
+        };
+        var payments = new[]
+        {
+            new UtilityPayment("p-11", account.Id, new DateOnly(2026, 12, 5), 76, "2026-11", "微信"),
+            new UtilityPayment("p-old", account.Id, new DateOnly(2026, 1, 8), 59, "2025-12", "支付宝"),
+        };
+        var marks = new Dictionary<string, DateOnly> { ["2026-10"] = new DateOnly(2026, 11, 3) };
+        var snapshot = new ProviderSnapshot(account.Id, account.ProviderId, DateTimeOffset.Now,
+            null, null, null, null, null, null,
+            Array.Empty<MeterReading>(), bills, payments);
+
+        var rows = MainViewModel.BuildBillRecords(account, snapshot, marks);
+
+        Assert.Equal(new[] { "2026-12", "2026-11", "2026-10", "2025-12" }, rows.Select(r => r.PeriodText));
+        Assert.Equal(new[] { "2026-12", "2026-11", "2026-10", "2025-12" }, rows.Select(r => r.MonthKey));
+
+        // 没查到缴费的账单：显示未缴费，可手动标已缴费
+        var unpaid = rows.Single(r => r.PeriodText == "2026-12");
+        Assert.True(unpaid.IsUnpaid);
+        Assert.Equal("未缴费", unpaid.StatusText);
+        Assert.Equal("12月", unpaid.MonthText);
+        Assert.True(unpaid.CanMarkPaid);
+        Assert.True(unpaid.CanTogglePaid);
+        Assert.Equal("标为已缴费", unpaid.ActionText);
+
+        // 官方缴费流水匹配到账期：显示已缴费，不能取消
+        var officialPaid = rows.Single(r => r.PeriodText == "2026-11");
+        Assert.True(officialPaid.IsPaid);
+        Assert.Equal("已缴费", officialPaid.StatusText);
+        Assert.False(officialPaid.IsManualPaid);
+        Assert.False(officialPaid.CanTogglePaid);
+        Assert.Contains("2026-12-05", officialPaid.StatusTip);
+
+        // 手动标已缴费：显示已缴费，可以取消标记
+        var manualPaid = rows.Single(r => r.PeriodText == "2026-10");
+        Assert.True(manualPaid.IsPaid);
+        Assert.True(manualPaid.IsManualPaid);
+        Assert.Equal("已缴费", manualPaid.StatusText);
+        Assert.True(manualPaid.CanUnmarkPaid);
+        Assert.Equal("取消标记", manualPaid.ActionText);
+
+        // 没有对应账单的缴费流水也并进同一份列表
+        var paymentOnly = rows.Single(r => r.PeriodText == "2025-12");
+        Assert.True(paymentOnly.IsPaid);
+        Assert.False(paymentOnly.CanTogglePaid);
+        Assert.Equal("¥59.00", paymentOnly.AmountText);
+        Assert.Contains("缴费记录", paymentOnly.UsageText);
+    }
+
+    [Fact]
+    public void ResolveBillYear_DefaultsToLatestAndClampsToRange()
+    {
+        static UtilityDetailBillVm Row(string month) => new()
+        {
+            Period = month,
+            MonthKey = month,
+            PeriodText = month,
+            AmountText = "¥1.00",
+            UsageText = "—",
+            StatusText = "未缴费",
+            StatusTip = "",
+        };
+        var rows = new[] { Row("2025-12"), Row("2026-01"), Row("2026-10"), Row("2026-12") };
+
+        // 默认显示最新记录所在年份（2026 年），没有下一年
+        var latest = MainViewModel.ResolveBillYear(rows, null, 2022);
+        Assert.Equal(2026, latest.Year);
+        Assert.True(latest.HasYears);
+        Assert.True(latest.CanPrev);
+        Assert.False(latest.CanNext);
+
+        // 切到 2025 年：上一年（2024）和下一年（2026）都可点
+        var prev = MainViewModel.ResolveBillYear(rows, 2025, 2022);
+        Assert.Equal(2025, prev.Year);
+        Assert.True(prev.CanPrev);
+        Assert.True(prev.CanNext);
+
+        // 低于最早可查年份 / 高于最新记录年份都夹回边界，不会翻出范围
+        var clampedLow = MainViewModel.ResolveBillYear(rows, 2020, 2022);
+        Assert.Equal(2022, clampedLow.Year);
+        Assert.False(clampedLow.CanPrev);
+        Assert.True(clampedLow.CanNext);
+
+        var clampedHigh = MainViewModel.ResolveBillYear(rows, 2030, 2022);
+        Assert.Equal(2026, clampedHigh.Year);
+        Assert.False(clampedHigh.CanNext);
+
+        // 没有补拉能力的来源不传 floor 时停在最早记录年份
+        var noHistory = MainViewModel.ResolveBillYear(rows, 2025);
+        Assert.False(noHistory.CanPrev);
+        Assert.True(noHistory.CanNext);
+
+        // 完全没有账单：不显示年份选择器
+        var empty = MainViewModel.ResolveBillYear(Array.Empty<UtilityDetailBillVm>(), null);
+        Assert.Null(empty.Year);
+        Assert.False(empty.HasYears);
+        Assert.False(empty.CanPrev || empty.CanNext);
+    }
+
+    [Fact]
+    public void MergeBillHistory_KeepsFetchedYearsAndUpdatesSamePeriod()
+    {
+        static ProviderSnapshot Snapshot(UtilityBill[] bills, UtilityPayment[] payments) =>
+            new("acc-1", "state-grid", DateTimeOffset.Now, null, null, null, null, null, null,
+                Array.Empty<MeterReading>(), bills, payments);
+
+        var previous = Snapshot(
+            new[]
+            {
+                new UtilityBill("acc-1:2026-01", "acc-1", "2026-01", 80, null, false, null, null, null, null),
+                new UtilityBill("acc-1:2025-12", "acc-1", "2025-12", 70, null, false, null, null, null, null),
+                new UtilityBill("acc-1:2021-12", "acc-1", "2021-12", 10, null, false, null, null, null, null),
+            },
+            new[]
+            {
+                new UtilityPayment("p-2025", "acc-1", new DateOnly(2026, 1, 5), 70, "2025-12"),
+                new UtilityPayment("p-2021", "acc-1", new DateOnly(2022, 1, 5), 10, "2021-12"),
+            });
+        var latest = Snapshot(
+            new[]
+            {
+                new UtilityBill("acc-1:2026-02", "acc-1", "2026-02", 90, null, false, null, null, null, null),
+                new UtilityBill("acc-1:2026-01", "acc-1", "2026-01", 82, null, false, null, null, null, null),
+            },
+            Array.Empty<UtilityPayment>());
+
+        var merged = UtilitySyncService.MergeBillHistory(previous, latest, 2026);
+
+        Assert.Equal(new[] { "2026-02", "2026-01", "2025-12" }, merged.Bills.Select(b => b.Period));
+        Assert.Equal(82, merged.Bills.Single(b => b.Period == "2026-01").Amount);
+        Assert.Equal(new[] { "p-2025" }, merged.Payments.Select(p => p.Id));
     }
 
     // ---------- 演示适配器（profile + 假传输走真实映射） ----------

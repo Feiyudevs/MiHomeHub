@@ -232,7 +232,17 @@ public sealed partial class AiDrawVm : ObservableObject
     /// <summary>当前这家还没填 Key：空态与底栏据此亮出配置入口。</summary>
     public bool NeedsKey => string.IsNullOrWhiteSpace(ImageGenConfigStore.Current.ApiKey);
 
-    private void RaiseNeedsKey() => OnPropertyChanged(nameof(NeedsKey));
+    /// <summary>当前绘图模型能不能直接用：地址和模型齐了，Key 也填了。</summary>
+    public bool ModelReady => ImageGenConfigStore.Current.IsConfigured && !NeedsKey;
+
+    /// <summary>模型没配好时点了生成：不发请求也不弹设置页，让宿主亮出提示条。</summary>
+    public event Action? ModelMissing;
+
+    private void RaiseNeedsKey()
+    {
+        OnPropertyChanged(nameof(NeedsKey));
+        OnPropertyChanged(nameof(ModelReady));
+    }
 
     partial void OnStatusTextChanged(string value) => OnPropertyChanged(nameof(HasStatus));
 
@@ -362,11 +372,16 @@ public sealed partial class AiDrawVm : ObservableObject
         var current = ImageGenConfigStore.Current;
         SelectedProviderId = current.Id.Length > 0
             ? current.Id
-            : ProviderOptions.FirstOrDefault()?.Value as string ?? "";
+            : DefaultProviderOption(ProviderOptions);
 
         RebuildModelOptions(current);
         RebuildOptions();
     }
+
+    /// <summary>没有当前服务商时默认落在 OpenAI（最新 GPT 图像模型），找不到再退回第一项。</summary>
+    private static string DefaultProviderOption(ObservableCollection<OptionItem> options) =>
+        (options.FirstOrDefault(o => string.Equals(o.Value as string, ImagePresets.DefaultProviderId, StringComparison.Ordinal))
+         ?? options.FirstOrDefault())?.Value as string ?? "";
 
     /// <summary>第二级：这家的模型。显示短名，值仍是原样透传给服务商的 model id。</summary>
     private void RebuildModelOptions(ImageProviderConfig? provider)
@@ -561,17 +576,9 @@ public sealed partial class AiDrawVm : ObservableObject
         if (IsBusy) return;
 
         var config = ImageGenConfigStore.Current;
-        if (!config.IsConfigured)
+        if (!ModelReady)
         {
-            ErrorText = "还没配置绘图模型";
-            OpenConfig();
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(config.ApiKey))
-        {
-            ErrorText = "这家服务还没填 API Key";
-            OpenConfig();
+            ModelMissing?.Invoke();
             return;
         }
 
@@ -1068,7 +1075,7 @@ public sealed partial class AiDrawVm : ObservableObject
 
         ConfigProviderKey = ImageGenConfigStore.ActiveId.Length > 0
             ? ImageGenConfigStore.ActiveId
-            : ConfigOptions.FirstOrDefault()?.Value as string ?? "";
+            : DefaultProviderOption(ConfigOptions);
         LoadConfigFields(ConfigProviderKey);
     }
 

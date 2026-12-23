@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty.Ai;
 
 namespace MiHomeHub.Services.ThirdParty.Tuya;
 
@@ -28,6 +29,9 @@ public enum TuyaValueShape
 
     /// <summary>枚举：涂鸦传字符串，界面用序号（0 起）当值，写入再换回字符串。</summary>
     Enum,
+
+    /// <summary>文本：故障描述这类只读字符串，原样展示。</summary>
+    Text,
 }
 
 /// <summary>一个 DP 与本地伪 siid/piid 的对应关系。</summary>
@@ -72,6 +76,10 @@ public sealed class TuyaBinding
                     var index = Range.IndexOf(text);
                     return index >= 0 ? index : null;
                 }
+                case TuyaValueShape.Text:
+                    return raw.GetValueKind() == JsonValueKind.String
+                        ? raw.GetValue<string>()
+                        : raw.ToJsonString().Trim('"');
                 case TuyaValueShape.Percent:
                 {
                     var number = ToNumber(raw);
@@ -115,6 +123,8 @@ public sealed class TuyaBinding
             }
             case TuyaValueShape.Percent:
                 return JsonValue.Create((int)Math.Round(Convert.ToDouble(display) / Scale));
+            case TuyaValueShape.Text:
+                return JsonValue.Create(display.ToString() ?? "");
             default:
                 return JsonValue.Create((int)Math.Round(Convert.ToDouble(display) / (Scale == 0 ? 1 : Scale)));
         }
@@ -161,6 +171,9 @@ public sealed class TuyaLayout
     /// <summary>空调的本地控制参数（模式 / 温度 / 风速的键位），非空调为 null。</summary>
     public AcControlSchema? AcSchema { get; set; }
 
+    /// <summary>面板是否由 AI 按协议字段生成（调试区会标一下）。</summary>
+    public bool AiGenerated { get; init; }
+
     public TuyaBinding? Find(int siid, int piid) =>
         Bindings.FirstOrDefault(b => b.Siid == siid && b.Piid == piid);
 }
@@ -184,25 +197,16 @@ public static class TuyaSpecBuilder
     public const string FeederSpecType = ThirdPartyProjection.TuyaFeederSpecType;
 
     /// <summary>
-    /// 涂鸦品类 → 本地归类。认不出的品类按开关处理，至少能开关。
+    /// 涂鸦品类码 → 本地归类（走 <see cref="TuyaDeviceCatalog"/>，覆盖官方标准品类表）。
+    /// 认不出的品类码归到通用「涂鸦设备」，不再一律按开关处理。
     /// <para>
     /// 必须<b>幂等</b>：Provider 落库前归一化一次，<see cref="Build"/> 里还会再归一化一次，
-    /// 已经归一化过的名字若不在表里就会退回 switch——灯、插座、喂食器的专用面板全都会被吞掉。
+    /// 已经归一化过的品类名也要原样认回来——灯、插座、喂食器的专用面板不能被吞掉。
     /// </para>
     /// </summary>
-    public static string NormalizeCategory(string? tuyaCategory) => tuyaCategory?.ToLowerInvariant() switch
-    {
-        "light" or "outlet" or "air-conditioner" or "air-purifier" or "fan" or "switch" or "feeder"
-            => tuyaCategory.ToLowerInvariant(),
-        "dj" or "dd" or "xdd" or "fwd" or "tgq" or "tyndj" or "mbd" or "dc" or "gydj" or "xgy" => "light",
-        "cz" or "pc" or "dgb" => "outlet",
-        "kt" => "air-conditioner",
-        "kj" or "kjy" or "kjq" => "air-purifier",
-        "fs" or "fsk" => "fan",
-        "cwwsq" or "cww" or "feed" => "feeder",
-        _ => "switch",
-    };
+    public static string NormalizeCategory(string? tuyaCategory) => TuyaDeviceCatalog.Normalize(tuyaCategory);
 
+    /// <summary>伪 spec_type：已接入的品类走原专用大类，其余品类借同名大类分流，绝不落到空调。</summary>
     public static string SpecTypeOf(string category) => category switch
     {
         "light" => LightSpecType,
@@ -211,7 +215,8 @@ public static class TuyaSpecBuilder
         "air-purifier" => PurifierSpecType,
         "fan" => FanSpecType,
         "feeder" => FeederSpecType,
-        _ => SwitchSpecType,
+        "switch" => SwitchSpecType,
+        _ => $"urn:miot-spec-v2:device:{category}:0000A000:tuya:1",
     };
 
     /// <summary>按品类与功能点表合成规格；功能点表为空时给一条最保守的开关。</summary>
@@ -246,13 +251,18 @@ public static class TuyaSpecBuilder
             case "feeder":
                 BuildFeeder(layout, fns, sts);
                 break;
-            default:
+            case "switch":
+            case "outlet":
                 BuildSwitch(layout, fns, sts);
+                break;
+            default:
+                // 认出来但还没做专用面板的品类（窗帘 / 热水器 / 门锁 …）：不套开关绑定、不编假控件，
+                // 下面按设备自己的功能点表生成通用控件
                 break;
         }
 
-        // 一条属性和动作都没有的设备面板是空的：补一个总开关，至少不让卡片点不动
-        if (layout.Spec.Properties.Count == 0 && fns.Count > 0)
+        // 已接入品类一条属性和动作都没有时，补一个总开关，至少不让卡片点不动
+        if (TuyaDeviceCatalog.IsImplemented(category) && layout.Spec.Properties.Count == 0 && fns.Count > 0)
         {
             var first = fns.Values.First();
             AddProp(layout, siid: 2, piid: 1, service: "switch", serviceDesc: "开关",
@@ -265,6 +275,246 @@ public static class TuyaSpecBuilder
         // 原始数据 / 文本类（如喂食计划）没有安全的编辑方式，只在调试区里展示，不做控件
         AddExtraControls(layout, fns);
         return layout;
+    }
+
+    /// <summary>
+    /// 用 AI 生成的面板方案重建布局：只认方案里绑定到真实功能点的条目，
+    /// 按 AI 给的中文名 / 分组铺控件，键位绑定沿用原功能点表，读写仍走涂鸦云 DP。
+    /// 方案里没覆盖到的功能点不再自动补通用控件（否则会和 AI 分组重复）；
+    /// 未校验/不合法的字段直接跳过。
+    /// </summary>
+    public static TuyaLayout ApplyAiPanel(TuyaLayout source, ThirdPartyAiPanelPlan plan)
+    {
+        var layout = new TuyaLayout
+        {
+            Spec = new DeviceSpec { AiGenerated = true },
+            SpecType = source.SpecType,
+            Category = source.Category,
+            Functions = source.Functions,
+            Statuses = source.Statuses,
+            AiGenerated = true,
+        };
+
+        var groupServices = new Dictionary<string, (int Siid, string Name)>(StringComparer.Ordinal);
+        var nextSiid = 2;
+        var groupPiid = new Dictionary<int, int>();
+        var usedNames = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in plan.Items)
+        {
+            var code = (item.Field ?? "").Trim();
+            if (code.Length == 0 || !seen.Add(code)) continue;
+
+            var hasFunction = TryGet(source.Functions, code, out var fn);
+            var hasStatus = TryGet(source.Statuses, code, out var st);
+            if (!hasFunction && !hasStatus) continue;
+            var def = hasFunction ? fn! : st!;
+            // 只有校验后仍保留为可交互控件形态的字段才开放写入；
+            // 无量程数值 / 文本 / 只读状态一律按读数展示，避免面板出现点不动的写入口
+            var writable = hasFunction && item.Widget is "switch" or "segmented" or "slider";
+            var kind = def.Type.ToLowerInvariant();
+            var group = string.IsNullOrWhiteSpace(item.Group)
+                ? (writable ? "控制" : "状态")
+                : item.Group.Trim();
+
+            if (!groupServices.TryGetValue(group, out var service))
+            {
+                var serviceName = nextSiid == 2 ? "ai-panel" : $"ai-panel-{nextSiid - 1}";
+                service = (nextSiid++, serviceName);
+                groupServices[group] = service;
+                groupPiid[service.Siid] = 1;
+            }
+            var siid = service.Siid;
+            var piid = groupPiid[siid]++;
+            var name = UniqueName(usedNames, $"ai-{SlugOf(code)}");
+            var label = string.IsNullOrWhiteSpace(item.Label) ? NameOf(code) : item.Label.Trim();
+
+            switch (kind)
+            {
+                case "boolean":
+                    AddProp(layout, siid, piid, service.Name, group, name, label,
+                        "bool", writable, def.Code, TuyaValueShape.Bool);
+                    break;
+                case "enum" when def.Range.Count > 0:
+                {
+                    var labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var option in item.Options ?? new List<ThirdPartyAiPanelOption>())
+                    {
+                        var value = (option?.Value ?? "").Trim();
+                        if (value.Length > 0 && !string.IsNullOrWhiteSpace(option?.Label))
+                            labels.TryAdd(value, option!.Label.Trim());
+                    }
+                    var options = new List<SpecOptionDef>(def.Range.Count);
+                    for (var i = 0; i < def.Range.Count; i++)
+                    {
+                        var raw = def.Range[i];
+                        options.Add(new SpecOptionDef
+                        {
+                            Value = i,
+                            Label = labels.GetValueOrDefault(raw) ?? LabelOf(raw),
+                            RawLabel = raw,
+                        });
+                    }
+                    AddProp(layout, siid, piid, service.Name, group, name, label,
+                        "uint8", writable, def.Code, TuyaValueShape.Enum, options: options);
+                    break;
+                }
+                case "integer" when def.Max > def.Min:
+                {
+                    var scale = def.Scale > 0 ? Math.Pow(10, -def.Scale) : 1;
+                    var unit = !string.IsNullOrWhiteSpace(item.Unit) ? item.Unit.Trim() : def.Unit;
+                    AddProp(layout, siid, piid, service.Name, group, name, label,
+                        scale < 1 ? "float" : "uint8", writable, def.Code,
+                        scale < 1 ? TuyaValueShape.Float : TuyaValueShape.Int,
+                        hasRange: true, min: def.Min * scale, max: def.Max * scale,
+                        step: Math.Max(def.Step * scale, scale < 1 ? 0.1 : 1),
+                        scale: scale, unit: unit);
+                    break;
+                }
+                case "integer":
+                {
+                    // 只读 / 无量程的数值：没有安全滑杆范围，按读数展示；倍率仍按协议换算
+                    var scale = def.Scale > 0 ? Math.Pow(10, -def.Scale) : 1;
+                    var unit = !string.IsNullOrWhiteSpace(item.Unit) ? item.Unit.Trim() : def.Unit;
+                    AddProp(layout, siid, piid, service.Name, group, name, label,
+                        scale < 1 ? "float" : "uint8", writable, def.Code,
+                        scale < 1 ? TuyaValueShape.Float : TuyaValueShape.Int,
+                        hasRange: false, scale: scale, unit: unit);
+                    break;
+                }
+                case "string":
+                    AddProp(layout, siid, piid, service.Name, group, name, label,
+                        "string", writable, def.Code, TuyaValueShape.Text);
+                    break;
+                // raw / 其他：调试区仍可见，面板不做控件
+            }
+        }
+
+        return layout;
+    }
+
+    private static bool TryGet(
+        IReadOnlyDictionary<string, TuyaFunction> map, string code, out TuyaFunction? function)
+    {
+        if (map.TryGetValue(code, out var value))
+        {
+            function = value;
+            return true;
+        }
+        function = null;
+        return false;
+    }
+
+    private static string SlugOf(string code)
+    {
+        var chars = code.ToLowerInvariant()
+            .Select(ch => char.IsLetterOrDigit(ch) ? ch : '-')
+            .ToArray();
+        var slug = new string(chars).Trim('-');
+        while (slug.Contains("--", StringComparison.Ordinal)) slug = slug.Replace("--", "-");
+        return slug.Length == 0 ? "item" : slug;
+    }
+
+    private static string UniqueName(HashSet<string> used, string baseName)
+    {
+        if (used.Add(baseName)) return baseName;
+        for (var i = 2; ; i++)
+        {
+            var candidate = $"{baseName}-{i}";
+            if (used.Add(candidate)) return candidate;
+        }
+    }
+
+    /// <summary>布局里有没有 AI 能整理成面板的字段（raw 透传块不算）。</summary>
+    public static bool HasUsefulAiFields(TuyaLayout layout) =>
+        layout.Functions.Values.Concat(layout.Statuses.Values).Any(IsUsefulAiField);
+
+    /// <summary>
+    /// 功能点 + 状态点表 → 通用协议字段表，交给 AI 起中文名、分组、挑控件形态。
+    /// 当前值只作提示，不参与缓存签名。
+    /// </summary>
+    public static ThirdPartyProtocolSheet? BuildProtocolSheet(
+        TuyaLayout layout,
+        ThirdPartyDevice device,
+        IReadOnlyDictionary<string, JsonNode?>? status)
+    {
+        if (!HasUsefulAiFields(layout)) return null;
+
+        var statuses = status ?? new Dictionary<string, JsonNode?>();
+        var fields = new Dictionary<string, ThirdPartyFieldInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var function in layout.Functions.Values)
+            fields[function.Code] = ToAiField(function, writable: true, statuses.GetValueOrDefault(function.Code));
+        foreach (var state in layout.Statuses.Values)
+        {
+            var current = statuses.GetValueOrDefault(state.Code);
+            if (fields.TryGetValue(state.Code, out var existing))
+            {
+                existing.CurrentValue = FormatCurrentValue(current);
+                continue;
+            }
+            fields[state.Code] = ToAiField(state, writable: false, current);
+        }
+
+        return new ThirdPartyProtocolSheet
+        {
+            Brand = "tuya",
+            BrandLabel = "涂鸦",
+            Category = device.Category,
+            TypeName = device.TypeName,
+            Model = device.Model,
+            DeviceName = device.Name,
+            Fields = fields.Values.ToList(),
+        };
+    }
+
+    private static bool IsUsefulAiField(TuyaFunction function)
+    {
+        var type = function.Type.ToLowerInvariant();
+        return type switch
+        {
+            "boolean" or "integer" or "string" => true,
+            "enum" => function.Range.Count > 0,
+            _ => false,
+        };
+    }
+
+    private static ThirdPartyFieldInfo ToAiField(
+        TuyaFunction function, bool writable, JsonNode? current)
+    {
+        var type = function.Type.ToLowerInvariant();
+        var kind = type switch
+        {
+            "boolean" => "bool",
+            "enum" when function.Range.Count > 0 => "enum",
+            "integer" => "number",
+            "string" => "text",
+            _ => "raw",
+        };
+        return new ThirdPartyFieldInfo
+        {
+            Key = function.Code,
+            Name = function.Code,
+            Kind = kind,
+            Readable = true,
+            Writable = writable,
+            Min = function.Min,
+            Max = function.Max,
+            Step = function.Step,
+            Scale = function.Scale,
+            Unit = function.Unit,
+            Options = kind == "enum" ? function.Range.ToList() : new List<string>(),
+            CurrentValue = FormatCurrentValue(current),
+        };
+    }
+
+    private static string FormatCurrentValue(JsonNode? raw)
+    {
+        if (raw is null) return "";
+        var text = raw.GetValueKind() == JsonValueKind.String
+            ? raw.GetValue<string>()
+            : raw.ToJsonString();
+        return text.Length <= 80 ? text : text[..80];
     }
 
     /// <summary>通用控件的伪服务号：和品类专用服务（2、3、4…）分开，抽屉里自成一「更多控制」分组。</summary>
@@ -329,7 +579,7 @@ public static class TuyaSpecBuilder
             .Where(f => status != null && status.TryGetValue(f.Code, out var raw) && raw != null)
             .Select(f => $"{f.Code}={status![f.Code]!.ToJsonString().Trim('"')}")
             .ToList();
-        var detail = $"功能表 {functions.Count + statuses.Count} 项（功能 {functions.Count} / 状态 {statuses.Count}）";
+        var detail = $"{(layout.AiGenerated ? "AI 面板 · " : "")}功能表 {functions.Count + statuses.Count} 项（功能 {functions.Count} / 状态 {statuses.Count}）";
         if (values.Count > 0) detail += " · 当前值：" + string.Join(" · ", values);
 
         return (feature, detail);

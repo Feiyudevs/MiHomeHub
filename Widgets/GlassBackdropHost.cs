@@ -87,6 +87,12 @@ internal sealed class GlassBackdropHost : IDisposable
     /// 而不是「先亮一帧、再闪进模糊」。
     /// </summary>
     private bool _contentSuppressed;
+    // 「窗口首帧还没就位，内容先一直压着」：普通窗口显示前先挂好宿主采背景，
+    // 这期间 Geometry 同步不能把内容误打开（那会单独亮出一块磨砂底），等 PrimeForShow 才放行。
+    private bool _holdContent;
+
+    /// <summary>显示期间先压住宿主内容，直到 <see cref="PrimeForShow"/> / <see cref="EnsureContentVisible"/> 放行。</summary>
+    internal void HoldContentUntilPrime() => _holdContent = true;
 
     // 实例级参数（默认值 = 设置窗那套）。桌面分区用小余量 + 不模糊 + 不子类化 owner：
     // 分区窗自己已经装了一层 WndProc（Z 序拦截），再被这里套一层会让它的
@@ -365,7 +371,7 @@ internal sealed class GlassBackdropHost : IDisposable
         // 从「保留窗口、摘掉内容」的状态恢复：窗口一直可见，采样没丢，直接打开内容即可，
         // 千万不要在这里再 Reassert/重采（那正是「先亮一帧再闪进模糊」的来源）。
         // 落位（SeatBehind）这一拍不算恢复：那时卡还 cloak 着，内容必须保持关着（见 _seatSuppressOnAttach）。
-        if (_contentSuppressed && !_seatSuppressOnAttach)
+        if (_contentSuppressed && !_seatSuppressOnAttach && !_holdContent)
         {
             _contentSuppressed = false;
             if (_handle != nint.Zero) try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
@@ -396,7 +402,7 @@ internal sealed class GlassBackdropHost : IDisposable
             // 这段时间里宿主窗口已经上屏了，DWM 会把那块只有磨砂、没有卡片的底板真合成出去 ——
             // 一块接一块建窗时，用户看到的就是「连续闪几次模糊底」。所以一挂上就先关内容，
             // 等 PrimeForShow 和卡片首帧同一拍再打开（窗口保持可见，采样不丢）。
-            if (_seatSuppressOnAttach)
+            if (_seatSuppressOnAttach || _holdContent)
             {
                 try { ZonexGlassSetContentVisible(_handle, 0); } catch { /* 合成层刚建好，关内容失败最多闪一帧模糊底 */ }
                 _contentSuppressed = true;
@@ -624,6 +630,7 @@ internal sealed class GlassBackdropHost : IDisposable
             if (_contentSuppressed)
             {
                 _contentSuppressed = false;
+                _holdContent = false;
                 if (_handle != nint.Zero) ZonexGlassSetContentVisible(_handle, 1);
             }
         }
@@ -641,6 +648,7 @@ internal sealed class GlassBackdropHost : IDisposable
     {
         if (_unified) return;
         _contentSuppressed = false;
+        _holdContent = false;
         if (_handle == nint.Zero) return;
         try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
     }

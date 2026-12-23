@@ -45,6 +45,9 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost, IPickerTar
     /// <summary>桌面分区不提供「隐藏设备」：隐藏只作用于主列表，这里菜单项随之收起。</summary>
     public ICommand? HideCardCommand => null;
 
+    /// <summary>「移除设备」也只放主列表菜单，分区里不重复出现。</summary>
+    public ICommand? RemoveCardCommand => null;
+
     /// <summary>「更改设备信息」也只放主列表菜单，分区里不重复出现。</summary>
     public ICommand? EditCardInfoCommand => null;
 

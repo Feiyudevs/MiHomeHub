@@ -4,11 +4,14 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.Utilities;
 
 namespace MiHomeHub.ViewModels;
 
@@ -72,11 +75,14 @@ public partial class MainViewModel
     /// <summary>有没有带水表的用水设备（热水器 / 净水器）：没有就不铺「用水」卡。</summary>
     [ObservableProperty] private bool _hasWaterMeter;
 
-    /// <summary>有没有净水器能回读出水 TDS：没有就只铺「用水」，不铺「水质」。</summary>
-    [ObservableProperty] private bool _hasWaterQuality;
-
     /// <summary>有没有能回读用气量的燃气热水器：没有就铺一张预览卡。</summary>
     [ObservableProperty] private bool _hasGasMeter;
+
+    /// <summary>有没有登录电网账号（南方电网 / 国家电网）：没有就不显示真实用电，改铺示例数据。</summary>
+    [ObservableProperty] private bool _hasGridAccount;
+
+    /// <summary>有没有净水器能回读出水 TDS：没有就只铺「用水」，不铺「水质」。</summary>
+    [ObservableProperty] private bool _hasWaterQuality;
 
     // —— 逐卡预览：没有可用设备的卡不再空着，改铺一份示例数据，并在卡上标「预览」 ——
 
@@ -88,18 +94,19 @@ public partial class MainViewModel
     [ObservableProperty] private bool _isGasPreview;
     [ObservableProperty] private bool _isQualityPreview;
     [ObservableProperty] private bool _isScalePreview;
+    [ObservableProperty] private bool _isGridPreview;
 
     /// <summary>首页上有没有任意一张卡在铺预览数据（标题旁挂「预览 · 演示数据」标记）。</summary>
     public bool HasAnyTrendPreview =>
         IsTempPreview || IsHumPreview || IsPowerPreview || IsWaterPreview
-        || IsGasPreview || IsQualityPreview || IsScalePreview;
+        || IsGasPreview || IsQualityPreview || IsScalePreview || IsGridPreview;
 
     /// <summary>铺出来的卡里有没有预览卡（大卡与空气小卡都算）：全被关掉时，标题旁不再挂标记、也不再自动弹说明。</summary>
     public bool HasVisibleTrendPreview =>
         (IsTempPreview && TempCardShown) || (IsHumPreview && HumCardShown)
         || (IsPowerPreview && PowerCardShown) || (IsWaterPreview && WaterCardShown)
         || (IsGasPreview && GasCardShown) || (IsQualityPreview && QualityCardShown)
-        || (IsScalePreview && ScaleCardShown)
+        || (IsScalePreview && ScaleCardShown) || (IsGridPreview && GridCardShown)
         || AirCardItems.Any(i => i.IsOn && i.IsPreview);
 
     // 范围下拉在预览态也要能用：换范围会把示例数据换一种口径重画，卡片的交互和真数据一致
@@ -107,6 +114,7 @@ public partial class MainViewModel
     public bool CanPickWaterRange => HasWaterMeter || IsWaterPreview;
     public bool CanPickGasRange => HasGasMeter || IsGasPreview;
     public bool CanPickScaleRange => HasScale || IsScalePreview;
+    public bool CanPickGridRange => HasGridAccount || IsGridPreview;
 
     partial void OnIsTempPreviewChanged(bool value) => RaiseTrendPreviewFlags();
     partial void OnIsHumPreviewChanged(bool value) => RaiseTrendPreviewFlags();
@@ -115,6 +123,7 @@ public partial class MainViewModel
     partial void OnIsGasPreviewChanged(bool value) => RaiseTrendPreviewFlags();
     partial void OnIsQualityPreviewChanged(bool value) => RaiseTrendPreviewFlags();
     partial void OnIsScalePreviewChanged(bool value) => RaiseTrendPreviewFlags();
+    partial void OnIsGridPreviewChanged(bool value) => RaiseTrendPreviewFlags();
 
     private void RaiseTrendPreviewFlags()
     {
@@ -124,6 +133,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(CanPickWaterRange));
         OnPropertyChanged(nameof(CanPickGasRange));
         OnPropertyChanged(nameof(CanPickScaleRange));
+        OnPropertyChanged(nameof(CanPickGridRange));
     }
 
     partial void OnHasWaterMeterChanged(bool value)
@@ -149,6 +159,7 @@ public partial class MainViewModel
     /// <summary>首页实际铺出来的大趋势卡数量（不含那一排空气小卡）。</summary>
     public int BigTrendCardCount =>
         (TempCardShown ? 1 : 0) + (HumCardShown ? 1 : 0) + (PowerCardShown ? 1 : 0)
+        + (GridCardShown ? 1 : 0)
         + (WaterCardShown ? 1 : 0) + (GasCardShown ? 1 : 0) + (QualityCardShown ? 1 : 0)
         + (ScaleCardShown ? 1 : 0) + (WeatherCardShown ? 1 : 0);
 
@@ -178,6 +189,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(TempCardShown));
         OnPropertyChanged(nameof(HumCardShown));
         OnPropertyChanged(nameof(PowerCardShown));
+        OnPropertyChanged(nameof(GridCardShown));
         OnPropertyChanged(nameof(WaterCardShown));
         OnPropertyChanged(nameof(GasCardShown));
         OnPropertyChanged(nameof(QualityCardShown));
@@ -204,6 +216,7 @@ public partial class MainViewModel
     public bool TempCardShown => CardShown("temp");
     public bool HumCardShown => CardShown("hum");
     public bool PowerCardShown => CardShown("power");
+    public bool GridCardShown => CardShown("grid");
     public bool WaterCardShown => CardShown("water");
     public bool GasCardShown => CardShown("gas");
     public bool QualityCardShown => CardShown("tds");
@@ -250,7 +263,7 @@ public partial class MainViewModel
 
     /// <summary>首页上排的大趋势卡。编辑弹窗里排在左列，顺序只管左列内部。</summary>
     private static readonly string[] BigTrendCardKeys =
-        { "weather", "temp", "hum", "power", "water", "gas", "tds", "scale" };
+        { "weather", "temp", "hum", "power", "grid", "water", "gas", "tds", "scale" };
 
     /// <summary>首页大卡下方那一排的空气小卡。编辑弹窗里排在右列，顺序与大卡互不影响。</summary>
     private static readonly string[] SmallTrendCardKeys = { "pm25", "pm10", "hcho", "tvoc", "co2" };
@@ -336,6 +349,7 @@ public partial class MainViewModel
         "temp" => HasTempReading,
         "hum" => HasHumReading,
         "power" => HasMetering,
+        "grid" => HasGridAccount,
         "water" => HasWaterMeter,
         "gas" => HasGasMeter,
         "tds" => HasWaterQuality,
@@ -829,6 +843,8 @@ public partial class MainViewModel
         TrendCardOptions.Add(new TrendCardOptionItem("temp", "温度", "室内温度的曲线与舒适度", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("hum", "湿度", "室内湿度的曲线", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("power", "用电", "用电量与用电趋势", OnTrendCardToggled, OnTrendCardDesktopToggled));
+        TrendCardOptions.Add(new TrendCardOptionItem("grid", "电网", "电网户号的逐日用电量（需在「水电燃气」页登录）",
+            OnTrendCardToggled, OnTrendCardDesktopToggled, "未登录水电燃气 · 显示示例数据"));
         TrendCardOptions.Add(new TrendCardOptionItem("water", "用水", "热水器、净水器的用水量", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("gas", "用气", "燃气热水器的用气量", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("tds", "水质", "净水器出水 TDS 与滤芯余量", OnTrendCardToggled, OnTrendCardDesktopToggled));
@@ -868,7 +884,7 @@ public partial class MainViewModel
     private void OnTrendCardDesktopToggled(TrendCardOptionItem item)
         => DesktopHost.SetDataCardShown(item.Key, item.IsOnDesktop);
 
-    /// <summary>桌面卡片被别处增删（卡窗右键关闭 / 移除）时，把弹窗里的开关跟着回写。</summary>
+    /// <summary>桌面卡片被别处增删（卡窗右键关闭）时，把弹窗里的开关跟着回写。</summary>
     private void OnDesktopDataCardStateChanged()
     {
         if (!IsTrendCardEditOpen) return;
@@ -908,6 +924,7 @@ public partial class MainViewModel
             "temp" => "「温度」卡片",
             "hum" => "「湿度」卡片",
             "power" => "「用电」卡片",
+            "grid" => "「电网」卡片",
             "water" => "「用水」卡片",
             "gas" => "「用气」卡片",
             "tds" => "「水质」卡片",
@@ -926,6 +943,7 @@ public partial class MainViewModel
         if (IsTempPreview && TempCardShown) names.Add("温度");
         if (IsHumPreview && HumCardShown) names.Add("湿度");
         if (IsPowerPreview && PowerCardShown) names.Add("用电");
+        if (IsGridPreview && GridCardShown) names.Add("电网");
         if (IsWaterPreview && WaterCardShown) names.Add("用水");
         if (IsGasPreview && GasCardShown) names.Add("用气");
         if (IsQualityPreview && QualityCardShown) names.Add("水质");
@@ -987,6 +1005,50 @@ public partial class MainViewModel
     [ObservableProperty] private string _powerTrendHigh = "—";
     [ObservableProperty] private bool _hasPowerDelta;
     [ObservableProperty] private int _powerTrendFocus = -1;
+
+    // —— 电网卡：登录南方电网 / 国家电网后的户号逐日用电，柱状图按用电程度 5 档上色（和「电网」页逐日用电月历同一套） ——
+
+    [ObservableProperty] private string _gridTitle = "电网";
+    [ObservableProperty] private string _gridChartUnit = "度";
+    [ObservableProperty] private IReadOnlyList<OptionItem> _gridRangeOptions = new List<OptionItem>
+    {
+        new() { Label = "7 天", Value = "7" },
+        new() { Label = "30 天", Value = "30" },
+        new() { Label = "本月", Value = "month" },
+        new() { Label = "半年", Value = "180" },
+        new() { Label = "全年", Value = "365" }
+    };
+    [ObservableProperty] private string _selectedGridRange = AppSettingsStore.GetGridRange();
+    [ObservableProperty] private IReadOnlyList<double> _gridTrendSeries = Array.Empty<double>();
+    [ObservableProperty] private IReadOnlyList<string> _gridXLabels = Array.Empty<string>();
+    [ObservableProperty] private IReadOnlyList<IBrush?> _gridBarBrushes = Array.Empty<IBrush?>();
+    [ObservableProperty] private string _gridTrendValue = "—";
+    [ObservableProperty] private string _gridTrendNow = "";
+    [ObservableProperty] private string _gridTrendLow = "—";
+    [ObservableProperty] private string _gridTrendHigh = "—";
+    [ObservableProperty] private bool _showGridChart;
+    [ObservableProperty] private string _gridTrendPlaceholder = "";
+    [ObservableProperty] private int _gridTrendFocus = -1;
+    [ObservableProperty] private string _gridChartTip = "";
+    /// <summary>电网卡悬停时显示的账户余额 / 欠费（未登录时为空）。</summary>
+    [ObservableProperty] private string _gridBalanceText = "";
+
+    private static string GridBalanceLine(UtilityAccountRuntime runtime)
+    {
+        var snapshot = runtime.Snapshot;
+        if (snapshot is null) return "";
+        if (snapshot.Arrears is > 0) return $"欠费 {Money(snapshot.Arrears.Value)}";
+        if (snapshot.Balance is { } balance)
+            return balance < 0 ? $"欠费 {Money(-balance)}" : $"余额 {Money(balance)}";
+        if (snapshot.Arrears is { } arrears) return $"欠费 {Money(arrears)}";
+        return "";
+    }
+
+    /// <summary>电网卡右侧小字：最少 / 最多多少度。</summary>
+    public string GridTrendRange => $"{GridTrendLow} · {GridTrendHigh}";
+
+    partial void OnGridTrendLowChanged(string value) => OnPropertyChanged(nameof(GridTrendRange));
+    partial void OnGridTrendHighChanged(string value) => OnPropertyChanged(nameof(GridTrendRange));
 
     // —— 用水卡：和用电卡同构（今日逐小时 / 近 7 天逐日），数据来自热水器水表或净水器累计制水 ——
 
@@ -1315,7 +1377,7 @@ public partial class MainViewModel
     /// </summary>
     private void SampleTrendNow()
     {
-        var metered = _allDevices.Where(d => EnergyStatsService.CanShowEnergy(d)).ToList();
+        var metered = _allDevices.Where(d => !IsDeletedDevice(d) && EnergyStatsService.CanShowEnergy(d)).ToList();
         HasMetering = metered.Count > 0;
 
         // 离线设备的功率是云的陈旧值，宁可不采也不要把「关机了还在耗电」画进曲线
@@ -1444,6 +1506,8 @@ public partial class MainViewModel
         // 云端电量统计可能补出「只报累计电量」的设备（空调这类），用电卡到这一步才算真正定下来
         HasMetering = pool.Any(d => EnergyStatsService.CanShowEnergy(d)
             || _cloudEnergy.ContainsKey(d.TargetDid));
+        // 电网卡不认米家设备，只认有没有在「电网」页登录过南网 / 国网账号；没登录就铺示例数据并标「预览」
+        HasGridAccount = _utilitySync?.Runtimes.Any(r => IsGridProvider(r.Account.ProviderId)) == true;
 
         // 逐卡预览标记：整段演示，或缺这类设备时，用示例数据把卡片铺满
         IsTempPreview = IsTrendPreview || !HasTempReading;
@@ -1453,6 +1517,7 @@ public partial class MainViewModel
         IsGasPreview = IsTrendPreview || !HasGasMeter;
         IsQualityPreview = IsTrendPreview || !HasWaterQuality;
         IsScalePreview = IsTrendPreview || !HasScale;
+        IsGridPreview = IsTrendPreview || !HasGridAccount;
 
         // 空气小卡与上面这些大卡同一拍刷新：整段演示时也铺示例数据，卡片样式和真实态一致
         RefreshAirCards();
@@ -1605,6 +1670,7 @@ public partial class MainViewModel
         if (IsGasPreview) ApplyGasPreview(now); else RefreshGas(now);
         RefreshUsageRecords(now);
         if (IsScalePreview) ApplyScalePreview();
+        if (IsGridPreview) ApplyGridPreview(now); else RefreshGrid(now);
 
         ShowEnvTrend = DataBoardVisible;
 
@@ -1995,6 +2061,7 @@ public partial class MainViewModel
         ApplyGasPreview(now);
         ApplyQualityPreview(now);
         ApplyScalePreview();
+        ApplyGridPreview(now);
         EnvTrendCaption = "近 24 小时 · 每 5 分钟采样";
     }
 
@@ -2120,6 +2187,271 @@ public partial class MainViewModel
         HasPowerDelta = true;
         PowerTrendLow = low == double.MaxValue ? "—" : $"待机 {FormatWatts(low)}";
         PowerTrendHigh = high == double.MinValue ? "—" : $"峰值 {FormatWatts(high)}";
+    }
+
+    /// <summary>电网卡的范围窗口：7 / 30 / 180 / 365 = 含今天在内的近 N 天，month = 本月 1 号到今天。</summary>
+    private (DateTime Start, int Days) GridWindow(DateTime now)
+    {
+        var today = now.Date;
+        return SelectedGridRange switch
+        {
+            "7" => (today.AddDays(-6), 7),
+            "180" => (today.AddDays(-179), 180),
+            "365" => (today.AddDays(-364), 365),
+            "month" => (new DateTime(now.Year, now.Month, 1), now.Day),
+            _ => (today.AddDays(-29), 30),
+        };
+    }
+
+    /// <summary>电网演示数据：按天带起伏 + 固定噪声，保证 7 天窗口里也能看到绿→红的 5 档差别。</summary>
+    private static double[] DemoGridKwh(DateTime start, int days)
+    {
+        var values = new double[days];
+        for (var i = 0; i < days; i++)
+        {
+            var date = start.AddDays(i);
+            var seed = date.Year * 367 + date.DayOfYear;
+            var noise = ((seed * 9301 + 49297) % 233280) / 233280.0;
+            var wave = Math.Sin((date.DayOfYear + date.Month * 17) * 0.55);
+            values[i] = Math.Round(Math.Max(1.4, 7.6 + 3.3 * wave + (noise - 0.5) * 3.0), 1);
+        }
+        return values;
+    }
+
+    /// <summary>把一串逐日值连同日期标签、5 档配色一起写进电网卡（预览与真实共用同一套上色）。</summary>
+    private void ApplyGridChart(DateTime start, double[] values, string tip, bool monthly = false)
+    {
+        // 真实数据里没记录的日子是 NaN：前后裁掉空白段，只画有数据的那几天
+        // （半年范围刚登录只有两个月数据时尤其需要，不然柱子全挤在最右边）；
+        // 按月汇总的全年视图保留完整 12 个月，没记录的月份留空，方便看出是整年
+        var first = -1;
+        var last = -1;
+        for (var i = 0; i < values.Length; i++)
+        {
+            if (double.IsNaN(values[i])) continue;
+            if (first < 0) first = i;
+            last = i;
+        }
+        if (monthly && first >= 0)
+        {
+            first = 0;
+            last = values.Length - 1;
+        }
+
+        if (first < 0 || (!monthly && last - first + 1 < 2))
+        {
+            ShowGridChart = false;
+            GridTrendSeries = Array.Empty<double>();
+            GridXLabels = Array.Empty<string>();
+            GridBarBrushes = Array.Empty<IBrush?>();
+            GridTrendFocus = -1;
+            GridTrendValue = "—";
+            GridTrendNow = "";
+            GridTrendLow = "—";
+            GridTrendHigh = "—";
+            GridChartTip = "";
+            GridTrendPlaceholder = first >= 0
+                ? "再攒一天记录就能出柱状图"
+                : values.Length < 2
+                    ? "本月才开始 · 攒到 2 天记录后出柱状图"
+                    : "这段时间还没有电网用电记录";
+            return;
+        }
+
+        var span = last - first + 1;
+        var series = new double[span];
+        var labels = new string[span];
+        var total = 0.0;
+        var counted = 0;
+        var max = 0.0;
+        var min = double.MaxValue;
+        var focus = -1;
+        for (var i = 0; i < span; i++)
+        {
+            var v = values[first + i];
+            series[i] = v;
+            var labelDate = monthly ? start.AddMonths(first + i) : start.AddDays(first + i);
+            // 悬停详情里带年份：跨年时可以明确看出是哪一年哪一月
+            labels[i] = monthly
+                ? $"{labelDate.Year}年{labelDate.Month}月"
+                : $"{labelDate.Year}年{labelDate.Month}月{labelDate.Day}日";
+            if (double.IsNaN(v)) continue;
+            total += v;
+            counted++;
+            if (v > max) max = v;
+            if (v < min) min = v;
+            focus = i;
+        }
+
+        var legendMax = UtilityHeatScale.LegendMax(max);
+        GridTrendSeries = series;
+        GridXLabels = labels;
+        GridBarBrushes = UtilityHeatScale.BuildSoftBrushes(series, legendMax);
+        GridTrendFocus = focus;
+        GridTrendValue = $"{total:0.##}";
+        var unitName = monthly ? "个月" : "天";
+        var avgName = monthly ? "月均" : "日均";
+        GridTrendNow = counted < span
+            ? $"{counted} {unitName}有记录 · {avgName} {total / counted:0.##} 度"
+            : $"{avgName} {total / counted:0.##} 度";
+        GridTrendLow = $"最少 {min:0.##} 度";
+        GridTrendHigh = $"最多 {max:0.##} 度";
+        GridTrendPlaceholder = "";
+        GridChartTip = tip;
+        ShowGridChart = true;
+    }
+
+    /// <summary>全年演示数据：12 个月的用电量，按季节起伏，保证能看到绿→红的 5 档。</summary>
+    private static double[] DemoGridMonthly()
+    {
+        var values = new double[12];
+        for (var i = 0; i < 12; i++)
+        {
+            var wave = Math.Sin((i - 1) * 0.55);
+            var noise = ((i * 9301 + 49297) % 233280) / 233280.0;
+            values[i] = Math.Round(Math.Max(80, 340 + 190 * wave + (noise - 0.5) * 90), 0);
+        }
+        return values;
+    }
+
+    private void ApplyGridPreview(DateTime now)
+    {
+        GridBalanceText = "";
+        // 全年按 12 个月的月度用电画柱，跟半年的逐日视图区分开
+        if (SelectedGridRange == "365")
+        {
+            var startMonth = new DateTime(now.Year, now.Month, 1).AddMonths(-11);
+            ApplyGridChart(startMonth, DemoGridMonthly(), "示例数据 · 按月合计 · 颜色越红表示当月用电越多", monthly: true);
+            return;
+        }
+        var (start, days) = GridWindow(now);
+        // 月初 1 号只有一天：预览也补成两天，免得示例卡上只剩一块空白
+        if (days < 2)
+        {
+            start = start.AddDays(1 - days);
+            days = 2;
+        }
+        ApplyGridChart(start, DemoGridKwh(start, days), "示例数据 · 颜色越红表示当天用电越多");
+    }
+
+    /// <summary>电网卡真实数据：取电网卡下拉选中的南网 / 国网户号，没选到就挑第一个有逐日数据的。</summary>
+    private void RefreshGrid(DateTime now)
+    {
+        var runtimes = _utilitySync?.Runtimes
+            .Where(r => IsGridProvider(r.Account.ProviderId))
+            .ToList() ?? new List<UtilityAccountRuntime>();
+        var picked = PickGridRuntime(runtimes);
+        if (picked is null)
+        {
+            ApplyGridPreview(now);
+            return;
+        }
+
+        // 全年：一年 365 根逐日柱子太密，改成按 12 个月汇总的月度柱，跟半年的逐日视图区分开
+        GridBalanceText = GridBalanceLine(picked);
+        if (SelectedGridRange == "365")
+        {
+            RefreshGridMonthly(now, picked);
+            return;
+        }
+
+        var points = BuildDailyPoints(picked.Snapshot);
+        var byDate = new Dictionary<DateOnly, double>();
+        foreach (var point in points)
+        {
+            byDate[point.Date] = byDate.TryGetValue(point.Date, out var existing)
+                ? existing + point.Kwh
+                : point.Kwh;
+        }
+
+        var (start, days) = GridWindow(now);
+        var startDate = DateOnly.FromDateTime(start);
+        var values = new double[days];
+        Array.Fill(values, double.NaN);
+        for (var i = 0; i < days; i++)
+        {
+            if (byDate.TryGetValue(startDate.AddDays(i), out var kwh)) values[i] = kwh;
+        }
+
+        var caption = GridAccountCaption(picked.Account);
+        ApplyGridChart(start, values, $"{caption} · 颜色越红表示当天用电越多");
+    }
+
+    /// <summary>
+    /// 电网卡全年视图：近 12 个月按自然月汇总。
+    /// 已出账的月份优先用官方月度用电量（和账单一致），当月与没出账的月份用逐日用电合计补上。
+    /// </summary>
+    private void RefreshGridMonthly(DateTime now, UtilityAccountRuntime picked)
+    {
+        var snapshot = picked.Snapshot;
+        var monthly = new Dictionary<(int Year, int Month), double>();
+        if (snapshot is not null)
+        {
+            foreach (var reading in snapshot.Readings.Where(r =>
+                         r.Kind == ReadingKind.Energy && r.MeterId.EndsWith(":month", StringComparison.Ordinal)))
+            {
+                var at = reading.At.LocalDateTime;
+                var key = (at.Year, at.Month);
+                monthly[key] = monthly.TryGetValue(key, out var prev)
+                    ? Math.Max(prev, reading.Value)
+                    : reading.Value;
+            }
+        }
+
+        var dailyByMonth = new Dictionary<(int Year, int Month), double>();
+        foreach (var point in BuildDailyPoints(snapshot))
+        {
+            var key = (point.Date.Year, point.Date.Month);
+            dailyByMonth[key] = dailyByMonth.TryGetValue(key, out var prev) ? prev + point.Kwh : point.Kwh;
+        }
+
+        var startMonth = new DateTime(now.Year, now.Month, 1).AddMonths(-11);
+        var values = new double[12];
+        Array.Fill(values, double.NaN);
+        for (var i = 0; i < 12; i++)
+        {
+            var month = startMonth.AddMonths(i);
+            var key = (month.Year, month.Month);
+            var isCurrent = month.Year == now.Year && month.Month == now.Month;
+            if (isCurrent)
+            {
+                // 当月账单还没出，按已出的逐日用电累加
+                if (dailyByMonth.TryGetValue(key, out var cur)) values[i] = cur;
+                else if (monthly.TryGetValue(key, out var mv)) values[i] = mv;
+            }
+            else if (monthly.TryGetValue(key, out var mv))
+            {
+                values[i] = mv;
+            }
+            else if (dailyByMonth.TryGetValue(key, out var dv))
+            {
+                values[i] = dv;
+            }
+        }
+
+        var caption = GridAccountCaption(picked.Account);
+        ApplyGridChart(startMonth, values, $"{caption} · 按月合计 · 颜色越红表示当月用电越多", monthly: true);
+    }
+
+    /// <summary>电网卡顶部「查看详情」：跳到第三方 · 电网页，落在这张卡正在显示的户号与逐日用电明细上。</summary>
+    [RelayCommand]
+    private void OpenGridDetail()
+    {
+        UtilityAccountRuntime? picked = null;
+        if (_utilitySync is not null)
+        {
+            var runtimes = _utilitySync.Runtimes.Where(r => IsGridProvider(r.Account.ProviderId)).ToList();
+            picked = PickGridRuntime(runtimes);
+        }
+
+        if (picked is not null)
+        {
+            SelectUtilityAccount(picked.Account.Id);
+            UtilityDetailTab = 0; // 逐日用电
+        }
+        ThirdPartyPageTab = 1; // 电网
+        DismissDrawer();
+        SelectedNavIndex = 4; // 第三方
     }
 
     /// <summary>用水演示：热水器一天两段洗澡高峰；用水一律按吨（m³），和真机卡同一口径。</summary>
@@ -3930,6 +4262,13 @@ public partial class MainViewModel
         if (_seedingRange || _resettingSources) return;
         RefreshTrendCards();
         _ = RefreshEnergyStatsAsync(); // 换范围时顺手补一次云端历史（有节流，不会每次切换都打请求）
+    }
+
+    partial void OnSelectedGridRangeChanged(string value)
+    {
+        if (!_seedingRange) AppSettingsStore.SetGridRange(SelectedGridRange);
+        if (_seedingRange || _resettingSources) return;
+        RefreshTrendCards();
     }
 
     /// <summary>

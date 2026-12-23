@@ -246,7 +246,7 @@ if (-not $isTest) {
     if ($Notes) { Write-Host "Update notes: $($Notes.Length) chars" }
 } else {
     $Notes = ""
-    Write-Host "Test build: 跳过 changelog 检查与对外说明，只出单个安装包"
+    Write-Host "Test build: 跳过 changelog 检查与正式对外说明，只出单个安装包 + TEST-NOTES.md 更新差异"
 }
 
 Update-ProjectVersion $proj $targetVersion
@@ -334,6 +334,12 @@ foreach ($file in $artifacts) {
     Write-Host ("  {0}  ({1} MB)" -f (Split-Path -Leaf $file), $mb)
 }
 if (Test-Path -LiteralPath $sumsPath) { Write-Host "  $sumsName" }
+if ($isTest) {
+    $testNotesPath = Join-Path $releaseDir "TEST-NOTES.md"
+    if (Test-Path -LiteralPath $testNotesPath) {
+        Write-Host "  TEST-NOTES.md  （测试包更新差异，对比上一个测试包）"
+    }
+}
 if (-not $SkipInstaller) {
     Write-Host ""
     if ($Channel -eq "stable") {

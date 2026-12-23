@@ -11,7 +11,7 @@ namespace MiHomeHub.Services;
 
 /// <summary>
 /// 一张数据卡的静态定义：key、标题、单位、默认尺寸与主色。
-/// 首页看板的 7 张大卡 + 5 张空气小卡共用这一份，桌面组件、设置页都从这里取，
+/// 首页看板的 8 张大卡 + 5 张空气小卡共用这一份，桌面组件、设置页都从这里取，
 /// 避免「卡面上的名字」和「设置里的名字」各写一套后对不上。
 /// </summary>
 public sealed record DataCardDef(
@@ -35,6 +35,7 @@ public static class DataCardCatalog
     public const string Temp = "temp";
     public const string Hum = "hum";
     public const string Power = "power";
+    public const string Grid = "grid";
     public const string Water = "water";
     public const string Gas = "gas";
     public const string Tds = "tds";
@@ -46,6 +47,7 @@ public static class DataCardCatalog
         new DataCardDef(Temp, "温度", "室内温度曲线与舒适度", "℃", "#FFC07A", false),
         new DataCardDef(Hum, "湿度", "室内湿度曲线", "%", "#8FD9FF", false),
         new DataCardDef(Power, "用电", "用电量与用电趋势", "kWh", "#B3A6FF", false),
+        new DataCardDef(Grid, "电网", "电网户号逐日用电（需在「水电燃气」页登录）", "kWh", "#FFD45A", false),
         new DataCardDef(Water, "用水", "热水器、净水器的用水量", "m³", "#5FB4FF", false),
         new DataCardDef(Gas, "用气", "燃气热水器的用气量", "m³", "#FFB066", false),
         new DataCardDef(Tds, "水质", "净水器出水 TDS", "ppm", "#7BE3C4", false),
@@ -90,7 +92,7 @@ public static class DataCardCatalog
         {
             Temp => 0x47,
             Tds => 0x36,
-            Hum or Power or Water or Gas or Scale => 0x3D,
+            Hum or Power or Grid or Water or Gas or Scale => 0x3D,
             _ => 0x3D,
         };
         return new LinearGradientBrush

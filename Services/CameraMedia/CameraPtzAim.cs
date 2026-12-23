@@ -18,14 +18,14 @@ public static class CameraPtzAim
     private const double PanTolerance = 1.25;
     private const double TiltTolerance = 2.8;
 
-    /// <summary>转到目标角度；成功返回 null，失败返回原因。</summary>
+    /// <summary>转到目标角度；成功返回 null，失败返回原因。<paramref name="source"/> 是画面源里正在播的流名。</summary>
     public static async Task<string?> MoveToAsync(
-        string did, double targetAngle, double targetElevation,
+        string source, double targetAngle, double targetElevation,
         Action<double, double>? progress = null, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(did)) return "没有摄像头";
+        if (string.IsNullOrEmpty(source)) return "没有摄像头";
 
-        var (first, error) = await CameraGo2Rtc.ReadPtzPositionAsync(did, 800, ct).ConfigureAwait(false);
+        var (first, error) = await CameraGo2Rtc.ReadPtzPositionAsync(source, 800, ct).ConfigureAwait(false);
         if (first == null) return error ?? "读取云台角度失败";
         var pos = first.Value;
         progress?.Invoke(pos.Angle, pos.Elevation);
@@ -57,14 +57,14 @@ public static class CameraPtzAim
             for (var i = 0; i < steps; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                var moveError = await CameraGo2Rtc.MoveAsync(did, op, ct).ConfigureAwait(false);
+                var moveError = await CameraGo2Rtc.MoveAsync(source, op, ct).ConfigureAwait(false);
                 if (moveError != null) return moveError;
                 if (i + 1 < steps) await Task.Delay(420, ct).ConfigureAwait(false);
             }
 
             // 等电机走稳再读；读不到就原样把失败原因交出去
             await Task.Delay(650 + (steps - 1) * 300, ct).ConfigureAwait(false);
-            var (next, readError) = await CameraGo2Rtc.ReadPtzPositionAsync(did, 800, ct).ConfigureAwait(false);
+            var (next, readError) = await CameraGo2Rtc.ReadPtzPositionAsync(source, 800, ct).ConfigureAwait(false);
             if (next == null) return readError ?? "读取云台角度失败";
             pos = next.Value;
             progress?.Invoke(pos.Angle, pos.Elevation);

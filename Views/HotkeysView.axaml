@@ -216,7 +216,7 @@
                                Foreground="{DynamicResource Accent2Brush}" />
                 </Border>
             </StackPanel>
-            <TextBlock Grid.Column="1" Text="默认不占组合键，点铅笔录一个即可启用"
+            <TextBlock Grid.Column="1" Text="已带默认组合键，点铅笔可改"
                        Classes="Hint" VerticalAlignment="Center" />
         </Grid>
 

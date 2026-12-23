@@ -7,7 +7,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty.Ai;
 using MiHomeHub.Services.ThirdParty.Gree;
+using MiHomeHub.Services.ThirdParty.Haier;
 using MiHomeHub.Services.ThirdParty.Midea;
 using MiHomeHub.Services.ThirdParty.Roborock;
 using MiHomeHub.Services.ThirdParty.Tuya;
@@ -29,7 +31,30 @@ namespace MiHomeHub.Services.ThirdParty;
 /// </summary>
 public sealed class ThirdPartyHub
 {
+    // 静态字段按文本顺序初始化：这张表必须排在 Instance 之前（构造函数里会投影缓存设备并查它）
+    private const string IdentificationOnlyPrefix = "支持：仅识别品类（暂未接入状态读取）";
+
+    /// <summary>只识别品类、还没接入读取协议的品类（美的型号码 + 石头洗衣机 / 割草机等）：没有读数，也不给控件。</summary>
+    private static readonly HashSet<string> IdentificationOnlyCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "lamp", "bathroom-heater", "dishwasher", "kitchen-cooler", "air-detector", "microwave",
+        "steam-oven", "counter-oven", "range-hood", "robot-vacuum", "smart-toilet", "boiler",
+        "heat-pump", "air-purifier", "top-washer", "water-heater", "pressure-cooker",
+        "water-purifier", "air-circulator", "humidifier", "dehumidifier", "midea-device",
+        "washing-machine", "mower", "roborock-device", "haier-device",
+    };
+
+    /// <summary>
+    /// 局域网零配置发现的品牌：整个广播域里的设备都会回应，扫到的可能是别人家 / 隔壁房间的。
+    /// 这些品牌必须用户确认「添加」或由已登录的账号档案自动认领（CloudOwned）才进设备列表。
+    /// </summary>
+    private static readonly HashSet<string> ConfirmationBrands =
+        new(StringComparer.OrdinalIgnoreCase) { "gree", "midea" };
+
     public static ThirdPartyHub Instance { get; } = new();
+
+    /// <summary>投影设备在线位变化（did 带品牌前缀，true = 恢复在线）：界面据此把卡片挪进 / 挪出离线区。</summary>
+    public event Action<string, bool>? ProjectionOnlineChanged;
 
     // 本地约定的键位（与投影注入的 AcSchema 一致），翻译集中在这里
     private const int PowerSiid = ThirdPartyProjection.PowerSiid;
@@ -59,10 +84,20 @@ public sealed class ThirdPartyHub
         _providers.Add(new RoborockProvider());
         // 涂鸦（智能生活 / Tuya Smart）：云端拿清单与功能点，读写走 OpenAPI
         _providers.Add(new TuyaProvider());
+        // 海尔：手机号 + 密码（或刷新令牌）走官方云，WebSocket 长连接下发，全品类先接空调
+        _providers.Add(new HaierProvider());
 
         // 缓存里读回来的设备先投影一遍：首页 / 第三方页首屏直接有卡，不用等局域网扫完
         _cachedDevices = ThirdPartyDeviceCache.Load();
-        if (_cachedDevices.Count > 0) BuildProjection("");
+        if (_cachedDevices.Count > 0)
+        {
+            // 老缓存里的美的设备按当前型号码表重新识别一遍：新版本补了品类后不用等重新扫描才变过来
+            var refreshed = false;
+            foreach (var cached in _cachedDevices)
+                if (MideaProvider.RefreshCachedCatalog(cached.Device)) refreshed = true;
+            if (refreshed) ThirdPartyDeviceCache.Save(_cachedDevices);
+            BuildProjection("");
+        }
     }
 
     /// <summary>全部已知第三方设备：品牌客户端手里的实时清单优先，缓存里还没被扫回来的接在后面。</summary>
@@ -101,18 +136,130 @@ public sealed class ThirdPartyHub
         var succeeded = new HashSet<IThirdPartyProvider>();
         foreach (var provider in _providers)
         {
+            var discovered = false;
             try
             {
                 total += await provider.DiscoverAsync(ct);
                 succeeded.Add(provider);
+                discovered = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // 品牌扫描失败（网卡不可用 / 设备休眠）只影响它自己，下一次轮询再扫
             }
+
+            // 扫到设备后统一跑 AI 面板：先把上次手动优化保存的面板恢复回来（不依赖模型配置），
+            // 再对本轮扫到且愿意走 AI 的品牌自动补全；缓存命中时不会重复请求模型
+            if (provider is IThirdPartyAiPanelSource source && provider.Devices.Count > 0)
+            {
+                try
+                {
+                    // 只给已接入的设备处理：待确认 / 被忽略的邻居设备不白耗模型调用
+                    var approved = new Ledger();
+                    var devices = provider.Devices.Where(approved.IsApproved).ToList();
+                    if (devices.Count > 0)
+                    {
+                        ThirdPartyAiPanelService.RestoreApplied(source, devices);
+                        if (discovered)
+                            await ThirdPartyAiPanelService.EnhanceAsync(provider, devices, ct);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // 单品牌 AI 面板失败只回退到规则面板，下一次扫描再试
+                }
+            }
         }
         UpdateCache(succeeded);
         return total;
+    }
+
+    /// <summary>
+    /// 当前已接设备里「需要 AI 生成面板」与「已经套用 AI 面板」的数量：
+    /// 接入设置里的生成结果提示与按钮文案用，品牌无关。
+    /// </summary>
+    public (int Generated, int Eligible) AiPanelSummary()
+    {
+        var ledger = new Ledger();
+        var generated = 0;
+        var eligible = 0;
+        foreach (var provider in _providers)
+        {
+            if (provider is not IThirdPartyAiPanelSource source) continue;
+            foreach (var device in provider.Devices)
+            {
+                try
+                {
+                    if (!ledger.IsApproved(device) || !source.WantsAiPanel(device)) continue;
+                    eligible++;
+                    if (source.HasAiPanel(device)) generated++;
+                }
+                catch
+                {
+                    // 单台设备状态取不到不影响整个汇总
+                }
+            }
+        }
+        return (generated, eligible);
+    }
+
+    /// <summary>关掉 AI 面板开关时，把各品牌已经套用 AI 面板的设备退回规则面板。</summary>
+    public void ResetAiPanels()
+    {
+        foreach (var provider in _providers)
+        {
+            if (provider is IThirdPartyAiPanelSource source)
+            {
+                try
+                {
+                    source.ResetAiPanels();
+                }
+                catch
+                {
+                    // 单个品牌退回失败不影响其他品牌
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 单台第三方设备的「AI 优化」：只按这台设备当前拿到的协议字段重排控制面板，
+    /// 跳过缓存重新请模型生成并原地应用；不支持 AI 面板的品牌 / 品类会返回原因。
+    /// </summary>
+    public async Task<ThirdPartyAiOptimizeResult> OptimizeDeviceAsync(string did, CancellationToken ct = default)
+    {
+        var provider = ProviderFor(did);
+        if (provider is null) return new(false, "没有找到这台第三方设备");
+        var id = DeviceIdOf(did, provider.DidPrefix);
+        var device = provider.Devices.FirstOrDefault(d =>
+                         string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))
+                     ?? _cachedDevices.FirstOrDefault(c =>
+                         string.Equals(c.Device.Did, did, StringComparison.OrdinalIgnoreCase))?.Device;
+        if (device is null) return new(false, "没有找到这台第三方设备");
+        if (!new Ledger().IsApproved(device)) return new(false, "这台设备还没确认接入");
+        return await ThirdPartyAiPanelService.OptimizeAsync(provider, device, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>这台第三方设备当前是否有可优化的协议字段（用来决定详情底部显示不显示 AI 优化入口）。</summary>
+    public bool CanOptimizeDevice(string did)
+    {
+        var provider = ProviderFor(did);
+        if (provider is not Ai.IThirdPartyAiPanelSource source) return false;
+        var id = DeviceIdOf(did, provider.DidPrefix);
+        var device = provider.Devices.FirstOrDefault(d =>
+                         string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))
+                     ?? _cachedDevices.FirstOrDefault(c =>
+                         string.Equals(c.Device.Did, did, StringComparison.OrdinalIgnoreCase))?.Device;
+        if (device is null) return false;
+        try
+        {
+            return source.AiPanelUnavailableReason(device) is null;
+        }
+        catch
+        {
+            /* 协议字段还没准备好或读取异常时先不露入口，下次打开抽屉再算 */
+            return false;
+        }
     }
 
     /// <summary>
@@ -126,6 +273,7 @@ public sealed class ThirdPartyHub
         var next = new List<ThirdPartyDeviceCache.Entry>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        var ledger = new Ledger();
         void Add(ThirdPartyDevice device, long seenAt)
         {
             if (string.IsNullOrEmpty(device.Id) || !seen.Add(device.Did)) return;
@@ -134,31 +282,92 @@ public sealed class ThirdPartyHub
 
         foreach (var provider in _providers)
         {
-            foreach (var device in provider.Devices) Add(device, now);
+            // 只缓存已确认接入的设备：没确认 / 忽略的别人家设备不落盘，下次启动也不会再冒出来
+            foreach (var device in provider.Devices)
+                if (ledger.IsApproved(device)) Add(device, now);
             if (provider is TuyaProvider && succeeded.Contains(provider)) continue;
             foreach (var cached in _cachedDevices)
             {
-                if (cached.Device.Did.StartsWith(provider.DidPrefix, StringComparison.OrdinalIgnoreCase))
+                if (cached.Device.Did.StartsWith(provider.DidPrefix, StringComparison.OrdinalIgnoreCase)
+                    && ledger.IsApproved(cached.Device))
                     Add(cached.Device, cached.LastSeenUnix);
             }
         }
 
-        if (next.Count == 0) return;
+        // 一台都不剩时也要把空清单写回去，别把旧缓存留在盘上
         _cachedDevices = next;
         ThirdPartyDeviceCache.Save(next);
+    }
+
+    // 接入选择的一次性快照：allow / ignore 来自各品牌凭据文件，云档案设备号来自美居账号档案。
+    // 每次操作现读一份（品牌与设备数量都很小），免得跨会话改了设置这边还拿着旧的。
+    private sealed class Ledger
+    {
+        private readonly Dictionary<string, (HashSet<string> Allow, HashSet<string> Ignore)> _decisions =
+            new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _cloudOwned = MideaProvider.CloudOwnedIds();
+
+        public Ledger()
+        {
+            foreach (var brand in ConfirmationBrands)
+            {
+                var allow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var ignore = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (key, value) in ThirdPartyCredentialStore.Load(brand))
+                {
+                    if (value != "1") continue;
+                    if (key.StartsWith("allow:", StringComparison.Ordinal)) allow.Add(key[6..]);
+                    else if (key.StartsWith("ignore:", StringComparison.Ordinal)) ignore.Add(key[7..]);
+                }
+                _decisions[brand] = (allow, ignore);
+            }
+        }
+
+        // 账号档案里有的就是自己账号下的设备：自动认领，不用在「发现新设备」里手动挑
+        // （美居、格力云账号；格力云与局域网同 MAC 时 CloudOwned 置位，一并认领）
+        public bool IsCloudOwned(ThirdPartyDevice device) =>
+            device.CloudOwned
+            || (string.Equals(device.Brand, "midea", StringComparison.OrdinalIgnoreCase)
+                && _cloudOwned.Contains(device.Id));
+
+        public bool IsApproved(ThirdPartyDevice device)
+        {
+            if (!ConfirmationBrands.Contains(device.Brand)) return true;
+            if (IsCloudOwned(device)) return true;
+            return _decisions.TryGetValue(device.Brand, out var d) && d.Allow.Contains(device.Id);
+        }
+
+        public bool IsIgnored(ThirdPartyDevice device) =>
+            ConfirmationBrands.Contains(device.Brand)
+            && !IsCloudOwned(device)
+            && _decisions.TryGetValue(device.Brand, out var d) && d.Ignore.Contains(device.Id);
+
+        public bool IsPending(ThirdPartyDevice device) =>
+            ConfirmationBrands.Contains(device.Brand) && !IsApproved(device) && !IsIgnored(device);
     }
 
     /// <summary>把已知第三方设备投影成 <see cref="MijiaDevice"/>；同一 did 始终返回同一实例。</summary>
     public List<MijiaDevice> BuildProjection(string homeId)
     {
         var list = new List<MijiaDevice>();
+        var ledger = new Ledger();
         foreach (var (provider, device) in AllKnownDevices())
         {
+            // 局域网扫到但没确认接入的设备（大概率是邻居 / 同层别人家的）不投影进列表
+            if (!ledger.IsApproved(device)) continue;
             // 缺授权（美的 V3 没 token）的设备不进列表：宁可不显示，也不给一张点不动的卡
             if (!device.Controllable) continue;
 
             lock (_lock)
             {
+                // 缓存里恢复出来的旧投影按当时识别到的品类建；新版本补了型号码表（如美的 0xD9 认回洗衣机）或云端改正品类后，
+                // 设备品类和投影对不上就按新品类重建，不然旧卡片会一直停在「仅识别品类」、面板也挂不出来
+                var expectedCategory = ThirdPartyProjection.NormalizeCategory(device.Category);
+                if (_projections.TryGetValue(device.Did, out var existing)
+                    && !string.Equals(existing.CategoryName, expectedCategory, StringComparison.OrdinalIgnoreCase))
+                {
+                    _projections.Remove(device.Did);
+                }
                 if (!_projections.TryGetValue(device.Did, out var projected))
                 {
                     projected = ThirdPartyProjection.Create(device, homeId);
@@ -173,13 +382,53 @@ public sealed class ThirdPartyHub
                     // 合成规格直接挂上：抽屉打开就有控件，不再去云端 / 公开规格站空跑一次
                     if (projected.Spec is null && tuya.SpecFor(device.Id) is { Valid: true } spec)
                         projected.ApplySpec(spec);
+                    // AI 面板生成完成后会换上新的合成规格：引用变了就重新挂到投影设备上
+                    else if (tuya.SpecFor(device.Id) is { Valid: true } refreshed &&
+                             !ReferenceEquals(projected.Spec, refreshed))
+                        projected.ApplySpec(refreshed);
                     // 协议能力（调试）：功能点表 + 最近一拍的值，抽屉里那一块直接读这里
                     var (feature, detail) = tuya.ProtocolDebugFor(device.Id);
                     projected.ApplyProtocolInfo(feature, detail);
                 }
+                else
+                {
+                    // 美的净饮设备（0xED）：本地合成规格直接挂上，抽屉打开就有开关 / 童锁 / TDS / 滤芯等控件
+                    if (provider is MideaProvider midea
+                        && midea.WaterSpecFor(device.Id) is { Valid: true } waterSpec
+                        && !ReferenceEquals(projected.Spec, waterSpec))
+                        projected.ApplySpec(waterSpec);
+                    // 海尔非空调：按数字模型合成的规格直接挂上（空调返回 null，走下面的 AI 面板）
+                    if (provider is IThirdPartyMiotBridge bridge &&
+                        !(provider is Ai.IThirdPartyAiPanelSource aiCheck && aiCheck.AiSpecFor(device.Id) is { Valid: true }) &&
+                        bridge.SpecFor(device.Id) is { Valid: true } bridgeSpec &&
+                        !ReferenceEquals(projected.Spec, bridgeSpec))
+                        projected.ApplySpec(bridgeSpec);
+                    if (provider is HaierProvider haier)
+                    {
+                        // 协议能力（调试）：数字模型的属性与当前值，没对上专用面板也能对照排查
+                        var (feature, detail) = haier.ProtocolDebugFor(device.Id);
+                        projected.ApplyProtocolInfo(feature, detail);
+                    }
+                    if (provider is Ai.IThirdPartyAiPanelSource aiSource &&
+                        aiSource.AiSpecFor(device.Id) is { Valid: true } aiSpec &&
+                        !ReferenceEquals(projected.Spec, aiSpec))
+                    {
+                        // 非涂鸦品牌：AI 优化面板只换详情页 Spec，不重算本地注入的空调 / 扫地机能力
+                        projected.ApplyAiSpec(aiSpec);
+                    }
+                }
                 // 名称与型号跟随设备自报；IP 不进界面
+                // CloudName 也要一起更新：主界面套本机改名时会用 CloudName 回填显示名（ApplyNameOverrides），
+                // 只改 Name 不换 CloudName，下一拍就会被旧名字（如老缓存里的「美的空调 1134」）盖回去
+                if (!string.IsNullOrWhiteSpace(device.Name) && !string.Equals(projected.CloudName, device.Name, StringComparison.Ordinal))
+                    projected.CloudName = device.Name;
                 if (!string.IsNullOrWhiteSpace(device.Name) && projected.Name != device.Name)
                     projected.SetDisplayName(device.Name);
+                // 只识别品类的设备即便没有读数也没轮询：抽屉调试区提前贴一行说明，能看出是「暂未接入」而不是坏了
+                if ((provider is MideaProvider or RoborockProvider) && !projected.HasDebugInfo && projected.Spec is null
+                    && CapabilityTextOf(projected.CategoryName) is { Length: > 0 } identification
+                    && identification.StartsWith(IdentificationOnlyPrefix, StringComparison.Ordinal))
+                    projected.ApplyProtocolInfo(identification, "");
                 // 云端档案（真实型号 / 图片）随时可能补齐：每次投影都同步一份，卡片与设置页立刻跟上
                 if (projected.ThirdPartyMarketModel != device.MarketModel)
                     projected.ThirdPartyMarketModel = device.MarketModel;
@@ -191,46 +440,173 @@ public sealed class ThirdPartyHub
                 list.Add(projected);
             }
         }
+        // 已取消接入 / 取消授权的设备从投影表里摘掉，换家庭重载时 ProjectionsFor 不会再把它带回来
+        lock (_lock)
+        {
+            var keep = new HashSet<string>(list.Select(d => d.Did), StringComparer.OrdinalIgnoreCase);
+            foreach (var did in _projections.Keys.Where(k => !keep.Contains(k)).ToList())
+                _projections.Remove(did);
+        }
         return list;
     }
 
-    /// <summary>设置页的设备清单：名称、型号 / IP / 加密代次、在线位。</summary>
-    public List<ThirdPartyDeviceInfo> DevicesForDisplay()
+    /// <summary>设置页「已接入」清单：只列确认接入过的设备（名称 / 型号 / IP / 加密代次 / 在线位）；传 brand 时只列该品牌。</summary>
+    public List<ThirdPartyDeviceInfo> DevicesForDisplay(string? brand = null)
     {
         var list = new List<ThirdPartyDeviceInfo>();
+        var ledger = new Ledger();
         lock (_lock)
         {
             foreach (var (_, device) in AllKnownDevices())
             {
-                var online = device.Controllable && (_projections.TryGetValue(device.Did, out var projected)
-                    ? projected.IsOnline
-                    : true);
-                var brand = ThirdPartyProjection.BrandLabel(device.Brand);
+                if (!ledger.IsApproved(device)) continue;
+                if (!string.IsNullOrEmpty(brand)
+                    && !string.Equals(device.Brand, brand, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                // 缺授权（如美的 V3 没美居 token）的设备根本不参与读取，不能标成离线；界面上单独显示「需授权」
+                var needsAuth = !device.Controllable
+                    && !string.Equals(device.Brand, "haier", StringComparison.OrdinalIgnoreCase);
+                var online = !needsAuth
+                    && (_projections.TryGetValue(device.Did, out var projected)
+                        ? projected.IsOnline
+                        : true);
+                var brandLabel = ThirdPartyProjection.BrandLabel(device.Brand);
                 var cipher = string.IsNullOrEmpty(device.Cipher) ? "未知加密" : device.Cipher;
                 // 登录过品牌云时优先显示真实市售型号，局域网协议只有类型码
                 var model = !string.IsNullOrWhiteSpace(device.MarketModel)
                     ? device.MarketModel
                     : string.IsNullOrWhiteSpace(device.Model)
-                        ? (device.Category == "vacuum" ? "扫地机" : "空调")
+                        ? (device.Category switch
+                        {
+                            "vacuum" => "扫地机",
+                            "mopping-machine" => "洗地机",
+                            "refrigerator" => "冰箱",
+                            "washer" => "洗衣机",
+                            "dryer" => "干衣机",
+                            "oven" => "蒸烤箱",
+                            "washing-machine" => "洗衣机",
+                            "mower" => "割草机",
+                            _ => string.Equals(device.Brand, "gree", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(device.Brand, "haier", StringComparison.OrdinalIgnoreCase)
+                                ? "空调"
+                                : string.IsNullOrWhiteSpace(device.TypeName) ? "设备" : device.TypeName,
+                        })
                         : device.Model;
                 var note = string.IsNullOrWhiteSpace(device.Note) ? "" : $" · {device.Note}";
-                // 涂鸦没有可显示的局域网地址：详情写「品类 + 云端」，不要留一段空白分隔符
+                // 云端档案里的房间名（客厅 / 主卧）：自己账号下的设备用来一眼认出来
+                var room = string.IsNullOrWhiteSpace(device.RoomName) ? "" : $" · {device.RoomName}";
+                // 纯云端接入的设备（涂鸦 / 石头洗地机 / 格力云兜底 / 海尔）没有可显示的局域网地址：
+                // 详情写「品类 + 云端」，不要留空白分隔符
                 if (string.Equals(device.Brand, "tuya", StringComparison.OrdinalIgnoreCase))
                 {
                     var product = model.StartsWith("tuya.", StringComparison.OrdinalIgnoreCase)
                         ? model[5..] : "";
-                    var label = string.IsNullOrWhiteSpace(product) ? brand : $"{brand} {product}";
-                    list.Add(new ThirdPartyDeviceInfo(device.Name, $"{label} · {cipher}{note}", online));
+                    if (string.IsNullOrWhiteSpace(product)) product = device.TypeName;
+                    var label = string.IsNullOrWhiteSpace(product) ? brandLabel : $"{brandLabel} {product}";
+                    list.Add(new ThirdPartyDeviceInfo(device.Name, $"{label} · {cipher}{note}", online, device.Brand, device.Id));
+                    continue;
+                }
+                if (device.Port == 0)
+                {
+                    list.Add(new ThirdPartyDeviceInfo(device.Name, $"{brandLabel} {model}{room} · {cipher}{note}", online, device.Brand, device.Id));
                     continue;
                 }
                 list.Add(new ThirdPartyDeviceInfo(
                     device.Name,
-                    $"{brand} {model} · {device.Ip} · {cipher}{note}",
-                    online));
+                    $"{brandLabel} {model}{room} · {device.Ip} · {cipher}{note}",
+                    online,
+                    device.Brand,
+                    device.Id,
+                    ConfirmationBrands.Contains(device.Brand),
+                    needsAuth));
             }
         }
         return list;
     }
+
+    /// <summary>
+    /// 设置页「发现新设备」清单：局域网扫到、还没确认接入的设备（格力 / 美的）。
+    /// 不连它们也不读状态，只给用来辨认的信息：品类 / 产品型号、房间、IP、编号。
+    /// </summary>
+    public List<ThirdPartyPendingInfo> PendingDevicesForDisplay(string? brand = null)
+    {
+        var list = new List<ThirdPartyPendingInfo>();
+        var ledger = new Ledger();
+        lock (_lock)
+        {
+            foreach (var (_, device) in AllKnownDevices())
+            {
+                if (!ledger.IsPending(device)) continue;
+                if (!string.IsNullOrEmpty(brand)
+                    && !string.Equals(device.Brand, brand, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                list.Add(new ThirdPartyPendingInfo(device.Name, PendingDetailOf(device), device.Brand, device.Id));
+            }
+        }
+        return list;
+    }
+
+    /// <summary>待确认设备的副标题：品牌 + 产品型号（云端档案有才有）· 房间 · IP · 加密代次 · 备注。</summary>
+    private static string PendingDetailOf(ThirdPartyDevice device)
+    {
+        var brandLabel = ThirdPartyProjection.BrandLabel(device.Brand);
+        var model = !string.IsNullOrWhiteSpace(device.MarketModel)
+            ? device.MarketModel
+            : !string.IsNullOrWhiteSpace(device.Model) ? device.Model : device.TypeName;
+        var parts = new List<string>();
+        var head = string.Join(" ", new[] { brandLabel, model }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (head.Length > 0) parts.Add(head);
+        if (!string.IsNullOrWhiteSpace(device.RoomName)) parts.Add(device.RoomName);
+        if (!string.IsNullOrWhiteSpace(device.Ip)) parts.Add($"IP {device.Ip}");
+        if (!string.IsNullOrWhiteSpace(device.Cipher)) parts.Add(device.Cipher);
+        if (!string.IsNullOrWhiteSpace(device.Note)) parts.Add(device.Note);
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>扫到但还没确认接入的设备总数（格力 / 美的），给主页提示与扫描状态行报数。</summary>
+    public int PendingCount()
+    {
+        var ledger = new Ledger();
+        lock (_lock)
+            return AllKnownDevices().Count(d => ledger.IsPending(d.Device));
+    }
+
+    /// <summary>用户确认「这台是我的」：写入 allow 选择，退出待确认清单、投影成设备卡。</summary>
+    public void ApproveDevice(string brand, string id) => SaveDecision(brand, id, "allow");
+
+    /// <summary>用户点「忽略」：记住这台，之后再扫到也不再列进待确认清单。</summary>
+    public void IgnoreDevice(string brand, string id)
+    {
+        SaveDecision(brand, id, "ignore");
+        DropProjection(brand, id);
+    }
+
+    /// <summary>把已接入的设备移出列表：清掉 allow 选择，回到「发现新设备」里可以重新添加或忽略。</summary>
+    public void RemoveApprovedDevice(string brand, string id)
+    {
+        if (!ConfirmationBrands.Contains(brand)) return;
+        var map = ThirdPartyCredentialStore.Load(brand);
+        map.Remove($"allow:{id}");
+        ThirdPartyCredentialStore.Save(brand, map);
+        DropProjection(brand, id);
+    }
+
+    private static void SaveDecision(string brand, string id, string decision)
+    {
+        var map = ThirdPartyCredentialStore.Load(brand);
+        map.Remove($"allow:{id}");
+        map.Remove($"ignore:{id}");
+        map[$"{decision}:{id}"] = "1";
+        ThirdPartyCredentialStore.Save(brand, map);
+    }
+
+    private void DropProjection(string brand, string id)
+    {
+        lock (_lock) _projections.Remove($"{brand}:{id}");
+    }
+
+    /// <summary>按最新接入选择重写本机缓存：添加 / 忽略 / 移除后立刻落盘，重启不用等下一次扫描。</summary>
+    public void RefreshCache() => UpdateCache(new HashSet<IThirdPartyProvider>(_providers));
 
     /// <summary>
     /// 取当前全部第三方投影，并挂到给定家庭下（同一局域网内，换家庭看到的还是这几台）。
@@ -273,6 +649,15 @@ public sealed class ThirdPartyHub
                     // 顺带把这拍的功能点表与当前值贴到抽屉的「协议能力（调试）」
                     if (provider is TuyaProvider tuya)
                         SetProtocolInfo(group.Key, tuya.ProtocolDebugFor(DeviceIdOf(group.Key, provider.DidPrefix)));
+                    else if (provider is HaierProvider haier)
+                    {
+                        var id = DeviceIdOf(group.Key, provider.DidPrefix);
+                        SetProjectionOnline(group.Key, haier.IsOnlineFor(id));
+                        SetProtocolInfo(group.Key, haier.ProtocolDebugFor(id));
+                        // 冰箱没有米家规格，运行状态卡（冷藏 / 冷冻温度摘要）由品牌客户端按属性算好贴上来
+                        if (haier.ApplianceSummaryFor(id) is { } summary)
+                            ApplyApplianceState(group.Key, summary.Running, summary.Status, summary.RemainingMinutes);
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -311,9 +696,17 @@ public sealed class ThirdPartyHub
                     (FanSiid, FanPiid) => snapshot.FanLevel,
                     (ThirdPartyProjection.VacuumBatterySiid, ThirdPartyProjection.VacuumBatteryPiid)
                         => snapshot.BatteryPercent,
-                    _ => null,
+                    _ => provider is MideaProvider midea
+                        ? MideaWaterSpec.ValueOf(snapshot, key.Siid, key.Piid)
+                          ?? ExtraAiValue(snapshot, key.Siid, key.Piid)
+                        : ExtraAiValue(snapshot, key.Siid, key.Piid),
                 };
                 if (value != null) map[key] = value;
+                // 离线快照读不到电量：写 -1 表示「未知」，让界面把上一次的 100% 清掉，别和「离线」并排挂着
+                else if (!snapshot.Online
+                         && key.Siid == ThirdPartyProjection.VacuumBatterySiid
+                         && key.Piid == ThirdPartyProjection.VacuumBatteryPiid)
+                    map[key] = -1;
             }
         }
     }
@@ -330,20 +723,95 @@ public sealed class ThirdPartyHub
         // 按键位表读写的品牌（涂鸦）：siid/piid 本身就是它自己的绑定，不再翻成固定动作
         if (provider is IThirdPartyMiotBridge bridge)
             return bridge.WritePropAsync(DeviceIdOf(did, provider.DidPrefix), siid, piid, value, ct);
+        // 美的净饮设备（0xED）：开关 / 童锁 / 冲洗 / 加热 / 保温 / 目标温度按本地规格的键位翻成 ED 命令
+        if (provider is MideaProvider midea && midea.IsWaterPurifier(did)
+            && MideaWaterSpec.TryMapWrite(siid, piid, out var waterKind))
+            return midea.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
+                new ThirdPartyCommand(waterKind, ToDouble(value)), ct);
 
         var kind = (siid, piid) switch
         {
             (PowerSiid, PowerPiid) => ThirdPartyCommandKind.Power,
             (ModeSiid, ModePiid) => ThirdPartyCommandKind.Mode,
             (TempSiid, TempPiid) => ThirdPartyCommandKind.TargetTemp,
+            (FanSiid, FanPiid) when provider is Roborock.RoborockProvider => ThirdPartyCommandKind.VacuumFan,
             (FanSiid, FanPiid) => ThirdPartyCommandKind.FanLevel,
+            (Ai.ThirdPartyAiFields.AcExtraSiid, Ai.ThirdPartyAiFields.AcEcoPiid) => ThirdPartyCommandKind.AcEco,
+            (Ai.ThirdPartyAiFields.AcExtraSiid, Ai.ThirdPartyAiFields.AcTurboPiid) => ThirdPartyCommandKind.AcTurbo,
+            (Ai.ThirdPartyAiFields.AcExtraSiid, Ai.ThirdPartyAiFields.AcSleepPiid) => ThirdPartyCommandKind.AcSleep,
+            (Ai.ThirdPartyAiFields.AcExtraSiid, Ai.ThirdPartyAiFields.AcFollowMePiid) => ThirdPartyCommandKind.AcFollowMe,
+            (Ai.ThirdPartyAiFields.VacuumExtraSiid, Ai.ThirdPartyAiFields.VacuumWaterPiid)
+                when provider is Roborock.RoborockProvider => ThirdPartyCommandKind.VacuumWater,
+            (Ai.ThirdPartyAiFields.VacuumExtraSiid, Ai.ThirdPartyAiFields.VacuumMopPiid)
+                when provider is Roborock.RoborockProvider => ThirdPartyCommandKind.VacuumMop,
+            (Ai.ThirdPartyAiFields.VacuumExtraSiid, Ai.ThirdPartyAiFields.VacuumDndPiid)
+                when provider is Roborock.RoborockProvider => ThirdPartyCommandKind.VacuumDnd,
+            (Ai.ThirdPartyAiFields.ApplianceExtraSiid, Ai.ThirdPartyAiFields.ApplianceRunPiid)
+                when provider is Midea.MideaProvider => ThirdPartyCommandKind.Start,
+            (Ai.ThirdPartyAiFields.ApplianceExtraSiid, Ai.ThirdPartyAiFields.ApplianceProgramPiid)
+                when provider is Midea.MideaProvider => ThirdPartyCommandKind.ApplianceProgram,
+            (Ai.ThirdPartyAiFields.ApplianceExtraSiid, Ai.ThirdPartyAiFields.ApplianceParam1Piid)
+                when provider is Midea.MideaProvider => ThirdPartyCommandKind.ApplianceParam1,
+            (Ai.ThirdPartyAiFields.ApplianceExtraSiid, Ai.ThirdPartyAiFields.ApplianceParam2Piid)
+                when provider is Midea.MideaProvider => ThirdPartyCommandKind.ApplianceParam2,
+            (Ai.ThirdPartyAiFields.ApplianceExtraSiid, Ai.ThirdPartyAiFields.ApplianceWaterLevelPiid)
+                when provider is Midea.MideaProvider => ThirdPartyCommandKind.ApplianceWaterLevel,
             _ => (ThirdPartyCommandKind?)null,
         };
         if (kind == null)
-            throw new NotSupportedException($"第三方设备暂不支持下发 siid={siid} piid={piid}（目前开放电源 / 模式 / 温度 / 风速）");
+            throw new NotSupportedException($"第三方设备暂不支持下发 siid={siid} piid={piid}");
         return provider.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
             new ThirdPartyCommand(kind.Value, ToDouble(value)), ct);
     }
+
+    /// <summary>非涂鸦品牌 AI 面板的扩展读数：只从真实快照 / 原始字段取，没有就返回 null。</summary>
+    private static object? ExtraAiValue(DeviceSnapshot snapshot, int siid, int piid)
+    {
+        if (siid == Ai.ThirdPartyAiFields.AcExtraSiid)
+        {
+            switch (piid)
+            {
+                case Ai.ThirdPartyAiFields.AcEcoPiid: return RawValue(snapshot.Raw, "eco");
+                case Ai.ThirdPartyAiFields.AcTurboPiid: return RawValue(snapshot.Raw, "turbo");
+                case Ai.ThirdPartyAiFields.AcSleepPiid: return RawValue(snapshot.Raw, "sleep");
+                case Ai.ThirdPartyAiFields.AcFollowMePiid: return RawValue(snapshot.Raw, "followMe");
+                case Ai.ThirdPartyAiFields.IndoorTempPiid:
+                    return RawValue(snapshot.Raw, "indoor") ?? snapshot.CurrentTemp;
+                case Ai.ThirdPartyAiFields.OutdoorTempPiid: return RawValue(snapshot.Raw, "outdoor");
+            }
+        }
+        if (siid == Ai.ThirdPartyAiFields.VacuumExtraSiid)
+        {
+            switch (piid)
+            {
+                case Ai.ThirdPartyAiFields.VacuumWaterPiid: return snapshot.WaterLevel;
+                case Ai.ThirdPartyAiFields.VacuumMopPiid: return snapshot.MopMode;
+                case Ai.ThirdPartyAiFields.VacuumDndPiid:
+                    return snapshot.Vacuum is { HasDnd: true } dnd ? dnd.DndEnabled : null;
+            }
+        }
+        if (siid == Ai.ThirdPartyAiFields.ApplianceExtraSiid)
+        {
+            switch (piid)
+            {
+                case Ai.ThirdPartyAiFields.ApplianceRunPiid: return snapshot.Running;
+                case Ai.ThirdPartyAiFields.ApplianceStatusPiid: return snapshot.Status;
+                case Ai.ThirdPartyAiFields.ApplianceRemainingPiid: return snapshot.RemainingMinutes;
+                case Ai.ThirdPartyAiFields.ApplianceProgramPiid: return RawValue(snapshot.Raw, "program");
+                case Ai.ThirdPartyAiFields.ApplianceParam1Piid:
+                    return RawValue(snapshot.Raw, "waterTemp") ?? RawValue(snapshot.Raw, "intensity");
+                case Ai.ThirdPartyAiFields.ApplianceParam2Piid:
+                    return RawValue(snapshot.Raw, "spin");
+                case Ai.ThirdPartyAiFields.ApplianceWaterLevelPiid: return RawValue(snapshot.Raw, "waterLevel");
+                case Ai.ThirdPartyAiFields.ApplianceDoorPiid: return RawValue(snapshot.Raw, "door");
+                case Ai.ThirdPartyAiFields.ApplianceCurrentTempPiid: return snapshot.CurrentTemp;
+            }
+        }
+        return null;
+    }
+
+    private static object? RawValue(IReadOnlyDictionary<string, object?>? raw, string key) =>
+        raw != null && raw.TryGetValue(key, out var value) ? value : null;
 
     /// <summary>读一组键对应的第三方快照（探针 / 单点读取用）。</summary>
     public async Task<DeviceSnapshot?> ReadAsync(string did, CancellationToken ct)
@@ -415,8 +883,40 @@ public sealed class ThirdPartyHub
     /// <summary>美居登录过的账号（只回显，不含密码）。</summary>
     public string MideaAccount => MideaProvider.Account;
 
+    /// <summary>美居账号下的设备台数（最近一次登录拉到的云端设备清单）。</summary>
+    public int MideaCloudDeviceCount => MideaProvider.CloudDeviceCount();
+
     /// <summary>美居上次登录成功保存的密码（加密落盘，只用于回填输入框）。</summary>
     public string MideaPassword => MideaProvider.Password;
+
+    // ===== 格力云兜底（Gree+ 账号） =====
+
+    public string GreeCloudAccount => GreeProvider.CloudAccount;
+    public string GreeCloudPassword => GreeProvider.CloudPassword;
+    public string GreeCloudRegionKey => GreeProvider.CloudRegionKey;
+
+    /// <summary>验证 Gree+ 账号并保存；返回账号下云端设备数。</summary>
+    public Task<(int Count, string Detail)> AuthorizeGreeCloudAsync(
+        string account, string password, string regionKey, CancellationToken ct) =>
+        GreeProvider.AuthorizeCloudAsync(account, password, regionKey, ct);
+
+    // ===== 海尔云（手机号 + 密码 / 刷新令牌） =====
+
+    public string HaierAccount => HaierProvider.Account;
+    public string HaierPassword => HaierProvider.Password;
+    public string HaierTokenClientId => HaierProvider.TokenClientId;
+    public string HaierRefreshToken => HaierProvider.RefreshToken;
+    public string HaierAppSource => HaierProvider.AppSource;
+
+    /// <summary>海尔手机号 + 密码登录并保存令牌；返回账号下设备数。</summary>
+    public Task<(int Count, string Detail)> AuthorizeHaierAsync(
+        string phone, string password, CancellationToken ct) =>
+        HaierProvider.AuthorizePhoneAsync(phone, password, ct);
+
+    /// <summary>海尔多端刷新令牌登录（抓包或已登录设备的备用方式）。</summary>
+    public Task<(int Count, string Detail)> AuthorizeHaierTokenAsync(
+        string clientId, string refreshToken, string appSource, CancellationToken ct) =>
+        HaierProvider.AuthorizeTokenAsync(clientId, refreshToken, appSource, ct);
 
     /// <summary>石头登录过的账号（邮箱或手机号，只回显，不含 token）。</summary>
     public string RoborockAccount => RoborockProvider.Account;
@@ -449,25 +949,16 @@ public sealed class ThirdPartyHub
     public DeviceSpec? SpecFor(string? did)
     {
         var provider = ProviderFor(did);
+        if (provider is MideaProvider midea)
+            return midea.WaterSpecFor(DeviceIdOf(did!, provider.DidPrefix));
         return provider is IThirdPartyMiotBridge bridge
             ? bridge.SpecFor(DeviceIdOf(did!, provider.DidPrefix))
             : null;
     }
 
-    /// <summary>石头上次密码登录成功保存的密码（加密落盘，只用于回填输入框）。</summary>
-    public string RoborockPassword => RoborockProvider.Password;
-
     /// <summary>发送石头邮箱验证码：先按邮箱问区域服务器，再让云发信。</summary>
     public Task SendRoborockCodeAsync(string email, CancellationToken ct) =>
         RoborockProvider.SendEmailCodeAsync(email, ct);
-
-    /// <summary>石头账号 + 密码登录（手机号或邮箱），返回同步到的设备数。</summary>
-    public Task<int> LoginRoborockWithPasswordAsync(string account, string password, CancellationToken ct)
-    {
-        var provider = _providers.OfType<RoborockProvider>().FirstOrDefault()
-            ?? throw new NotSupportedException("没有注册石头客户端");
-        return provider.LoginWithPasswordAsync(account, password, ct);
-    }
 
     /// <summary>石头邮箱验证码登录，返回同步到的设备数。</summary>
     public Task<int> LoginRoborockWithCodeAsync(string account, string code, CancellationToken ct)
@@ -504,14 +995,34 @@ public sealed class ThirdPartyHub
             new ThirdPartyCommand(ThirdPartyCommandKind.Cook, 1, modeRaw, temperature, minutes), ct);
     }
 
-    /// <summary>洗衣机 / 干衣机按自定义参数启动（试验）：程序号 + 两个档位，位置由品牌客户端按品类决定。</summary>
-    public Task SetApplianceStartWithParamsAsync(
-        string did, int program, int param1, int param2, CancellationToken ct)
+    /// <summary>美的燃气热水器：目标水温（温度值）与零冷水 / 单次零冷水 / 水量增压开关（1 开 / 0 关）。</summary>
+    public Task SetWaterHeaterOptionAsync(string did, ThirdPartyCommandKind kind, double value, CancellationToken ct)
     {
         var provider = ProviderFor(did)
             ?? throw new NotSupportedException($"没有可处理 {did} 的第三方客户端");
         return provider.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
-            new ThirdPartyCommand(ThirdPartyCommandKind.StartParams, 1, program, param1, param2), ct);
+            new ThirdPartyCommand(kind, value), ct);
+    }
+
+    /// <summary>洗衣机 / 干衣机改一组面板参数（不启动）：程序 + 档位，位置由品牌客户端按品类决定。</summary>
+    public Task SetApplianceParamsAsync(
+        string did, int? program, int? param1, int? param2, int? waterLevel, CancellationToken ct)
+    {
+        var provider = ProviderFor(did)
+            ?? throw new NotSupportedException($"没有可处理 {did} 的第三方客户端");
+        return provider.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
+            new ThirdPartyCommand(ThirdPartyCommandKind.ApplianceParams, 1, program, param1, param2, waterLevel),
+            ct);
+    }
+
+    /// <summary>洗衣机 / 干衣机按自定义参数启动：程序号 + 档位（洗衣机可带水位），位置由品牌客户端按品类决定。</summary>
+    public Task SetApplianceStartWithParamsAsync(
+        string did, int program, int param1, int param2, int? waterLevel, CancellationToken ct)
+    {
+        var provider = ProviderFor(did)
+            ?? throw new NotSupportedException($"没有可处理 {did} 的第三方客户端");
+        return provider.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
+            new ThirdPartyCommand(ThirdPartyCommandKind.StartParams, 1, program, param1, param2, waterLevel), ct);
     }
 
     private IThirdPartyProvider? ProviderFor(string? did)
@@ -537,11 +1048,16 @@ public sealed class ThirdPartyHub
 
     private void SetProjectionOnline(string did, bool online)
     {
+        var changed = false;
         lock (_lock)
         {
             if (_projections.TryGetValue(did, out var dev) && dev.IsOnline != online)
+            {
                 dev.SetOnlineFromPoll(online);
+                changed = true;
+            }
         }
+        if (changed) ProjectionOnlineChanged?.Invoke(did, online);
     }
 
     /// <summary>协议能力摘要贴到投影设备（抽屉调试区只读文本）；投影还没建出来时忽略。</summary>
@@ -564,7 +1080,9 @@ public sealed class ThirdPartyHub
         lock (_lock)
         {
             if (!_projections.TryGetValue(did, out var dev)) return;
-            var feature = CapabilityTextOf(dev.CategoryName);
+            var feature = snapshot.CapabilityText.Length > 0
+                ? snapshot.CapabilityText
+                : CapabilityTextOf(dev.CategoryName);
             if (feature.Length == 0) return;
             dev.ApplyProtocolInfo(feature, FormatRaw(snapshot));
         }
@@ -574,9 +1092,13 @@ public sealed class ThirdPartyHub
     internal static string CapabilityTextOf(string category) => category switch
     {
         "air-conditioner" => "支持：开关 · 模式 · 目标温度 · 风速",
-        "washer" => "支持：开关 · 启动 / 暂停 · 按参数启动（试验）· 状态与剩余时间回读",
-        "dryer" => "支持：开关 · 启动 / 暂停 · 按参数启动（试验）· 状态与剩余时间回读",
+        "washer" => "支持：开关 · 调程序 / 水温 / 脱水 / 水位 · 启动 / 暂停 · 状态回读",
+        "dryer" => "支持：开关 · 调程序 / 干燥度 · 启动 / 暂停 · 状态回读",
         "oven" => "支持：开关 · 模式 / 温度 / 时长开火 · 状态与腔温回读",
+        "refrigerator" => "支持：冷藏 / 冷冻温度 · 门状态 · 运行模式 · 能耗回读（只读）",
+        "water-heater" => "支持：开关 · 目标水温 · 零冷水 / 单次零冷水 / 水量增压 · 状态回读",
+        "mopping-machine" => "支持：状态 · 电量回读（云端）",
+        _ when IdentificationOnlyCategories.Contains(category) => IdentificationOnlyPrefix,
         _ => "",
     };
 
@@ -586,9 +1108,37 @@ public sealed class ThirdPartyHub
         lock (_lock)
         {
             if (!_projections.TryGetValue(did, out var dev)) return;
+            if (snapshot.Drums is { Count: > 0 } drums)
+            {
+                // 复式洗衣机（0xD9）：三个桶的状态都交给设备，界面按当前选中的桶切换
+                dev.DuplexBucketChanged = bucket => SelectMideaDuplexBucket(did, bucket);
+                dev.ApplyDuplexDrums(drums, snapshot.SelectedBucket ?? drums[0].Bucket);
+                if (dev.IsMideaWaterHeater) dev.ApplyMideaHeaterState(snapshot.Raw);
+                else if (dev.IsMideaFridge) dev.ApplyMideaFridgeState(snapshot.Raw);
+                return;
+            }
             dev.ApplyApplianceState(snapshot.Running == true, snapshot.Status ?? "",
                 snapshot.RemainingMinutes);
             if (dev.CanStartWithParams) ApplyWasherParamDefaults(dev, snapshot.Raw);
+            if (dev.IsMideaWaterHeater) dev.ApplyMideaHeaterState(snapshot.Raw);
+            else if (dev.IsMideaFridge) dev.ApplyMideaFridgeState(snapshot.Raw);
+        }
+    }
+
+    /// <summary>复式洗衣机切桶：把选中桶同步给品牌客户端，后续开关 / 启停 / 调参数都发给这个桶。</summary>
+    private void SelectMideaDuplexBucket(string did, int bucket)
+    {
+        if (ProviderFor(did) is MideaProvider midea)
+            midea.SelectDuplexBucket(DeviceIdOf(did, midea.DidPrefix), bucket);
+    }
+
+    /// <summary>合成品类（海尔冰箱这类没有米家规格的）直接给状态文案。</summary>
+    private void ApplyApplianceState(string did, bool running, string status, int? remainingMinutes)
+    {
+        lock (_lock)
+        {
+            if (!_projections.TryGetValue(did, out var dev)) return;
+            dev.ApplyApplianceState(running, status, remainingMinutes);
         }
     }
 
@@ -639,7 +1189,8 @@ public sealed class ThirdPartyHub
         dev.ApplyWasherParams(
             RawInt(raw, "program"),
             RawInt(raw, dryer ? "intensity" : "waterTemp"),
-            RawInt(raw, dryer ? "dryness" : "spin"));
+            RawInt(raw, dryer ? "dryness" : "spin"),
+            RawInt(raw, "waterLevel"));
     }
 
     private static int RawInt(IReadOnlyDictionary<string, object?> raw, string key) =>

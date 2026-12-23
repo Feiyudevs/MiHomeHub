@@ -110,8 +110,12 @@ public partial class DesktopCameraVm : DesktopZoneVm
     public bool ShowLensToggle => CanToggleLens;
 
     // ===== 声音（走内置画面源的 RTSP 音频轨，与详情页同一套）=====
+    /// <summary>桌面小卡约 15 帧就够看：界面刷新和解码转帧都按这个间隔，省 CPU。</summary>
+    private const int CardFrameIntervalMs = 66;
     private CameraAudioSource? _audioSource;
     private CameraAudioPlayer? _audioPlayer;
+    /// <summary>用户点声音键触发的那一次重接还没跑完：别叠着连开好几条 RTSP。</summary>
+    private volatile bool _audioRetrying;
 
     // ===== 对讲（点击开关） =====
     private CameraTalkSession? _talk;
@@ -193,6 +197,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
         : base(main, model)
     {
         Ptz.Log = main.Log;
+        // 桌面卡固定按本卡选的镜头取流（流名带 -lens1 / -lens2 后缀），云台命令必须发到这一路
+        Ptz.ResolveSource = () => CardStreamName;
         // 切镜头＝停掉这一路 → 换成本卡自己选的镜头 → 重连；只改这张卡，别的卡和全局选择都不受影响
         Lens.Log = main.Log;
         Lens.Restart = async second =>
@@ -754,6 +760,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 pinnedFirst: !second, pinnedSecond: second)
             {
                 FrameReady = QueueFrame,
+                MinFrameIntervalMs = CardFrameIntervalMs,
                 LinkChanged = (value, active) => Dispatcher.UIThread.Post(() =>
                 {
                     if (active.IsCancellationRequested) return;
@@ -838,19 +845,20 @@ public partial class DesktopCameraVm : DesktopZoneVm
         // SoundOn 不跟着清零：没播的时候它记的是「下次开播要不要出声」，用户定过就别丢
     }
 
-    /// <summary>只留最新一帧。停播后到达的旧帧不能覆盖下一次连接的画面。</summary>
-    private void QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
+    /// <summary>只留最新一帧。交给界面的是解码线程刚写好的整块缓冲，换回上一帧腾出来的那块继续写，不再整帧拷贝。</summary>
+    private byte[] QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
     {
         lock (_frameLock)
         {
-            if (token.IsCancellationRequested) return;
-            var need = w * h * 4;
-            if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
-            Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
+            if (token.IsCancellationRequested) return bgra;
+            var recycle = _frameBuf;
+            _frameBuf = bgra;
             _frameWidth = w;
             _frameHeight = h;
             _frameToken = token;
             _frameDirty = true;
+            var need = w * h * 4;
+            return recycle != null && recycle.Length >= need ? recycle : new byte[Math.Max(need, 1)];
         }
     }
 
@@ -926,11 +934,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
         });
     }
 
-    /// <summary>界面侧 25fps 取帧：只画最新一帧，解码再快也不会把消息队列灌满。</summary>
+    /// <summary>界面侧按 <see cref="CardFrameIntervalMs"/> 取帧：只画最新一帧，解码再快也不会把消息队列灌满。</summary>
     private void StartFramePump()
     {
         _uiTimer?.Stop();
-        _uiTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Render,
+        _uiTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(CardFrameIntervalMs), DispatcherPriority.Render,
             (_, _) => PumpFrame());
         _uiTimer.Start();
     }
@@ -1007,6 +1015,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
     {
         var rtsp = CameraGo2Rtc.RtspUrl;
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(streamName)) return;
+
+        // 静音开播（桌面卡默认如此）：连音轨都不接，省掉一条 RTSP 线程和整条音频解码 / 清洗链；
+        // 点声音键或开始对讲时再按需接上。
+        if (!IsTalking && !(_soundWanted ?? !Main.CameraMuteOnOpen)) return;
 
         var player = new CameraAudioPlayer { Muted = true };
         if (!player.Available)
@@ -1106,8 +1118,32 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
         if (_audioPlayer != null)
         {
-            _audioPlayer.Muted = !SoundOn;
+            if (SoundOn)
+            {
+                _audioPlayer.Muted = false;
+            }
+            else
+            {
+                // 静音就把音轨整条停掉：不再占着 RTSP 连接，也不再白跑音频解码与清洗链；想听时再按需重接
+                StopLiveAudio();
+            }
             return;
+        }
+
+        // 开播时音轨没接上（画面源刚起来会掐 RTSP / 设备出音轨慢）：想听时再试一次
+        if (SoundOn && IsLive && !_audioRetrying)
+        {
+            var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
+            var streamName = CardStreamName;
+            if (!string.IsNullOrEmpty(streamName) && !token.IsCancellationRequested)
+            {
+                _audioRetrying = true;
+                _ = Task.Run(() =>
+                {
+                    try { StartCameraSound(streamName, token); }
+                    finally { _audioRetrying = false; }
+                }, token);
+            }
         }
 
         Main.AppendLog(IsStreaming
@@ -1244,7 +1280,22 @@ public partial class DesktopCameraVm : DesktopZoneVm
     {
         if (!CanToggleSound) return;
         SoundOn = true;
-        if (_audioPlayer != null) _audioPlayer.Muted = false;
+        if (_audioPlayer != null)
+        {
+            _audioPlayer.Muted = false;
+            return;
+        }
+        // 开播时是静音的、音轨根本没接：对讲临时把音轨接上
+        if (!IsLive || _audioRetrying) return;
+        var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
+        var streamName = CardStreamName;
+        if (string.IsNullOrEmpty(streamName) || token.IsCancellationRequested) return;
+        _audioRetrying = true;
+        _ = Task.Run(() =>
+        {
+            try { StartCameraSound(streamName, token); }
+            finally { _audioRetrying = false; }
+        }, token);
     }
 
     // ===== 截图 / 录像：和详情页大画面同一套落盘链路，存的是这块卡正在播的那一路 =====
@@ -1459,6 +1510,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// <summary>
     /// 换摄像头浮层的候选：每次打开都重建，设备表换代后名称 / 房间也能跟上。
     /// 当前项按这块卡实际在看的那台标，不是全局默认那台。
+    /// 开着「监控显示所有家庭」时，Main.CameraOptions 里也带着其他家庭的摄像头（标注带家庭名）。
     /// 先后跟监控大屏一致：大屏「布局」里拖出来的次序就是这里的次序，
     /// 大屏上没有的（例如首页把设备隐藏了）接在后面，仍按设备表原有的先后。
     /// </summary>
@@ -1671,7 +1723,7 @@ public sealed class CameraPickItem
 {
     public required string Label { get; init; }
 
-    /// <summary>房间标注；未分配房间时为 null，不占位。</summary>
+    /// <summary>房间 / 家庭标注；未分配房间时为 null，不占位。</summary>
     public string? Meta { get; init; }
 
     public required string Did { get; init; }

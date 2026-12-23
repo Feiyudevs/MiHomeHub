@@ -13,7 +13,7 @@ using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
-/// <summary>数据卡右键菜单：切换大小 / 外观设置 / 关闭（保留位置） / 移除（删配置）。</summary>
+/// <summary>数据卡右键菜单：切换大小 / 外观设置 / 关闭（保留位置，可在数据看板里重新打开）。</summary>
 public partial class CardMenuWindow : Window
 {
     private PixelRect _anchor;
@@ -143,11 +143,6 @@ public partial class CardMenuWindow : Window
             case "close":
                 Close();
                 DesktopHost.CloseDataCard(vm);
-                break;
-            case "remove":
-                // 移除是不可逆的删配置：菜单里点一次就执行（用户已经在右键菜单里明确选了这项）
-                Close();
-                DesktopHost.RemoveDataCard(vm);
                 break;
         }
     }

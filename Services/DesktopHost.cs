@@ -914,9 +914,9 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 关掉一块桌面窗（移除数据卡、关闭卡片、解散分区都走这里）。
+    /// 关掉一块桌面窗（关闭卡片、解散分区都走这里）。
     /// macOS 上不在当前这一拍同步销毁：这些入口都发生在 AppKit 处理一次点击的回调里
-    /// （右键菜单点「移除数据卡」、快捷键收起、设置页拨开关），当场销毁 NSWindow 会偶发把进程带走。
+    /// （右键菜单点「关闭卡片」、快捷键收起、设置页拨开关），当场销毁 NSWindow 会偶发把进程带走。
     /// 先让它从画面上消失，销毁排到后面的空闲拍，与 <see cref="HideAll"/> 同一套。
     /// </summary>
     private static void RetireWindow(IDesktopWindow win)
@@ -1106,6 +1106,7 @@ public static class DesktopHost
         DataCardCatalog.Temp,
         DataCardCatalog.Hum,
         DataCardCatalog.Power,
+        DataCardCatalog.Grid,
         DataCardCatalog.Water,
         DataCardCatalog.Gas,
         DataCardCatalog.Tds,
@@ -2212,13 +2213,6 @@ public static class DesktopHost
         }
     }
 
-    /// <summary>「移除数据卡」：删掉配置，下次不会再出现；与关闭（保留配置）区分。</summary>
-    public static void RemoveDataCard(DataCardVm vm)
-    {
-        RemoveGroup(vm);
-        NotifyDataCardStateChanged();
-    }
-
     /// <summary>桌面上是否还有组件不是默认尺寸：右键菜单「重置所有卡片大小」的启用条件。</summary>
     public static bool AnyCustomSize => Groups.Any(g => g.HasCustomSize);
 
@@ -2634,6 +2628,16 @@ public static class DesktopHost
 
     private static void ApplyChromeAndMaterial()
     {
+        foreach (var win in Windows.Values) win.ReapplyAppearance();
+    }
+
+    /// <summary>
+    /// 「卡片阴影」开关切换后立即让在显示的桌面组件重打外壳：
+    /// 原生投影层按开关摘掉 / 补回，不用等下一次外观调整。
+    /// </summary>
+    public static void RefreshCardShadow()
+    {
+        if (Windows.Count == 0) return;
         foreach (var win in Windows.Values) win.ReapplyAppearance();
     }
 

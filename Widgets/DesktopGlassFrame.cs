@@ -285,7 +285,14 @@ internal sealed class DesktopGlassFrame : IDisposable
     // 顺序固定为卡片 → 等大磨砂 → 空心投影。以磨砂 HWND 作锚点，两个宿主不会争抢同一层。
     private void SyncShadow(double scale, bool seat)
     {
-        if (_host is null || Environment.TickCount64 < _retryShadowAt) return;
+        if (_host is null) return;
+        // 「卡片阴影」关闭时桌面组件也一起走扁平：原生投影层整块摘掉，重新打开再补回来
+        if (!AppSettingsStore.CardShadow)
+        {
+            if (_shadow is not null) ReleaseShadow();
+            return;
+        }
+        if (Environment.TickCount64 < _retryShadowAt) return;
         var anchor = _host.WindowHandle;
         try
         {

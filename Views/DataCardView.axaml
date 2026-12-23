@@ -125,7 +125,7 @@
                               AllLabel="{Binding SourceAllLabel}"
                               MultiSummary="{Binding SourceSummary}"
                               SelectedValue="{Binding SourceValue, Mode=TwoWay}"
-                              ToolTip.Tip="切换数据来源，和首页「数据看板」同步" />
+                              ToolTip.Tip="{Binding SourceTip}" />
             <!-- 卡片菜单的显式入口：和右键同一份菜单（切大小 / 外观设置 / 关闭 / 移除）。
                  挂在标题行最右，不压曲线也不挡右侧注释。 -->
             <StackPanel ctl:TitleActionRow.Role="Action" Orientation="Horizontal" Spacing="4"
@@ -206,6 +206,7 @@
                             Highs="{Binding Highs}"
                             MarkedIndices="{Binding MarkedIndices}"
                             XLabels="{Binding XLabels}"
+                            BarBrushes="{Binding BarBrushes}"
                             Baseline="{Binding Baseline}"
                             HighlightIndex="{Binding HighlightIndex}"
                             UnitText="{Binding ChartUnit}"
@@ -252,7 +253,7 @@
                               AllLabel="{Binding SourceAllLabel}"
                               MultiSummary="{Binding SourceSummary}"
                               SelectedValue="{Binding SourceValue, Mode=TwoWay}"
-                              ToolTip.Tip="切换数据来源，和首页「数据看板」同步" />
+                              ToolTip.Tip="{Binding SourceTip}" />
             <!-- 小卡同样给一枚「⋯」，位置贴右上角，读数和脚注都在它下面 -->
             <StackPanel ctl:TitleActionRow.Role="Action" Orientation="Horizontal" Spacing="4"
                         VerticalAlignment="Top" HorizontalAlignment="Right">
@@ -377,10 +378,9 @@
         <Grid IsHitTestVisible="False">
             <Border Classes="SkelSpinnerBox" Width="42" Height="42"
                     HorizontalAlignment="Center" VerticalAlignment="Center" />
-            <Path Classes="SkelSpinner" Width="26" Height="26"
-                  Data="{StaticResource GeoSpinner}"
-                  Classes.run="{Binding IsLoading}"
-                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <ctl:LoadingSpinner Size="26" IsRunning="{Binding IsLoading}"
+                                Stroke="{DynamicResource AccentBrush}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Grid>
     </Panel>
     </Panel>

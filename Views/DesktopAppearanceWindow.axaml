@@ -152,6 +152,15 @@
                             Maximum="{x:Static vm:DesktopAppearanceVm.MaxOpacityPercent}" TickFrequency="1"
                             Value="{Binding OpacityPercent, Mode=TwoWay}" />
                     <TextBlock Classes="Hint" Text="数值是底色自身的不透明度，磨砂染色随之联动：0% 纯磨砂无底色（文字靠抗锯齿保持清晰）、100% 最沉" />
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                            <TextBlock Text="卡片阴影" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Classes="Hint" Text="与主界面同步切换，关闭后改为扁平贴合" />
+                        </StackPanel>
+                        <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                      IsChecked="{Binding CardShadow}" />
+                    </Grid>
                 </StackPanel>
             </Border>
 

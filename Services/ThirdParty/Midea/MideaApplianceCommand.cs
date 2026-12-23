@@ -16,6 +16,9 @@ internal enum MideaApplianceKind
 
     /// <summary>嵌入式蒸烤箱（0xBF）。</summary>
     SteamOven,
+
+    /// <summary>复式 / 多筒洗衣机（0xD9）：协议是「桶类型 + TLV」，帧在 <see cref="MideaDuplexCommand"/> 里单独组。</summary>
+    DuplexWasher,
 }
 
 internal static class MideaApplianceKindOf
@@ -23,6 +26,7 @@ internal static class MideaApplianceKindOf
     public static MideaApplianceKind? FromDeviceType(int deviceType) => deviceType switch
     {
         0xDB => MideaApplianceKind.Washer,
+        0xD9 => MideaApplianceKind.DuplexWasher,
         0xDC => MideaApplianceKind.Dryer,
         0xBF => MideaApplianceKind.SteamOven,
         _ => null,
@@ -59,6 +63,20 @@ internal sealed class MideaApplianceState
 
     /// <summary>给界面看的一句状态。</summary>
     public string StatusText { get; set; } = "待机";
+
+    /// <summary>开关机后同步电源位与状态文案：刚开机不能还挂着上一拍的「已关机」。</summary>
+    public void ApplyPower(bool power)
+    {
+        Power = power;
+        if (!power)
+        {
+            Running = false;
+            StatusText = "已关机";
+            return;
+        }
+        if (StatusText.Length == 0 || StatusText == "已关机")
+            StatusText = Running ? "运行中" : "待机";
+    }
 }
 
 /// <summary>
@@ -80,7 +98,12 @@ internal static class MideaApplianceCommand
         switch (kind)
         {
             case MideaApplianceKind.Dryer:
-                return new byte[] { 0x02, (byte)(power ? 1 : 0), 0xFF };
+            {
+                // 实测 TH100QH19WZ（扩展型）走 22 字节参数体，3 字节旧式电源帧会被当成翻转开关
+                var dryer = ParameterBody();
+                dryer[1] = (byte)(power ? 1 : 0);
+                return dryer;
+            }
 
             case MideaApplianceKind.SteamOven:
                 // notWorkModeControl：body 1 字节状态 + 16 字节「不改」。
@@ -92,13 +115,71 @@ internal static class MideaApplianceCommand
                 return oven;
 
             default:
-                var washer = new byte[21];
-                washer[0] = 0x02;
+                // 22 字节参数体：[0]=body_type，[1]=电源，后面 20 字节 0xFF 表示「不改」
+                var washer = ParameterBody();
                 washer[1] = (byte)(power ? 1 : 0);
-                for (var i = 2; i < washer.Length; i++) washer[i] = 0xFF;
                 return washer;
         }
     }
+
+    /// <summary>22 字节参数体（0x02 + 21 字节参数位），未指定字段保持 0xFF「不改」。</summary>
+    public static byte[] ParameterBody()
+    {
+        var body = new byte[22];
+        body[0] = 0x02;
+        for (var i = 1; i < body.Length; i++) body[i] = 0xFF;
+        return body;
+    }
+
+    /// <summary>
+    /// 洗衣机 / 干衣机参数写入：只带要改的字段，其余 0xFF 保持设备当前值。
+    /// 洗衣机：程序 [4]、水位 [5]、水温 [7]、脱水 [8]；干衣机：程序 [4]、干燥度 [9]（2 即穿 / 3 储藏）。
+    /// </summary>
+    public static byte[] ParamBody(
+        MideaApplianceKind kind, int? program, int? param1, int? param2, int? waterLevel = null)
+    {
+        var body = ParameterBody();
+        if (kind == MideaApplianceKind.Washer)
+        {
+            if (program is { } p) body[4] = ClampByte(p);
+            if (waterLevel is { } level) body[5] = ClampByte(level);
+            if (param1 is { } waterTemp) body[7] = ClampByte(waterTemp);
+            if (param2 is { } spin) body[8] = ClampByte(spin);
+        }
+        else if (kind == MideaApplianceKind.Dryer)
+        {
+            if (program is { } p) body[4] = ClampByte(p);
+            if (param1 is { } dryness) body[9] = ClampByte(dryness);
+        }
+        return body;
+    }
+
+    /// <summary>
+    /// 干衣机（扩展型 TH100QH19WZ）启动 / 暂停：同样走 22 字节参数体，
+    /// [2] 是运行状态，同帧带回当前程序与干燥度，设备才不会把面板参数打回默认。
+    /// </summary>
+    public static byte[] DryerStartBody(bool start, int program, int dryness)
+    {
+        var body = ParameterBody();
+        body[2] = (byte)(start ? 1 : 0);
+        if (program is >= 0 and <= 254) body[4] = (byte)program;
+        if (dryness is 2 or 3) body[9] = (byte)dryness;
+        return body;
+    }
+
+    /// <summary>
+    /// 洗衣机（DB v33）启动 / 暂停：参数体只改运行状态并带回当前功能标志位（byte 13），
+    /// 设备才会保留已经确认过的程序与档位；旧式「重放 13 字节状态快照」会把参数打回程序默认值。
+    /// </summary>
+    public static byte[] WasherStartBody(bool start, byte functionFlags)
+    {
+        var body = ParameterBody();
+        body[2] = (byte)(start ? 0x01 : 0x00);
+        body[13] = functionFlags;
+        return body;
+    }
+
+    private static byte ClampByte(int value) => (byte)Math.Clamp(value, 0, 254);
 
     /// <summary>开关一律走 set 帧（0x02）；蒸烤箱的正文是 notWorkModeControl，也在 set 里。</summary>
     public static MideaFrameType PowerFrameType(MideaApplianceKind kind) => MideaFrameType.Control;
@@ -111,7 +192,7 @@ internal static class MideaApplianceCommand
     {
         var body = new byte[22];
         body[0] = 0x01;                 // body_type = workModeControl
-        body[4] = 0x11;                 // totalstep=1 / stepnum=1
+        // [1..4] 保留 0，[5] 是预热/转盘/热风标志位（单段烹饪都不开）
         body[6] = (byte)(modeRaw >> 8);
         body[7] = (byte)modeRaw;
         body[8] = (byte)(minutes / 60);
@@ -124,6 +205,18 @@ internal static class MideaApplianceCommand
         body[18] = 0xFF;                // 蒸汽量不改
         body[19] = 0xFF;                // 重量不改
         body[20] = 0xFF;
+        return body;
+    }
+
+    /// <summary>
+    /// 蒸烤箱结束烹饪（notWorkModeControl，18 字节）：工作 / 暂停时只发关机（save_power 0x01）
+    /// 设备不会停火，要先发待机（0x02），等它回到待机再发常规关机。
+    /// </summary>
+    public static byte[] OvenStopBody()
+    {
+        var body = Enumerable.Repeat((byte)0xFF, 18).ToArray();
+        body[0] = 0x02;
+        body[1] = 0x02;
         return body;
     }
 
@@ -157,18 +250,19 @@ internal static class MideaApplianceCommand
 
     private static bool TryParseWasher(ReadOnlySpan<byte> payload, MideaApplianceState state)
     {
-        if (payload[0] != 0x03 || payload.Length < 19) return false;
+        if (payload.Length < 31 || payload[0] is not (0x03 or 0x04)) return false;
 
         state.Power = payload[1] > 0;
-        state.Running = payload[2] is 2 or 6;
+        var status = payload[2];
+        state.Running = status is 2 or 6;
         state.WashData = payload[3..16].ToArray();
-        // 程序 / 水温 / 脱水这些参数设备只上报、不接收，抽屉里按原值展示
-        state.Extras["program"] = payload[4];
-        state.Extras["waterLevel"] = payload[5];
-        state.Extras["waterTemp"] = payload[7];
-        state.Extras["spin"] = payload[8];
-        state.Extras["washTime"] = payload[9];
-        state.Extras["dehydrationTime"] = payload[10];
+        state.Extras["status"] = (int)status;
+        state.Extras["program"] = (int)payload[4];
+        state.Extras["waterLevel"] = (int)payload[5];
+        state.Extras["waterTemp"] = (int)payload[7];
+        state.Extras["spin"] = (int)payload[8];
+        state.Extras["washTime"] = (int)payload[9];
+        state.Extras["dehydrationTime"] = (int)payload[10];
         state.Progress = 0;
         for (var i = 0; i < 7; i++)
         {
@@ -181,20 +275,28 @@ internal static class MideaApplianceCommand
             ? "已关机"
             : state.Running
                 ? ProgressText(state.Progress)
-                : state.RemainingMinutes > 0 ? "已暂停" : "待机";
+                : status switch
+                {
+                    3 => "已暂停",
+                    4 => "已完成",
+                    5 => "故障",
+                    _ => "待机",
+                };
         return true;
     }
 
     private static bool TryParseDryer(ReadOnlySpan<byte> payload, MideaApplianceState state)
     {
-        if (payload[0] != 0x03 || payload.Length < 19) return false;
+        if (payload.Length < 30 || payload[0] is not (0x03 or 0x04)) return false;
 
         state.Power = payload[1] > 0;
-        state.Running = payload[2] is 2 or 6;
+        var status = payload[2];
+        state.Running = status is 2 or 6;
         state.WashData = payload[3..15].ToArray();
-        state.Extras["program"] = payload[4];
-        state.Extras["intensity"] = payload[9];
-        state.Extras["dryness"] = payload[10];
+        state.Extras["status"] = (int)status;
+        state.Extras["program"] = (int)payload[4];
+        state.Extras["intensity"] = (int)payload[9];
+        state.Extras["dryness"] = (int)payload[10];
         state.Progress = 0;
         for (var i = 0; i < 7; i++)
         {
@@ -205,7 +307,17 @@ internal static class MideaApplianceCommand
         state.RemainingMinutes = state.Power ? payload[17] + payload[18] * 60 : null;
         state.StatusText = !state.Power
             ? "已关机"
-            : state.Running ? "运行中" : state.RemainingMinutes > 0 ? "已暂停" : "待机";
+            : state.Running
+                ? "运行中"
+                : status switch
+                {
+                    3 => "已暂停",
+                    4 => "已完成",
+                    5 => "防皱结束",
+                    7 => "故障",
+                    8 or 9 => "预约中",
+                    _ => "待机",
+                };
         return true;
     }
 
@@ -242,6 +354,6 @@ internal static class MideaApplianceCommand
         return true;
     }
 
-    private static string ProgressText(int progress) =>
+    internal static string ProgressText(int progress) =>
         progress >= 0 && progress < WasherProgress.Length ? WasherProgress[progress] : "运行中";
 }

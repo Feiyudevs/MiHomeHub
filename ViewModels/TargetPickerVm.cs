@@ -11,6 +11,7 @@ using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.ViewModels;
 
@@ -50,6 +51,7 @@ public partial class TargetPickerVm : ObservableObject
     private readonly List<PickerItem> _all = new();
 
     private readonly List<PickerGroup> _rooms = new();
+    private PickerGroup? _thirdPartyGroup;
     private PickerGroup? _sceneGroup;
     private PickerGroup? _systemGroup;
 
@@ -490,6 +492,7 @@ public partial class TargetPickerVm : ObservableObject
         var q = SearchText.Trim();
 
         _rooms.Clear();
+        _thirdPartyGroup = null;
         foreach (var g in _all
                      .Where(i => i.Device != null)
                      .Where(i => q.Length == 0
@@ -504,7 +507,12 @@ public partial class TargetPickerVm : ObservableObject
                 .OrderByDescending(i => i.IsIn)
                 .ThenBy(i => i.Device!.Name, StringComparer.CurrentCulture)
                 .ToList();
-            _rooms.Add(new PickerGroup(g.Key, items));
+            var group = new PickerGroup(g.Key, items);
+            // 「第三方」伪房间单独拎出来，固定排在「全部」之后、其他房间之前
+            if (string.Equals(g.Key, ThirdPartyProjection.ThirdPartyRoomName, StringComparison.Ordinal))
+                _thirdPartyGroup = group;
+            else
+                _rooms.Add(group);
         }
 
         var scenes = _all
@@ -538,6 +546,7 @@ public partial class TargetPickerVm : ObservableObject
     {
         Tabs.Clear();
         Tabs.Add(new PickerTab(null, "全部", true));
+        if (_thirdPartyGroup != null) Tabs.Add(new PickerTab(_thirdPartyGroup, _thirdPartyGroup.Title, false));
         if (_systemGroup != null) Tabs.Add(new PickerTab(_systemGroup, SystemGroupTitle, false));
         if (_sceneGroup != null) Tabs.Add(new PickerTab(_sceneGroup, SceneGroupTitle, false));
         foreach (var room in _rooms)
@@ -549,6 +558,7 @@ public partial class TargetPickerVm : ObservableObject
         Groups.Clear();
         if (_active is null)
         {
+            if (_thirdPartyGroup != null) Groups.Add(_thirdPartyGroup);
             if (_systemGroup != null) Groups.Add(_systemGroup);
             foreach (var room in _rooms) Groups.Add(room);
             if (_sceneGroup != null) Groups.Add(_sceneGroup);

@@ -307,6 +307,7 @@ public class MijiaClient : IDisposable
                     if (did.Length > 0) lastDid = did;
                     var dev = el.Deserialize<MijiaDevice>();
                     if (dev == null || string.IsNullOrEmpty(dev.Did)) continue;
+                    dev.MiiToken = ReadMiiToken(el);
                     if (!seen.Add(dev.Did)) continue;
                     list.Add(dev);
                     raws.Add(el.Clone());
@@ -369,8 +370,41 @@ public class MijiaClient : IDisposable
             }
         }
 
+        await FillLegacyMiioTokensAsync(list);
         AssignRooms(home, list);
         return list;
+    }
+
+    /// <summary>
+    /// 老插座（chuangmi.plug.v3）的实时功率只能走旧 miIO 局域网协议，需要设备 token。
+    /// 家庭设备清单里没带 token 时，补问一次全量设备清单（各版本接口都会带上 token / localip）。
+    /// 拿不到不影响列表加载，下一轮刷新再试。
+    /// </summary>
+    private async Task FillLegacyMiioTokensAsync(List<MijiaDevice> list)
+    {
+        var need = list.Where(d => LegacyMiioPower.Supports(d.Model) && d.MiiToken.Length == 0
+            && !string.IsNullOrEmpty(d.Did)).ToList();
+        if (need.Count == 0) return;
+        try
+        {
+            var r = await RequestAsync("/home/device_list", new { getVirtualModel = false, getHuamiDevices = 0 });
+            if (!r.TryGetProperty("list", out var arr) || arr.ValueKind != JsonValueKind.Array) return;
+            var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
+            foreach (var d in need) byDid[d.Did] = d;
+            foreach (var el in arr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.Object) continue;
+                var did = el.TryGetProperty("did", out var de) ? de.ToString() : "";
+                if (!byDid.TryGetValue(did, out var dev)) continue;
+                dev.MiiToken = ReadMiiToken(el);
+                var ip = el.TryGetProperty("localip", out var ie) ? ie.ToString() : "";
+                if (ip.Length > 0 && dev.LocalIp.Length == 0) dev.LocalIp = ip;
+            }
+        }
+        catch
+        {
+            // 旧清单接口偶发不可用：没有 token 只是读不到功率，下一轮再试
+        }
     }
 
     private Dictionary<uint, string>? _subclassIcons;
@@ -604,6 +638,7 @@ public class MijiaClient : IDisposable
                 var rawDid = item.TryGetProperty("did", out var de) ? de.ToString() : "";
                 if (rawDid.Length > 0) lastDid = rawDid;
                 if (d == null || string.IsNullOrEmpty(d.Did)) continue;
+                d.MiiToken = ReadMiiToken(item);
 
                 // 这份清单是「账号在所有家庭里能访问的设备」，归属信息要留着给合并处判断：
                 // owner 的 uid 用来认「别人共享给我的」，原始 home_id 有的话也带一份。
@@ -618,7 +653,10 @@ public class MijiaClient : IDisposable
                     var hasMiotSpec = !string.IsNullOrWhiteSpace(d.SpecType) &&
                                       d.SpecType.StartsWith("urn:miot-spec", StringComparison.OrdinalIgnoreCase);
                     var isBle = d.Did.StartsWith("blt.", StringComparison.OrdinalIgnoreCase);
-                    if (!hasMiotSpec && !isBle) continue;
+                    // 第三方账号绑定进米家的云云设备（did 以 x. 开头，常见于中央空调）通常没有米家 MIoT 规格，
+                    // 但首页与本地联动都要用到它，不能当普通个人设备丢掉
+                    var isCloudLinked = d.Did.StartsWith("x.", StringComparison.OrdinalIgnoreCase);
+                    if (!hasMiotSpec && !isBle && !isCloudLinked) continue;
                     var model = d.Model ?? "";
                     if (model.Contains("phone", StringComparison.OrdinalIgnoreCase) ||
                         model.Contains("watch", StringComparison.OrdinalIgnoreCase) ||
@@ -648,6 +686,14 @@ public class MijiaClient : IDisposable
             startDid = next;
         }
         return list;
+    }
+
+    /// <summary>设备列表原始项里的旧 miIO token（32 位十六进制，占位值视为没有）。</summary>
+    private static string ReadMiiToken(JsonElement el)
+    {
+        if (!el.TryGetProperty("token", out var te) || te.ValueKind != JsonValueKind.String) return "";
+        var token = te.GetString() ?? "";
+        return LegacyMiioPower.IsUsableToken(token) ? token : "";
     }
 
     /// <summary>owner 字段在不同接口版本里有对象 / 数字 / 字符串三种形态，尽力取出其中的 uid。</summary>

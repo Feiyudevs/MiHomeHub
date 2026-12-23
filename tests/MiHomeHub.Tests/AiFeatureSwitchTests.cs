@@ -67,10 +67,19 @@ public class AiFeatureSwitchTests
     }
 
     [Fact]
-    public void FilterTools_AllOff_LeavesNothingEvenWhenControlAllowed()
+    public void FilterTools_AllOff_KeepsOnlyGeneralTools()
     {
-        Assert.Empty(AiFeatures.FilterTools(true, _ => false));
-        Assert.Empty(AiFeatures.FilterTools(false, _ => false));
+        // 家里功能全关也不影响日常对话：读链接这类通用工具始终下发
+        Assert.Equal(["read_link"], AiFeatures.FilterTools(true, _ => false).Select(t => t.Name));
+        Assert.Equal(["read_link"], AiFeatures.FilterTools(false, _ => false).Select(t => t.Name));
+    }
+
+    [Fact]
+    public void GeneralTools_AreNotGatedByHomeSwitches()
+    {
+        Assert.Contains(AiHomeTools.GeneralSpecs, s => s.Name == "read_link");
+        Assert.Null(AiFeatures.ToolFeature("read_link"));
+        Assert.Contains("read_link", AiFeatures.FilterTools(false, k => k == AiFeatures.HomeRead).Select(t => t.Name));
     }
 
     [Fact]

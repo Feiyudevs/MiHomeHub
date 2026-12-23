@@ -56,7 +56,7 @@ public sealed class UserDataCategoryInfo
             Category = UserDataCategory.Ordering,
             Key = "ordering",
             Title = "排序与显示",
-            Hint = "房间 / 设备 / 场景顺序、隐藏设备、托盘常用与分组、数据卡",
+            Hint = "房间 / 设备 / 场景顺序、隐藏与已移除设备、托盘常用与分组、数据卡",
         },
         new UserDataCategoryInfo
         {

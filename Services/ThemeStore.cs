@@ -37,6 +37,34 @@ public static class ThemeStore
     /// <summary>自定义主色（#RRGGBB）；空串表示用默认品牌紫。</summary>
     public static string AccentHex { get; private set; } = "";
 
+    /// <summary>主窗口边框透明度（0~100 百分比）的默认档：主题自带 WindowLineBrush 的 alpha。</summary>
+    public const double DefaultGlassBorderOpacityPercent = 10;
+    public const double DefaultGlassBgOpacityPercent = 20;
+    public const string DefaultGlassBgHex = "#101018";
+
+    /// <summary>自定义主窗口边框色（#RRGGBB）；空串表示跟随主题（深 / 毛玻璃白、浅色深墨蓝）。</summary>
+    public static string MainBorderHex { get; private set; } = "";
+
+    /// <summary>主窗口边框透明度（0~100 百分比）；跟随主题时不生效（展示用主题默认档）。</summary>
+    public static double MainBorderOpacity { get; private set; } = 8;
+
+    /// <summary>毛玻璃主窗口自定义底色（#RRGGBB）；空串表示用主题自带玻璃底。</summary>
+    public static string GlassBgHex { get; private set; } = "";
+
+    /// <summary>毛玻璃主窗口底色透明度（0~100 百分比）。</summary>
+    public static double GlassBgOpacity { get; private set; } = DefaultGlassBgOpacityPercent;
+
+    /// <summary>当前主题自带的边框色（WindowLineBrush 的 RGB）：深色 / 毛玻璃纯白，浅色深墨蓝。</summary>
+    public static string DefaultBorderHex => IsLight ? "#0F172A" : "#FFFFFF";
+
+    /// <summary>当前主题自带的边框透明度：深色 #15≈8%、浅色 #26≈15%、毛玻璃 #1A≈10%。</summary>
+    public static double DefaultBorderOpacityPercent => Mode switch
+    {
+        ThemeMode.Light => 15,
+        ThemeMode.Glass => DefaultGlassBorderOpacityPercent,
+        _ => 8,
+    };
+
     static ThemeStore()
     {
         try
@@ -56,6 +84,10 @@ public static class ThemeStore
                     }
                     : legacyGlass ? ThemeMode.Glass : ThemeMode.Dark;
                 AccentHex = doc.RootElement.TryGetProperty("accent", out var a) ? a.GetString() ?? "" : "";
+                MainBorderHex = doc.RootElement.TryGetProperty("winBorder", out var wb) ? wb.GetString() ?? "" : "";
+                MainBorderOpacity = ReadPercent(doc.RootElement, "winBorderOpacity", DefaultBorderOpacityPercent);
+                GlassBgHex = doc.RootElement.TryGetProperty("winBg", out var wg) ? wg.GetString() ?? "" : "";
+                GlassBgOpacity = ReadPercent(doc.RootElement, "winBgOpacity", DefaultGlassBgOpacityPercent);
             }
         }
         catch
@@ -65,6 +97,11 @@ public static class ThemeStore
         // 不支持毛玻璃的平台回落深色
         if (Mode == ThemeMode.Glass && !GlassBrushScope.IsSupported) Mode = ThemeMode.Dark;
     }
+
+    private static double ReadPercent(JsonElement root, string name, double fallback)
+        => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)
+            ? Math.Clamp(d, 0, 100)
+            : fallback;
 
     /// <summary>交给 Avalonia 的明暗变体：毛玻璃复用深色资源字典，半透明色值由 GlassBrushScope 覆盖。</summary>
     public static ThemeVariant CurrentVariant => Mode == ThemeMode.Light ? ThemeVariant.Light : ThemeVariant.Dark;
@@ -107,6 +144,24 @@ public static class ThemeStore
         Write();
     }
 
+    /// <summary>主窗口外观（边框色 / 边框透明度、毛玻璃底色 / 底色透明度）变更通知。</summary>
+    public static event Action? ChromeChanged;
+
+    /// <summary>
+    /// 保存主窗口外观：边框与毛玻璃底色各一组「颜色 hex（空 = 跟随主题）+ 透明度百分比」。
+    /// 一次落盘、只发一次通知，避免拖滑杆时连写两遍文件。
+    /// </summary>
+    public static void SetMainWindowChrome(string? borderHex, double borderOpacityPercent,
+        string? bgHex, double bgOpacityPercent)
+    {
+        MainBorderHex = borderHex ?? "";
+        MainBorderOpacity = Math.Clamp(double.IsFinite(borderOpacityPercent) ? borderOpacityPercent : 0, 0, 100);
+        GlassBgHex = bgHex ?? "";
+        GlassBgOpacity = Math.Clamp(double.IsFinite(bgOpacityPercent) ? bgOpacityPercent : 0, 0, 100);
+        Write();
+        ChromeChanged?.Invoke();
+    }
+
     private static void Write()
     {
         var theme = Mode switch
@@ -115,7 +170,15 @@ public static class ThemeStore
             ThemeMode.Glass => "glass",
             _ => "dark",
         };
-        var payload = JsonSerializer.Serialize(new { theme, accent = AccentHex });
+        var payload = JsonSerializer.Serialize(new
+        {
+            theme,
+            accent = AccentHex,
+            winBorder = MainBorderHex,
+            winBorderOpacity = Math.Round(MainBorderOpacity),
+            winBg = GlassBgHex,
+            winBgOpacity = Math.Round(GlassBgOpacity),
+        });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
         _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
     }

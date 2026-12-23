@@ -36,6 +36,20 @@ xmlns:svc="clr-namespace:MiHomeHub.Services"
                 </Panel>
             </Button>
         </DataTemplate>
+        <!-- 主窗口外观预设色块：与主色调同一套色块观感，边框 / 背景两行共用，点击靠 ForWindowBg 分派 -->
+        <DataTemplate x:Key="WindowChromeSwatchTemplate" x:DataType="vm:ColorSwatch">
+            <Button Classes="Swatch" Tag="{Binding Hex}" Click="OnWindowChromeSwatchClick"
+                    ToolTip.Tip="{Binding Tip}">
+                <Panel>
+                    <Border Width="20" Height="20" CornerRadius="10"
+                            Background="{Binding Brush}"
+                            BorderThickness="1" BorderBrush="#33FFFFFF" />
+                    <Border Width="26" Height="26" CornerRadius="13"
+                            BorderThickness="2" BorderBrush="{DynamicResource TextBrush}"
+                            IsVisible="{Binding IsSelected}" />
+                </Panel>
+            </Button>
+        </DataTemplate>
         <DataTemplate x:Key="UtilityAccountChipTemplate" x:DataType="vm:UtilityAccountItemVm">
             <Button Classes="Chip" Classes.on="{Binding IsSelected}" Margin="0,0,6,6"
                     Tag="{Binding Id}" Click="OnSelectUtilityAccountClick" Content="{Binding Title}" />
@@ -605,6 +619,47 @@ Tag="3" Click="OnTabClick" Content="外观" />
                         </Grid>
                     </StackPanel>
                 </Border>
+
+                <!-- 已移除设备：移除的设备都留在这里，点「恢复」放回设备列表 -->
+                <Border Classes="Card" Margin="0,14,0,0">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="已移除设备" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Grid.Column="1" Text="{Binding DeletedDevicesHint}" FontSize="12"
+                                       VerticalAlignment="Center" Foreground="{DynamicResource Text3Brush}" />
+                        </Grid>
+                        <TextBlock Classes="Hint Sub" TextWrapping="Wrap"
+                                   IsVisible="{Binding !HasDeletedDevices}"
+                                   Text="暂无已移除设备。在设备详情底部或设备卡右键点「移除设备」，被移除的设备会留在这里，随时可以恢复。" />
+                        <ItemsControl ItemsSource="{Binding DeletedDevices}" IsVisible="{Binding HasDeletedDevices}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:MijiaDevice">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,0,0,10">
+                                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding CardName}" FontSize="13"
+                                                       Foreground="{DynamicResource TextBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Text="{Binding RoomName}" FontSize="11.5"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                                <TextBlock Text="·" FontSize="11.5"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                                <TextBlock Text="{Binding Model}" FontSize="11.5" MaxWidth="220"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Classes="BtnGhost" Height="28" Padding="12,0"
+                                                FontSize="12" Content="恢复" VerticalAlignment="Center"
+                                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).RestoreDeletedDeviceCommand}"
+                                                CommandParameter="{Binding}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
             </StackPanel>
 
             <!-- 摄像头：保存位置、告警、提示位置和高级设置 -->
@@ -614,9 +669,9 @@ Tag="3" Click="OnTabClick" Content="外观" />
                         <TextBlock Text="摄像头" FontSize="14.5" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" />
 
-                        <!-- 一个账号管好几个家时：监控大屏把别家的摄像头也铺出来，每路挂家庭标签 -->
+                        <!-- 一个账号管好几个家时：监控大屏、桌面监控卡、回看、告警和 AI 抓拍都能选到别家的摄像头，每路挂家庭标签 -->
                         <Grid ColumnDefinitions="Auto,*,Auto"
-                              ToolTip.Tip="打开后监控大屏会显示账号下所有家庭的摄像头，每一路都标出所属家庭；只有一个家庭时不可切换">
+                              ToolTip.Tip="打开后监控大屏、桌面监控卡、回看换台、告警与 AI 抓拍都能用账号下所有家庭的摄像头，每一路都标出所属家庭；只有一个家庭时不可切换">
                             <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
                                 <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Panel Width="24" Height="24">
@@ -627,7 +682,7 @@ Tag="3" Click="OnTabClick" Content="外观" />
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="监控显示所有家庭" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="大屏把其他家庭的摄像头一起铺出来，每路标出所属家庭"
+                                <TextBlock Text="大屏、桌面监控卡和回看都能切换其他家庭的摄像头"
                                            Classes="Hint Sub" Margin="0,2,0,0" />
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
@@ -1054,22 +1109,103 @@ Tag="3" Click="OnTabClick" Content="外观" />
                                               Options="{Binding IconOptions}"
                                               SelectedValue="{Binding IconGlass}" />
                         </Grid>
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoShadow}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="卡片阴影" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="关闭后卡片改为扁平贴合，界面更清爽" Classes="Hint Sub" Margin="0,2,0,0" />
-                            </StackPanel>
-                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
-                                          IsChecked="{Binding CardShadow}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 主窗口外观：边框颜色 / 透明度；毛玻璃模式下再露出背景颜色 / 透明度 -->
+                <Border Classes="Card">
+                    <StackPanel Spacing="16">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="主窗口" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Classes="BtnGhost" Height="26" Padding="10,0" FontSize="11.5"
+                                    Content="恢复默认" Command="{Binding WindowChrome.RestoreDefaultCommand}" />
                         </Grid>
+
+                        <!-- 边框：左列选颜色、右列拉透明度，中间竖线分隔；
+                             颜色第一枚是当前主题的默认边框色（默认选中），点它回到跟随主题 -->
+                        <Grid ColumnDefinitions="Auto,1,*">
+                            <StackPanel Spacing="10" VerticalAlignment="Center">
+                                <TextBlock Text="边框颜色" FontSize="13" FontWeight="Normal"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <ItemsControl ItemsSource="{Binding WindowChrome.BorderPresets}"
+                                                  ItemTemplate="{StaticResource WindowChromeSwatchTemplate}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" Spacing="7" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                    </ItemsControl>
+                                    <Button Classes="ColorOrb"
+                                            Classes.on="{Binding WindowChrome.IsCustomBorderSelected}"
+                                            Background="{Binding WindowChrome.CustomBorderBrush}"
+                                            Click="OnWindowBorderCustomClick"
+                                            ToolTip.Tip="自定义边框颜色（打开调色盘）" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <Border Grid.Column="1" Width="1" Margin="18,2" Background="{DynamicResource LineBrush}" />
+
+                            <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="边框透明度" FontSize="13" FontWeight="Normal"
+                                               Foreground="{DynamicResource Text2Brush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding WindowChrome.BorderOpacityText}"
+                                               FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Accent2Brush}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider Classes="DrSlider"
+                                        Minimum="{x:Static vm:WindowChromeVm.MinOpacityPercent}"
+                                        Maximum="{x:Static vm:WindowChromeVm.MaxOpacityPercent}"
+                                        TickFrequency="1"
+                                        Value="{Binding WindowChrome.BorderOpacityPercent, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- 毛玻璃背景：只切到毛玻璃主题时露出；排布与边框一致，第一枚色块是主题自带玻璃底 -->
+                        <StackPanel Spacing="14" IsVisible="{Binding IsGlassTheme}">
+                            <Border Height="1" Background="{DynamicResource LineBrush}" />
+                            <Grid ColumnDefinitions="Auto,1,*">
+                                <StackPanel Spacing="10" VerticalAlignment="Center">
+                                    <TextBlock Text="背景颜色" FontSize="13" FontWeight="Normal"
+                                               Foreground="{DynamicResource Text2Brush}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <ItemsControl ItemsSource="{Binding WindowChrome.BgPresets}"
+                                                      ItemTemplate="{StaticResource WindowChromeSwatchTemplate}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Orientation="Horizontal" Spacing="7" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                        </ItemsControl>
+                                        <Button Classes="ColorOrb"
+                                                Classes.on="{Binding WindowChrome.IsCustomBgSelected}"
+                                                Background="{Binding WindowChrome.CustomBgBrush}"
+                                                Click="OnWindowBgCustomClick"
+                                                ToolTip.Tip="自定义背景颜色（打开调色盘）" />
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <Border Grid.Column="1" Width="1" Margin="18,2" Background="{DynamicResource LineBrush}" />
+
+                                <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="背景透明度" FontSize="13" FontWeight="Normal"
+                                                   Foreground="{DynamicResource Text2Brush}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding WindowChrome.BgOpacityText}"
+                                                   FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Accent2Brush}" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider Classes="DrSlider"
+                                            Minimum="{x:Static vm:WindowChromeVm.MinOpacityPercent}"
+                                            Maximum="{x:Static vm:WindowChromeVm.MaxOpacityPercent}"
+                                            TickFrequency="1"
+                                            Value="{Binding WindowChrome.BgOpacityPercent, Mode=TwoWay}" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Classes="Hint" Text="数值是背景底色自身的不透明度：0% 纯磨砂无底色、100% 实色底。" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 
@@ -1083,28 +1219,51 @@ Tag="3" Click="OnTabClick" Content="外观" />
                                     Content="恢复默认" Command="{Binding DesktopAppearance.RestoreDefaultCommand}" />
                         </Grid>
 
-                        <!-- 背景色 -->
-                        <StackPanel Spacing="10">
-                            <TextBlock Text="背景色" FontSize="13" FontWeight="Normal"
-                                       Foreground="{DynamicResource Text2Brush}" />
-                            <StackPanel Orientation="Horizontal" Spacing="7">
-                                <ItemsControl ItemsSource="{Binding DesktopAppearance.Presets}"
-                                              ItemTemplate="{StaticResource ColorSwatchTemplate}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Orientation="Horizontal" Spacing="7" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                </ItemsControl>
-                                <Button Classes="ColorOrb"
-                                        Classes.on="{Binding DesktopAppearance.IsCustomColorSelected}"
-                                        Background="{Binding DesktopAppearance.CustomColorBrush}"
-                                        Click="OnCustomColorClick"
-                                        ToolTip.Tip="自定义颜色（打开调色盘）" />
+                        <!-- 分区底色：左列选颜色、右列拉透明度，中间竖线分隔 -->
+                        <Grid ColumnDefinitions="Auto,1,*">
+                            <StackPanel Spacing="10" VerticalAlignment="Center">
+                                <TextBlock Text="背景色" FontSize="13" FontWeight="Normal"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <ItemsControl ItemsSource="{Binding DesktopAppearance.Presets}"
+                                                  ItemTemplate="{StaticResource ColorSwatchTemplate}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" Spacing="7" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                    </ItemsControl>
+                                    <Button Classes="ColorOrb"
+                                            Classes.on="{Binding DesktopAppearance.IsCustomColorSelected}"
+                                            Background="{Binding DesktopAppearance.CustomColorBrush}"
+                                            Click="OnCustomColorClick"
+                                            ToolTip.Tip="自定义颜色（打开调色盘）" />
+                                </StackPanel>
+                                <TextBlock Classes="Hint" Text="未选背景色时，底色随深/浅色主题自动切换"
+                                           IsVisible="{Binding DesktopAppearance.FollowTheme}" />
                             </StackPanel>
-                            <TextBlock Classes="Hint" Text="未选背景色时，底色随深/浅色主题自动切换"
-                                       IsVisible="{Binding DesktopAppearance.FollowTheme}" />
-                        </StackPanel>
+
+                            <Border Grid.Column="1" Width="1" Margin="18,2" Background="{DynamicResource LineBrush}" />
+
+                            <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="背景浓度" FontSize="13" FontWeight="Normal"
+                                               Foreground="{DynamicResource Text2Brush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding DesktopAppearance.OpacityText}"
+                                               FontSize="12.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Accent2Brush}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider Classes="DrSlider"
+                                        Minimum="{x:Static vm:DesktopAppearanceVm.MinOpacityPercent}"
+                                        Maximum="{x:Static vm:DesktopAppearanceVm.MaxOpacityPercent}"
+                                        TickFrequency="1"
+                                        Value="{Binding DesktopAppearance.OpacityPercent, Mode=TwoWay}" />
+                                <TextBlock Classes="Hint"
+                                           Text="数值是底色自身的不透明度，磨砂染色随之联动：0% 纯磨砂无底色、100% 最沉。" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource LineBrush}" />
 
                         <!-- 前景色一行：桌面组件上的文字与图标统一换色，三档浓淡层级保持不变 -->
                         <Grid ColumnDefinitions="Auto,*,Auto">
@@ -1135,23 +1294,23 @@ Tag="3" Click="OnTabClick" Content="外观" />
                             </Grid>
                         </Grid>
 
-                        <!-- 背景浓度 -->
-                        <StackPanel Spacing="8">
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBlock Text="背景浓度" FontSize="13" FontWeight="Normal"
-                                           Foreground="{DynamicResource Text2Brush}" />
-                                <TextBlock Grid.Column="1" Text="{Binding DesktopAppearance.OpacityText}"
-                                           FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Accent2Brush}" VerticalAlignment="Center" />
-                            </Grid>
-                            <Slider Classes="DrSlider"
-                                    Minimum="{x:Static vm:DesktopAppearanceVm.MinOpacityPercent}"
-                                    Maximum="{x:Static vm:DesktopAppearanceVm.MaxOpacityPercent}"
-                                    TickFrequency="1"
-                                    Value="{Binding DesktopAppearance.OpacityPercent, Mode=TwoWay}" />
-                            <TextBlock Classes="Hint"
-                                       Text="数值是底色自身的不透明度，磨砂染色随之联动：0% 纯磨砂无底色、100% 最沉。" />
-                        </StackPanel>
+                        <!-- 卡片阴影：跟着分区外观一起调，主界面卡片与桌面组件同步切换 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoShadow}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="卡片阴影" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="主界面与桌面组件一起切换，关闭后改为扁平贴合" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding DesktopAppearance.CardShadow}" />
+                        </Grid>
                     </StackPanel>
                 </Border>
             </StackPanel>
