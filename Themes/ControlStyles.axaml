@@ -220,6 +220,30 @@
         <Style Selector="Button.BtnGhost:pointerover /template/ ContentPresenter#Cp">
             <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextBrush}"/>
         </Style>
+        <!-- 纯文字外链：模型配置页里那行「官网 API Key 获取网址」，无底无边，点开浏览器 -->
+        <Style Selector="Button.LinkBtn">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          TextBlock.FontSize="{TemplateBinding FontSize}"
+                                          HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.LinkBtn:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}"/>
+            <Setter Property="Opacity" Value="0.82"/>
+        </Style>
 
         <!-- 区块内的轻量「添加」小钮：不做实心底，只描一圈淡边。
              实心底在深色卡里像一块砖，压在标题行右侧很抢眼；描边版才是"可点入口"的视觉语言。 -->
@@ -1012,7 +1036,7 @@
                                     Background="Transparent">
                                 <!-- 行高下限按灯泡的 20 定：文字行高只有 18 上下，不兜底的话灯一亮整行会高出 2px，
                                      同一排导航里有灯和没灯的房间行参差；锁死 20 后两态等高，开关灯不再把列表撑动 -->
-                                <Grid ColumnDefinitions="21,*,Auto" MinHeight="20">
+                                <Grid ColumnDefinitions="21,*,Auto,Auto" MinHeight="20">
                                     <!-- 两套画法都备好，靠设置里的图标模式二选一显示 -->
                                     <Image Name="Gx" Grid.Column="0" Width="17" Height="17" Stretch="Uniform"
                                            RenderOptions.BitmapInterpolationMode="MediumQuality"
@@ -1056,8 +1080,13 @@
                                             </Panel>
                                         </Viewbox>
                                     </Panel>
+                                    <!-- 新功能小红点：默认隐藏，导航行挂 .featuredot 类时显示（如「第三方」） -->
+                                    <Ellipse Name="FeatureDot" Grid.Column="2" Width="7" Height="7"
+                                             VerticalAlignment="Center" HorizontalAlignment="Right"
+                                             Margin="6,0,0,0" Fill="#EF4444"
+                                             IsVisible="False" IsHitTestVisible="False" />
                                     <!-- 开发者入口角标：默认隐藏，导航行挂 .dev 类时显示（如「第三方」） -->
-                                    <ContentControl Name="Dev" Grid.Column="2" Classes="DevBadge"
+                                    <ContentControl Name="Dev" Grid.Column="3" Classes="DevBadge"
                                                     Margin="6,0,0,0" VerticalAlignment="Center"
                                                     HorizontalAlignment="Right"
                                                     IsVisible="False" IsHitTestVisible="False" />
@@ -1146,6 +1175,19 @@
         </Style>
         <Style Selector="Button.NavRow.dev /template/ ContentControl#Dev">
             <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="Button.NavRow.featuredot /template/ Ellipse#FeatureDot">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <!-- 新功能小红点：挂在页签 / 入口文字右上角的一枚小圆点，不占内容区也不参与命中 -->
+        <Style Selector="Ellipse.FeatureDot">
+            <Setter Property="Width" Value="6"/>
+            <Setter Property="Height" Value="6"/>
+            <Setter Property="Fill" Value="#EF4444"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+            <Setter Property="Margin" Value="0,-1,-6,0"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
         </Style>
         <!-- 拖拽抓手：所有导航行默认透明、不参与命中（上面三行不参与排序，永远看不见）；
              房间行悬停时只淡淡浮现（三级文字色 + 0.6 透明度，弱化一档），按住行左缘即可拖。

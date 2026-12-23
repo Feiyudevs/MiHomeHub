@@ -84,7 +84,7 @@ public partial class MainViewModel
             _userDataImportPath = package.Path;
 
             var available = new HashSet<UserDataCategory>(package.Categories);
-            foreach (var info in UserDataCategoryInfo.All)
+            foreach (var info in UserDataCategoryInfo.Available)
             {
                 UserDataImportOptions.Add(new UserDataImportOption(info)
                 {

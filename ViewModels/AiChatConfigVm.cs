@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -43,6 +44,33 @@ public sealed partial class AiChatConfigVm : ObservableObject
     [ObservableProperty] private bool _testIsError;
     [ObservableProperty] private bool _isTesting;
 
+    /// <summary>当前厂商的官网 API Key 获取页；本机或自定义认不出来时为空，界面隐藏这一行。</summary>
+    [ObservableProperty] private string _keyUrl = "";
+
+    public bool HasKeyUrl => KeyUrl.Length > 0;
+
+    public string KeyUrlText => HasKeyUrl ? $"获取密钥：{KeyUrl}" : "";
+
+    partial void OnKeyUrlChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasKeyUrl));
+        OnPropertyChanged(nameof(KeyUrlText));
+    }
+
+    [RelayCommand]
+    private void OpenKeyUrl()
+    {
+        if (string.IsNullOrWhiteSpace(KeyUrl)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(KeyUrl) { UseShellExecute = true });
+        }
+        catch
+        {
+            // 拉不起浏览器不影响配置，静默放过
+        }
+    }
+
     public bool HasError => ErrorText.Length > 0;
 
     public bool TestIsOk => !TestIsError && !string.IsNullOrEmpty(TestText);
@@ -51,7 +79,11 @@ public sealed partial class AiChatConfigVm : ObservableObject
     partial void OnTestTextChanged(string value) => OnPropertyChanged(nameof(TestIsOk));
     partial void OnTestIsErrorChanged(bool value) => OnPropertyChanged(nameof(TestIsOk));
 
-    partial void OnBaseUrlChanged(string value) => ResetTest();
+    partial void OnBaseUrlChanged(string value)
+    {
+        if (IsCustom) KeyUrl = AiPresets.KeyUrlFor(AiPresets.Custom, value);
+        ResetTest();
+    }
     partial void OnApiKeyChanged(string value) => ResetTest();
     partial void OnModelChanged(string value) => ResetTest();
 
@@ -149,6 +181,7 @@ public sealed partial class AiChatConfigVm : ObservableObject
             BaseUrl = "";
             ApiKey = "";
             Model = "";
+            KeyUrl = "";
             SelectedModelKey = "";
             return;
         }
@@ -162,6 +195,7 @@ public sealed partial class AiChatConfigVm : ObservableObject
         BaseUrl = provider.BaseUrl;
         ApiKey = provider.ApiKey;
         Model = provider.Model;
+        KeyUrl = AiPresets.KeyUrlFor(provider.Preset, provider.BaseUrl);
 
         foreach (var model in provider.Models)
         {

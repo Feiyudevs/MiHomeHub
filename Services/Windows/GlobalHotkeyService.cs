@@ -33,6 +33,9 @@ internal static class GlobalHotkeyService
     /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
     public static event Action<HotkeyBinding>? Triggered;
 
+    /// <summary>命中过的绑定松开（已在 UI 线程上投递）。</summary>
+    public static event Action<HotkeyBinding>? Released;
+
     /// <summary>录制完成（已在 UI 线程上投递）。</summary>
     public static event Action<HotkeyCombo>? Captured;
 
@@ -45,6 +48,7 @@ internal static class GlobalHotkeyService
     static GlobalHotkeyService()
     {
         Backend.Triggered += binding => Triggered?.Invoke(binding);
+        Backend.Released += binding => Released?.Invoke(binding);
         Backend.Captured += combo => Captured?.Invoke(combo);
         Backend.CaptureProgress += modifiers => CaptureProgress?.Invoke(modifiers);
         Backend.CaptureCancelled += () => CaptureCancelled?.Invoke();
@@ -137,8 +141,14 @@ internal sealed class WindowsHotkeyBackend : IHotkeyBackend
     /// <summary>已吞掉按下事件的主键：对应的抬键也要吞，避免前台程序只收到半次按键。只在钩子线程上读写。</summary>
     private readonly HashSet<int> Swallowed = new();
 
+    /// <summary>按下时命中的绑定：抬键时按主键找回它并通知松开。只在钩子线程上读写。</summary>
+    private readonly Dictionary<int, HotkeyBinding> Pressed = new();
+
     /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
     public event Action<HotkeyBinding>? Triggered;
+
+    /// <summary>命中过的绑定松开（已在 UI 线程上投递）。</summary>
+    public event Action<HotkeyBinding>? Released;
 
     /// <summary>录制完成（已在 UI 线程上投递）。</summary>
     public event Action<HotkeyCombo>? Captured;
@@ -222,6 +232,7 @@ internal sealed class WindowsHotkeyBackend : IHotkeyBackend
             _captureModifiers = CurrentModifiers();
             DownAt.Clear();
             Swallowed.Clear();
+            Pressed.Clear();
         });
 
         DesktopLog.Write($"hotkey capture start (mods≈{CurrentModifiers()})");
@@ -317,8 +328,11 @@ internal sealed class WindowsHotkeyBackend : IHotkeyBackend
             if (msg is WM_KEYUP or WM_SYSKEYUP)
             {
                 DownAt.Remove(vk);
+                HotkeyBinding? released = null;
+                if (Pressed.Remove(vk, out var held)) released = held;
+                if (released is not null) Post(() => Released?.Invoke(released));
                 // 被吞掉的那次按下，抬键也吞掉，前台程序不会收到「只有抬键」的残影
-                if (Swallowed.Remove(vk)) return 1;
+                if (Swallowed.Remove(vk) || released is not null) return 1;
             }
             else if (msg is WM_KEYDOWN or WM_SYSKEYDOWN)
             {
@@ -329,6 +343,7 @@ internal sealed class WindowsHotkeyBackend : IHotkeyBackend
                     if (!repeat)
                     {
                         Swallowed.Add(vk);
+                        Pressed[vk] = match.Source;
                         Post(() => Triggered?.Invoke(match.Source));
                     }
 

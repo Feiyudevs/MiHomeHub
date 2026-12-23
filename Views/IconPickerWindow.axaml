@@ -202,6 +202,7 @@
                             Command="{Binding ShowPngCommand}"
                             Content="PNG 图片" />
                     <Button Classes="Tab" Classes.on="{Binding IsDownloadedMode}"
+                            IsVisible="{Binding AiDownloadVisible}"
                             Command="{Binding ShowDownloadedCommand}"
                             Content="AI下载" />
                 </ctl:SlidingTabPanel>

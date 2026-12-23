@@ -414,11 +414,50 @@ public class MijiaAuth
         return el.ValueKind == JsonValueKind.String ? el.GetString() ?? "" : el.GetRawText();
     }
 
+    /// <summary>从响应的 Set-Cookie 里取 serviceToken（没有就返回空串）。</summary>
+    private static string ReadServiceToken(HttpResponseMessage resp)
+    {
+        var token = "";
+        if (resp.Headers.TryGetValues("Set-Cookie", out var cookies))
+        {
+            foreach (var setCookie in cookies)
+            {
+                var kv = setCookie.Split(';')[0];
+                var idx = kv.IndexOf('=');
+                if (idx <= 0) continue;
+                if (kv[..idx] == "serviceToken") token = kv[(idx + 1)..];
+            }
+        }
+        return token;
+    }
+
+    /// <summary>
+    /// 拿 lp 下发的 location 换 serviceToken。HttpClient 是 AllowAutoRedirect=false，重定向链要自己跟：
+    /// 有的账号回调会先跳到中间页，serviceToken 要到下一跳才下发，只看第一跳会误判成失败。
+    /// </summary>
+    private async Task<(string token, int status)> FetchServiceTokenAsync(string callback, CancellationToken ct)
+    {
+        var url = callback;
+        var status = 0;
+        for (var hop = 0; hop < 6 && !string.IsNullOrEmpty(url); hop++)
+        {
+            using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            status = (int)resp.StatusCode;
+            var token = ReadServiceToken(resp);
+            if (!string.IsNullOrEmpty(token)) return (token, status);
+            var next = resp.Headers.Location;
+            if (status is < 300 or >= 400 || next == null) return ("", status);
+            url = next.IsAbsoluteUri ? next.ToString() : new Uri(new Uri(url), next).ToString();
+        }
+        return ("", status);
+    }
+
     /// <summary>第二步：长轮询等待用户扫码（最长 120s）。成功后填充 Auth 并保存。取消登录时传入的 ct 会立刻打断。</summary>
     public async Task<bool> WaitForScanAsync(string lp, CancellationToken ct = default)
     {
         LastScanError = null;
         var raw = "";
+        var lastCallbackStatus = 0;
         // 复用 _http：lp 与回调都依赖第一步登录页下发的 Cookie 会话
         try
         {
@@ -438,28 +477,42 @@ public class MijiaAuth
             Auth.UserId = Text(root, "userId");
             Auth.CUserId = Text(root, "cUserId");
             Auth.PassToken = Text(root, "passToken");
+            Auth.ExpireTime = DateTimeOffset.UtcNow.AddDays(30).ToUnixTimeMilliseconds();
+            // lp 已经下发了 passToken / userId：先落盘再换 serviceToken。
+            // 换 serviceToken 这一步偶发失败时凭证也已经在盘上，重启就能靠 passToken 自动续期，
+            // 不会把手机端已经确认成功的用户一直留在「扫码超时或失败」界面
+            Save();
 
             // 第三步：GET location，从 Set-Cookie 里拿 serviceToken
-            var callback = Text(root, "location");
-            var cbResp = await _http.GetAsync(callback, ct);
-            if (cbResp.Headers.TryGetValues("Set-Cookie", out var cookies))
+            var token = "";
+            try
             {
-                foreach (var setCookie in cookies)
-                {
-                    var kv = setCookie.Split(';')[0];
-                    var idx = kv.IndexOf('=');
-                    if (idx <= 0) continue;
-                    var k = kv[..idx];
-                    var v = kv[(idx + 1)..];
-                    if (k == "serviceToken") Auth.ServiceToken = v;
-                }
+                // lp 回来相当于 passport 侧 Cookie 已换成新身份，回调前同步成新的凭证
+                UsePassportCookies();
+                (token, lastCallbackStatus) = await FetchServiceTokenAsync(Text(root, "location"), ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                RuntimeDiagnostics.Note($"[auth] 回调取 serviceToken 出错，改走 passToken 续期: {ex.GetType().Name}: {ex.Message}");
             }
 
-            Auth.ExpireTime = DateTimeOffset.UtcNow.AddDays(30).ToUnixTimeMilliseconds();
-            Save();
-            if (string.IsNullOrEmpty(Auth.ServiceToken))
-                LastScanError = $"回调 {(int)cbResp.StatusCode} 未下发 serviceToken";
-            return !string.IsNullOrEmpty(Auth.ServiceToken);
+            if (!string.IsNullOrEmpty(token))
+            {
+                Auth.ServiceToken = token;
+                Save();
+                return true;
+            }
+
+            // 回调没下发 serviceToken：拿刚拿到的 passToken 直接走一遍续期链路
+            RuntimeDiagnostics.Note($"[auth] 回调未下发 serviceToken（HTTP {lastCallbackStatus}），改用 passToken 续期");
+            if (await RefreshServiceTokenAsync(ct))
+            {
+                Save();
+                return true;
+            }
+            LastScanError = $"回调 HTTP {lastCallbackStatus} 未下发 serviceToken，续期也失败：{LastRefreshError}";
+            return false;
         }
         catch (OperationCanceledException)
         {
@@ -470,6 +523,26 @@ public class MijiaAuth
         {
             var preview = raw.Length > 160 ? raw[..160] : raw;
             LastScanError = $"{ex.GetType().Name}: {ex.Message} | lp={preview}";
+            // lp 已经把 passToken 写进 Auth（本次刚拿到的，或本机原有的）：解析 / 回调出岔子时
+            // 再用 passToken 换一次 serviceToken，能救回来就不算登录失败
+            if (!ct.IsCancellationRequested
+                && !string.IsNullOrEmpty(Auth.PassToken)
+                && !string.IsNullOrEmpty(Auth.UserId))
+            {
+                try
+                {
+                    if (await RefreshServiceTokenAsync(ct))
+                    {
+                        Save();
+                        return true;
+                    }
+                }
+                catch (OperationCanceledException) { /* 用户取消，按失败返回 */ }
+                catch (Exception refreshEx)
+                {
+                    RuntimeDiagnostics.Note($"[auth] passToken 续期兜底也失败: {refreshEx.GetType().Name}: {refreshEx.Message}");
+                }
+            }
             return false;
         }
     }

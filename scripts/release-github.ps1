@@ -152,6 +152,20 @@ if (-not $isTestChannel) {
         throw ("update.json 是 '$manifestChannel' 清单，与 -Channel $Channel 不符；" +
             "先重新打包：.\package.cmd -Channel $Channel（版本号相同时加 -Version 覆盖）")
     }
+    # 清单里的 SHA256 必须与同目录安装包一致：本地重打只刷新了清单或只换了安装包时，
+    # 发出去会让所有用户卡在“安装包校验失败（SHA256 不匹配）”，这里直接拦住。
+    foreach ($pair in @(@("win-x64", "update.json"), @("win-arm64", "update-arm64.json"))) {
+        $mp = Join-Path $releaseDir $pair[1]
+        if (-not (Test-Path -LiteralPath $mp)) { continue }
+        $sp = Join-Path $releaseDir ("MiHomeHub-Setup-$targetVersion-$($pair[0]).exe")
+        if (-not (Test-Path -LiteralPath $sp)) { throw "缺少安装包，无法核对清单：$sp" }
+        $mj = Get-Content -LiteralPath $mp -Raw | ConvertFrom-Json
+        $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $sp).Hash.ToLowerInvariant()
+        if ([string]$mj.setup -ne (Split-Path -Leaf $sp) -or ([string]$mj.sha256).ToLowerInvariant() -ne $sha) {
+            throw ("$($pair[1]) 里的 SHA256 与同目录安装包不一致（清单 $($mj.sha256)，实际 $sha）；" +
+                "先重新打包出同一批安装包与清单，不要单独替换其中一份")
+        }
+    }
 }
 
 $releaseArgs = @()
@@ -215,6 +229,26 @@ if ($Channel -eq "test") {
 
     & gh @ghArgs
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE). Tag $tag is already pushed; fix the issue and re-run only the release step." }
+
+    # 发布后回读资产摘要：安装包与清单里的 SHA256 必须一致
+    $viewJson = & gh release view $tag --json assets
+    if ($LASTEXITCODE -eq 0) {
+        $assetMap = @{}
+        ($viewJson | ConvertFrom-Json).assets | ForEach-Object {
+            $assetMap[$_.name] = ([string]$_.digest -replace '^sha256:', '').ToLowerInvariant()
+        }
+        foreach ($pair in @(@("update.json", "MiHomeHub-Setup-$targetVersion-win-x64.exe"), @("update-arm64.json", "MiHomeHub-Setup-$targetVersion-win-arm64.exe"))) {
+            $mp = Join-Path $releaseDir $pair[0]
+            if (-not (Test-Path -LiteralPath $mp)) { continue }
+            $mj = Get-Content -LiteralPath $mp -Raw | ConvertFrom-Json
+            $expected = ([string]$mj.sha256).ToLowerInvariant()
+            $actual = $assetMap[$pair[1]]
+            if ($actual -and $actual -ne $expected) {
+                throw ("Release 上的 $($pair[1]) 摘要与 $($pair[0]) 不一致（清单 $expected，资产 $actual）；" +
+                    "请让 CI 重新构建并上传同一批资产，不要单独覆盖其中一份")
+            }
+        }
+    }
 }
 
 Write-Host ""

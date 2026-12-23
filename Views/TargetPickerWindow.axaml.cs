@@ -110,6 +110,21 @@ public partial class TargetPickerWindow : Window
         Title = "绑定真实设备";
     }
 
+    /// <summary>搜图换图标：从设备 / 房间 / 场景里单选一个要设成图标的对象。</summary>
+    public void ConfigureIconTargets(
+        IReadOnlyList<AiIconTarget> targets,
+        AiIconTarget? selected,
+        string emptySubtitle,
+        string footerHint)
+    {
+        Confirmed = false;
+        _vm.ConfigureIconTargets(targets, selected, emptySubtitle, footerHint);
+        Title = "选择设备 / 房间 / 场景";
+    }
+
+    /// <summary>搜图换图标模式带回的对象。</summary>
+    public AiIconTarget? SelectedIconTarget => _vm.SelectedIconTarget;
+
     /// <summary>模态用法：保持固定设计尺寸（只按屏幕工作区收敛），居中于父窗口。</summary>
     public void FitTo(Window owner)
     {

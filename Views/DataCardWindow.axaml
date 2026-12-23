@@ -33,7 +33,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.TrendCard.pick-hover ctl|OptionPicker.TrendPick, Border.TrendCard.pick-open ctl|OptionPicker.TrendPick">
+        <Style Selector="Border.TrendCard.pick-hover ctl|OptionPicker.TrendPick, Border.TrendCard.pick-open ctl|OptionPicker.TrendPick, Border.TrendCard.detail-always ctl|OptionPicker.TrendPick">
             <Setter Property="Opacity" Value="1" />
         </Style>
         <!-- 大卡右侧那两行小字（体感、水温 / 进水、最低 / 最高这类）平时不铺在卡上：
@@ -47,7 +47,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.TrendCard.pick-hover StackPanel.TrendAside, Border.TrendCard.pick-open StackPanel.TrendAside">
+        <Style Selector="Border.TrendCard.pick-hover StackPanel.TrendAside, Border.TrendCard.pick-open StackPanel.TrendAside, Border.TrendCard.detail-always StackPanel.TrendAside">
             <Setter Property="Opacity" Value="1" />
         </Style>
         <!-- 预览标识：和首页「数据看板」同款的琥珀小胶囊，铺示例数据时才有；平时收起，
@@ -66,7 +66,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.TrendCard.pick-hover Border.CardPreviewTag, Border.TrendCard.pick-open Border.CardPreviewTag">
+        <Style Selector="Border.TrendCard.pick-hover Border.CardPreviewTag, Border.TrendCard.pick-open Border.CardPreviewTag, Border.TrendCard.detail-always Border.CardPreviewTag">
             <Setter Property="Opacity" Value="1" />
             <Setter Property="IsHitTestVisible" Value="True" />
         </Style>

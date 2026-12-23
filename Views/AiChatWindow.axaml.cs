@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -194,6 +196,7 @@ public partial class AiChatWindow : SurfaceWindow
         vm.Draw.SaveAsRequested += OnDrawSaveAs;
         vm.ImagePreviewRequested += OnIconImagePreview;
         vm.IconSaveAsRequested += OnIconSaveAs;
+        vm.IconTargetPickRequested += OnIconTargetPick;
         vm.PropertyChanged += OnVmPropertyChanged;
         ThemeStore.Changed += OnThemeStoreChanged;
         // 右键「粘贴」和 Ctrl+V 都会先抛这个事件：剪贴板里是图就拦下来挂成待发图
@@ -249,6 +252,7 @@ public partial class AiChatWindow : SurfaceWindow
             vm.Draw.SaveAsRequested -= OnDrawSaveAs;
             vm.ImagePreviewRequested -= OnIconImagePreview;
             vm.IconSaveAsRequested -= OnIconSaveAs;
+            vm.IconTargetPickRequested -= OnIconTargetPick;
             vm.PropertyChanged -= OnVmPropertyChanged;
             ThemeStore.Changed -= OnThemeStoreChanged;
 
@@ -258,6 +262,8 @@ public partial class AiChatWindow : SurfaceWindow
             if (vm.IsHistoryOpen) vm.IsHistoryOpen = false;
 
             CloseLightbox();
+            // 关窗就收掉仍在收听的语音输入，别让麦克风留在后台
+            vm.AbortDictationOnClose();
             vm.PersistNow();
             SavePanelState();
         };
@@ -726,6 +732,19 @@ public partial class AiChatWindow : SurfaceWindow
     private void OnIconImagePreview(IImage image)
     {
         if (image is Bitmap bitmap) ShowLightbox(bitmap, owns: false);
+    }
+
+    /// <summary>搜图换图标：弹出全局设备选择弹窗，从设备 / 房间 / 场景里单选一个要设成图标的对象。</summary>
+    private async Task<AiIconTarget?> OnIconTargetPick(IReadOnlyList<AiIconTarget> targets, AiIconTarget? selected, CancellationToken ct)
+    {
+        if (targets.Count == 0) return null;
+        var picker = new TargetPickerWindow();
+        picker.ConfigureIconTargets(targets, selected, "点一个对象选中，确定后回到搜图卡片",
+            "确定后回到搜图卡片，选一张图再确认替换");
+        picker.FitTo(this);
+        await picker.ShowDialog(this);
+        ct.ThrowIfCancellationRequested();
+        return picker.Confirmed ? picker.SelectedIconTarget : null;
     }
 
     /// <summary>候选图「另存为…」：弹系统保存框，把下载到的图片字节写到用户选的位置。</summary>

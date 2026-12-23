@@ -49,13 +49,14 @@ public sealed class ImageProviderConfig
         !string.IsNullOrWhiteSpace(BaseUrl) && !string.IsNullOrWhiteSpace(Model);
 }
 
-/// <summary>一家绘图服务的预设：名称、根地址、常用模型清单与显示名。</summary>
+/// <summary>一家绘图服务的预设：名称、根地址、常用模型清单、显示名与 API Key 获取页。</summary>
 public sealed record ImagePresetInfo(
     string Key,
     string Name,
     string BaseUrl,
     IReadOnlyList<string> Models,
-    IReadOnlyDictionary<string, string>? Labels = null);
+    IReadOnlyDictionary<string, string>? Labels = null,
+    string KeyUrl = "");
 
 /// <summary>绘图服务的预设目录：接的是常见几家，换服务商就是换一行预设。</summary>
 public static class ImagePresets
@@ -88,7 +89,8 @@ public static class ImagePresets
                 ["doubao-seedream-5-0-pro-260628"] = "Seedream 5.0 Pro",
                 ["doubao-seedream-5-0-flash-260915"] = "Seedream 5.0 Flash",
                 ["doubao-seedream-4-0-20260415"] = "Seedream 4.0",
-            }),
+            },
+            "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"),
         new(DashScope, "通义万相",
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
             ["wan2.7-image-pro", "wan2.7-image", "z-image-turbo", "wan2.6-t2i"],
@@ -98,7 +100,8 @@ public static class ImagePresets
                 ["wan2.7-image"] = "Wan 2.7",
                 ["z-image-turbo"] = "Z-Image Turbo",
                 ["wan2.6-t2i"] = "Wan 2.6",
-            }),
+            },
+            "https://bailian.console.aliyun.com/?apiKey=1"),
         new(SiliconFlow, "硅基流动",
             "https://api.siliconflow.cn/v1",
             ["black-forest-labs/FLUX.2-pro", "black-forest-labs/FLUX.2-flex",
@@ -109,7 +112,8 @@ public static class ImagePresets
                 ["black-forest-labs/FLUX.2-flex"] = "FLUX.2 Flex",
                 ["Tongyi-MAI/Z-Image-Turbo"] = "Z-Image Turbo",
                 ["Qwen/Qwen-Image"] = "Qwen Image",
-            }),
+            },
+            "https://cloud.siliconflow.cn/account/ak"),
         new(Google, "Google · Gemini",
             "https://generativelanguage.googleapis.com/v1beta",
             ["gemini-nano-banana-3", "gemini-nano-banana-2.1",
@@ -120,7 +124,8 @@ public static class ImagePresets
                 ["gemini-nano-banana-2.1"] = "Nano Banana 2.1",
                 ["gemini-3-pro-image"] = "Nano Banana Pro",
                 ["gemini-3.1-flash-image"] = "Nano Banana 2",
-            }),
+            },
+            "https://aistudio.google.com/app/apikey"),
         new(OpenAi, "OpenAI",
             "https://api.openai.com/v1",
             ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
@@ -131,7 +136,8 @@ public static class ImagePresets
                 ["gpt-image-2.6-flare"] = "GPT-2.6 Flare",
                 ["gpt-image-2.5-sunburst"] = "GPT-2.5 Sunburst",
                 ["gpt-image-2.5-flare"] = "GPT-2.5 Flare",
-            }),
+            },
+            "https://platform.openai.com/api-keys"),
         new(Grsai, "Grsai",
             "https://grsai.dakka.com.cn/v1",
             ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6",
@@ -156,7 +162,8 @@ public static class ImagePresets
                 ["nano-banana-2"] = "Nano Banana 2",
                 ["nano-banana"] = "Nano Banana",
                 ["nano-banana-fast"] = "Nano Banana Fast",
-            }),
+            },
+            "https://grsai.com/zh/dashboard/api-keys"),
         new(Custom, "自定义接口",
             "",
             []),
@@ -181,6 +188,24 @@ public static class ImagePresets
 
     public static bool IsLegacy(string? model) =>
         !string.IsNullOrWhiteSpace(model) && Legacy.Contains(model);
+
+    /// <summary>按预设或接口地址找这家的官网 API Key 获取页；自定义认不出来时返回空串。</summary>
+    public static string KeyUrlFor(string? preset, string? baseUrl = null)
+    {
+        var info = Find(preset);
+        if (info is not null && info.Key != Custom && info.KeyUrl.Length > 0) return info.KeyUrl;
+
+        if (!Uri.TryCreate((baseUrl ?? "").Trim(), UriKind.Absolute, out var uri)) return "";
+        foreach (var candidate in All)
+        {
+            if (candidate.Key == Custom || candidate.KeyUrl.Length == 0) continue;
+            if (Uri.TryCreate(candidate.BaseUrl, UriKind.Absolute, out var candidateUri)
+                && string.Equals(candidateUri.Host, uri.Host, StringComparison.OrdinalIgnoreCase))
+                return candidate.KeyUrl;
+        }
+
+        return "";
+    }
 
     /// <summary>模型显示名：优先用预设里的短名，认不出来再收成 id 的尾巴。</summary>
     public static string LabelFor(string? preset, string? model)

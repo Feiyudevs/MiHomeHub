@@ -1898,10 +1898,20 @@ public sealed class FloorPlanDocument
         }
     }
 
-    public static string DefaultPath => Path.Combine(AppPaths.Dir, "floorplan.json");
+    /// <summary>户型方案按账号存放：登录态在 accounts\&lt;uid&gt;\，未登录只在 guest 目录，退出登录时整目录清掉。</summary>
+    private static string StorageDir
+    {
+        get
+        {
+            AccountScopedData.ClaimLegacyFloorPlan();
+            return AccountScopedData.Dir;
+        }
+    }
+
+    public static string DefaultPath => Path.Combine(StorageDir, "floorplan.json");
 
     /// <summary>多方案目录：每个方案一个 json，便于来回切换。</summary>
-    public static string PlansDir => Path.Combine(AppPaths.Dir, "floorplans");
+    public static string PlansDir => Path.Combine(StorageDir, "floorplans");
 
     public static string PlanPath(string name) =>
         Path.Combine(PlansDir, SanitizeFileName(name) + ".json");
@@ -2003,14 +2013,14 @@ public sealed class FloorPlanDocument
                     if (upgraded)
                     {
                         // 升级前留一份原件，已经有了就不覆盖，免得把更早的备份冲掉
-                        var backup = Path.Combine(AppPaths.Dir, "floorplan.prev-showroom.json");
+                        var backup = Path.Combine(StorageDir, "floorplan.prev-showroom.json");
                         try { if (!File.Exists(backup)) File.Copy(path, backup); } catch { /* 备份失败不拦升级 */ }
                         try { existing.Save(path); } catch { /* 写不进去就先用内存里这份 */ }
                     }
                     return existing;
                 }
 
-                try { File.Copy(path, Path.Combine(AppPaths.Dir, "floorplan.legacy.json"), overwrite: true); } catch { }
+                try { File.Copy(path, Path.Combine(StorageDir, "floorplan.legacy.json"), overwrite: true); } catch { }
                 var replaced = FromScene(FloorPlanSamples.CreateShowroom());
                 try { replaced.Save(path); } catch { /* 写不进去就先用内存里这份 */ }
                 return replaced;

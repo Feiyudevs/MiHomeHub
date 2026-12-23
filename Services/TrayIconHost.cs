@@ -12,7 +12,10 @@ namespace MiHomeHub.Services;
 internal interface ITrayIconBackend : IDisposable
 {
     event Action? LeftClicked;
+    event Action? DoubleClicked;
     event Action? RightClicked;
+    /// <summary>左键单击是否先等系统双击间隔（单击与双击行为不同时才需要）。</summary>
+    Func<bool>? DeferLeftClick { get; set; }
     event Action? BalloonClicked;
     /// <summary>鼠标移入托盘图标（仅 Windows 能收到）。</summary>
     event Action? Hovered;
@@ -47,8 +50,11 @@ public sealed class TrayIconHost : IDisposable
 
     private readonly ITrayIconBackend? _backend;
 
-    /// <summary>左键点击托盘图标：Windows 开主窗口，macOS 弹组件中心。</summary>
+    /// <summary>左键点击托盘图标（Windows 默认开主窗口，macOS 默认弹组件中心）。</summary>
     public event Action? LeftClicked;
+
+    /// <summary>左键双击托盘图标（仅 Windows）：与单击行为不同时单击会等系统双击间隔。</summary>
+    public event Action? DoubleClicked;
 
     /// <summary>右键点击托盘图标（仅 Windows）。</summary>
     public event Action? RightClicked;
@@ -58,6 +64,16 @@ public sealed class TrayIconHost : IDisposable
 
     /// <summary>鼠标移入托盘图标（仅 Windows）：用来弹出告警消息列表。</summary>
     public event Action? Hovered;
+
+    /// <summary>
+    /// 左键单击是否要等系统双击间隔再响应：单击与双击行为不同时才需要区分，
+    /// 两者一样时直接响应单击，不给每次点击加延迟。
+    /// </summary>
+    public Func<bool>? DeferLeftClick
+    {
+        get => _backend?.DeferLeftClick;
+        set { if (_backend is not null) _backend.DeferLeftClick = value; }
+    }
 
     /// <summary>
     /// 创建托盘图标。构造函数里先分派平台再干活：
@@ -90,6 +106,7 @@ public sealed class TrayIconHost : IDisposable
         if (backend is null) return;
 
         backend.LeftClicked += () => LeftClicked?.Invoke();
+        backend.DoubleClicked += () => DoubleClicked?.Invoke();
         backend.RightClicked += () => RightClicked?.Invoke();
         backend.BalloonClicked += () => BalloonClicked?.Invoke();
         backend.Hovered += () => Hovered?.Invoke();

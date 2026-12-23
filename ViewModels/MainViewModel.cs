@@ -854,7 +854,7 @@ public partial class MainViewModel : ObservableObject
 
 /// <summary>第三方、3D Home 与 AI 小爱管家等开发入口是否可见：入口总开关关闭时一律不展示，打开时按开发模式显隐。</summary>
     [JsonIgnore]
-    public bool DeveloperEntriesVisible => AppSettingsStore.DeveloperModeEntryEnabled && DeveloperMode;
+    public bool DeveloperEntriesVisible => DeveloperFeatures.Visible;
 
     /// <summary>设置页签在可见分栏里的位置：入口隐藏时只隐藏「AI」一栏，「关于」前移一格。</summary>
     [JsonIgnore]
@@ -873,13 +873,14 @@ public partial class MainViewModel : ObservableObject
         // 正停在开发者专属的「第三方」导航页时退回首页
         if (!value && SelectedNavIndex == 4 && !DeveloperEntriesVisible) SelectedNavIndex = 0;
         if (!value) AiChatHost.Close();
+        ApplyDeveloperFeaturesVisibility(value);
         OnPropertyChanged(nameof(DeveloperEntriesVisible));
         OnPropertyChanged(nameof(SettingsTabVisualIndex));
         OnPropertyChanged(nameof(VoiceMicVisible));
         Log(value ? "已开启开发模式" : "已关闭开发模式");
         HotkeyToast.Show(
             "开发模式",
-            value ? "已显示第三方、3D Home 与 AI 小爱管家入口" : "已隐藏第三方、3D Home 与 AI 小爱管家入口",
+            value ? "已显示开发中的新功能入口" : "已隐藏开发中的新功能入口",
             value ? HotkeyToastKind.On : HotkeyToastKind.Off);
     }
 
@@ -1605,6 +1606,11 @@ public partial class MainViewModel : ObservableObject
         RuntimeDiagnostics.Phase("vm.auth");
         // 桌面组件外观 VM 也管着「排列规则」：挂上主窗口日志，改完能在日志面板里看到
         DesktopAppearance.Log = Log;
+        DesktopAppearance.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(DesktopAppearanceVm.DesktopDetailMode))
+                OnPropertyChanged(nameof(CardDetailsAlways));
+        };
         Accent.Log = Log;
         WindowChrome.Log = Log;
         Ai.Log = Log;
@@ -1643,8 +1649,8 @@ public partial class MainViewModel : ObservableObject
         }
         else
         {
+            // 面板一打开就自动取码（见 OnIsLoginOpenChanged）
             IsLoginOpen = true;
-            QrHint = "点击下方按钮获取二维码，用米家 App 扫码登录";
         }
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -1679,6 +1685,7 @@ public partial class MainViewModel : ObservableObject
         InitAlertInbox();
         // 水电燃气账单：装载账号与缓存快照，首次刷新由设置页按钮或用户手动触发
         RuntimeDiagnostics.Phase("vm.utilities");
+        InitFeatureDots();
         InitUtilities();
         RuntimeDiagnostics.Phase("vm.idle");
 
@@ -1691,6 +1698,10 @@ public partial class MainViewModel : ObservableObject
 
         if (ctorSw.ElapsedMilliseconds > 150)
             RuntimeDiagnostics.Note($"vm ctor {ctorSw.ElapsedMilliseconds}ms");
+
+        // 账号级功能（快捷键 / 定时联动 / 桌面组件 / 3D Home）已按启动时的登录账号装载完，
+        // 之后登录、切号、退出统一走 ReloadAccountScopedFeatures 刷新
+        _accountFeaturesReady = true;
     }
 
     /// <summary>
@@ -1876,6 +1887,7 @@ HomeWatchTick();
         // 切到第三方页：补一次局域网扫描（自带节流与并发保护），早进页面也能自己长出来
         if (value == 4)
         {
+            DismissThirdPartyNewDot();
             _ = LoadThirdPartyDevicesAsync(force: false);
             if (ThirdPartyPageTab == 1) _ = RefreshUtilitiesIfStaleAsync();
         }
@@ -2148,6 +2160,12 @@ HomeWatchTick();
     /// <summary>换到配对的服务凭证后再建客户端（凭证顺序反了会被判 auth error）。</summary>
     private async Task InitClientAsync(bool refreshToken = true)
     {
+        // 登录 / 切号后先把账号级功能换成本账号的（开机首登时构造函数已经按启动账号装好了）
+        if (_accountFeaturesReady)
+        {
+            if (Dispatcher.UIThread.CheckAccess()) ReloadAccountScopedFeatures();
+            else await Dispatcher.UIThread.InvokeAsync(ReloadAccountScopedFeatures);
+        }
         // 先铺上次缓存的设备列表（缓存里只有设备，开关状态不落盘），联网成功后整表替换，避免开屏干等
         ApplyCachedDevices();
         // 没有缓存时 TotalCount 仍为 0，这里提前置加载态，让概览/设备骨架在刷 token 的等待期就出现
@@ -2171,24 +2189,21 @@ HomeWatchTick();
         _ = LoadAccountProfileAsync();
         SyncCameraEventWatch();
 
-        // 退出登录后又登录：桌面分区窗在退出时被整批收起，登录成功后按原布局放回；
+        // 退出登录后又登录 / 启动静默续登：桌面分区窗在退出时被整批收起，登录成功后按当前账号的布局放回；
         // 状态轮询与曲目轮询也一并重新跑起来（退出时 StopPolling 把三只 timer 都停了，
         // 重新登录没有别的地方会再把它们拉起来，桌面上的开关和读数就会一直定格）
-        if (_desktopRestorePending)
+        _desktopRestorePending = false;
+        // 开窗、起 timer 都必须在 UI 线程：网络请求回来时可能已经在线程池上
+        await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            _desktopRestorePending = false;
-            // 开窗、起 timer 都必须在 UI 线程：网络请求回来时可能已经在线程池上
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            DesktopHost.RestoreAfterLogin();
+            if (_pollTimer is not null && IsLoggedIn)
             {
-                DesktopHost.RestoreAfterLogin();
-                if (_pollTimer is not null)
-                {
-                    _pollTimer.Interval = TimeSpan.FromSeconds(PollSeconds);
-                    if (!_pollTimer.IsEnabled) _pollTimer.Start();
-                }
-                RestartMediaTrackPolling();
-            });
-        }
+                _pollTimer.Interval = TimeSpan.FromSeconds(PollSeconds);
+                if (!_pollTimer.IsEnabled) _pollTimer.Start();
+            }
+            RestartMediaTrackPolling();
+        });
     }
 
     /// <summary>
@@ -2199,6 +2214,7 @@ HomeWatchTick();
     private void ApplyCachedDevices()
     {
         _lightStateKnown = false;
+        if (!IsLoggedIn) return;
         var cached = DeviceCacheStore.Load();
         if (cached == null) return;
         // 旧版本缓存可能混着多个家庭的设备：只留当前（或上次）家庭 + 共享设备，开屏不混显
@@ -2214,8 +2230,11 @@ HomeWatchTick();
             // 老缓存文件里可能还带着上一版的 isOn：一律按关处理，不拿上次的状态铺屏
             d.IsOn = false;
         }
+        var generation = _loadGeneration;
         Dispatcher.UIThread.Post(() =>
         {
+            // 调度期间可能已经退出登录 / 切号：旧账号的缓存列表不再铺回界面
+            if (generation != _loadGeneration || !IsLoggedIn) return;
             _allDevices = cached;
             ApplyRoomOverrides(_allDevices);
             ApplyNameOverrides(_allDevices);
@@ -2227,6 +2246,7 @@ HomeWatchTick();
             UpdateStats();
             Dispatcher.UIThread.Post(() =>
             {
+                if (generation != _loadGeneration || !IsLoggedIn) return;
                 RebuildRooms();
                 ApplyFilter();
                 RefreshSpeakers();
@@ -2380,7 +2400,7 @@ HomeWatchTick();
                     _allDevices = MergeDevices(_allDevices, fresh);
                     // 第三方设备不在云端清单里：重载后把本机已发现的那一段补回来，
                     // 否则要等下一次局域网重扫（最长 5 分钟）它们才会重新出现
-                    if (ThirdPartyEnabled)
+                    if (DeveloperEntriesVisible && ThirdPartyEnabled)
                     {
                         var thirdParty = ThirdPartyHub.Instance.ProjectionsFor(home.Id);
                         if (thirdParty.Count > 0) _allDevices.AddRange(thirdParty);

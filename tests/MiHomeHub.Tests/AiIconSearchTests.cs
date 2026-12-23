@@ -130,6 +130,61 @@ public class AiIconSearchTests
     }
 
     [Fact]
+    public void SuggestedIconTarget_OnlyAcceptsLocalExactObject()
+    {
+        var home = new AiHomeSnapshot("测试之家",
+            [
+                Ac("客厅", "客厅空调"),
+                Light("客厅", "客厅吸顶灯"),
+                new MijiaDevice { Did = "did-speaker", Name = "小爱音箱 Pro", RoomName = "客厅", IsOnline = true },
+            ],
+            [Scene("回家模式")]);
+
+        // 模型对照清单选出对象：名字和类型都对得上才落到卡片上
+        var speaker = AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"小米音箱Pro 图片","suggest_targets":["小爱音箱 Pro"],"suggest_kind":"device"}"""), home);
+        Assert.Single(speaker);
+        Assert.Equal(CustomIconStore.DeviceScope, speaker[0].Scope);
+        Assert.Equal("did-speaker", speaker[0].Key);
+        Assert.Equal("小爱音箱 Pro", speaker[0].Label);
+
+        // 找到多个候选 / 拿不准是哪个：按顺序全部保留，卡片逐个列出让用户点选
+        var multiple = AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"音箱 图片","suggest_targets":["小爱音箱 Pro","客厅空调","不存在的设备"]}"""), home);
+        Assert.Equal(["小爱音箱 Pro", "客厅空调"], multiple.Select(t => t.Label).ToArray());
+
+        // 重名/说不清、对不上、类型写错的候选直接丢掉，不硬凑；重复候选去重
+        var partial = AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"音箱 图片","suggest_targets":["小爱音箱 Pro","小米音箱Pro","小爱音箱 Pro"]}"""), home);
+        Assert.Single(partial);
+        Assert.Equal("小爱音箱 Pro", partial[0].Label);
+
+        // 不写 suggest_kind 时按本地清单自动认出是哪一类；兼容旧的单个 suggest_target
+        var mixed = AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"客厅 图片","suggest_targets":["客厅","回家模式"]}"""), home);
+        Assert.Equal([CustomIconStore.RoomScope, CustomIconStore.SceneScope], mixed.Select(t => t.Scope).ToArray());
+        var legacy = AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"客厅空调 图标","suggest_target":"客厅空调"}"""), home);
+        Assert.Single(legacy);
+        Assert.Equal("客厅空调", legacy[0].Label);
+
+        // 没填、类型写错：一律不推荐
+        Assert.Empty(AiHomeTools.ReadSuggestedIconTargets(Call("""{"query":"电竞房 图片"}"""), home));
+        Assert.Empty(AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"回家 图片","suggest_targets":["回家模式"],"suggest_kind":"box"}"""), home));
+
+        // 同名设备分不清是哪一台时丢掉该候选
+        var dup = new AiHomeSnapshot("测试之家", [Light("书房", "吸顶灯"), Light("客厅", "吸顶灯")], []);
+        Assert.Empty(AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"吸顶灯 图片","suggest_targets":["吸顶灯"],"suggest_kind":"device"}"""), dup));
+        // 带上房间就能唯一定位
+        var dupRoom = AiHomeTools.ReadSuggestedIconTargets(
+            Call("""{"query":"书房吸顶灯 图片","suggest_targets":["书房吸顶灯"],"suggest_kind":"device"}"""), dup);
+        Assert.Single(dupRoom);
+        Assert.Equal("书房", dupRoom[0].RoomName);
+    }
+
+    [Fact]
     public void WebImageSearch_ParsesBaiduAndSoResults()
     {
         // 百度：data 里取 hoverURL 做缩略图、replaceUrl[0].ObjURL 做原图（拿不到时退回 thumbURL），空项与重复项跳过

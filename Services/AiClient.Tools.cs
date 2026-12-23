@@ -54,6 +54,8 @@ public static partial class AiClient
             if (!response.IsSuccessStatusCode) return AiModelReply.Fail(DescribeError(response.StatusCode, text));
 
             using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out _))
+                return AiModelReply.Fail(AiApiError.DescribeBody(text));
             return protocol == AiProtocols.Anthropic
                 ? ReadAnthropicToolReply(doc.RootElement)
                 : ReadOpenAiToolReply(doc.RootElement);
@@ -114,11 +116,20 @@ public static partial class AiClient
 
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using var reader = new StreamReader(stream, Encoding.UTF8);
+            var sawData = false;
+            var rawBody = new StringBuilder();
             while (true)
             {
                 var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
                 if (line is null) break;
-                if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                if (!line.StartsWith("data:", StringComparison.Ordinal))
+                {
+                    // 200 但回的是普通 JSON 错误（部分网关会这样）：没有 data 行时攒起来等结束后统一识别
+                    if (!sawData && line.Trim().Length > 0 && rawBody.Length < 8192)
+                        rawBody.AppendLine(line);
+                    continue;
+                }
+                sawData = true;
 
                 var data = line[5..].Trim();
                 if (data.Length == 0) continue;
@@ -129,6 +140,13 @@ public static partial class AiClient
                     : ApplyOpenAiChunk(data, text, reasoning, calls, onDelta);
                 if (finished) break;
             }
+
+            if (!sawData && rawBody.Length > 0)
+                return AiModelReply.Fail(AiApiError.DescribeBody(rawBody.ToString()));
+        }
+        catch (AiException ex)
+        {
+            return AiModelReply.Fail(ex.Message);
         }
         catch (OperationCanceledException)
         {
@@ -175,6 +193,9 @@ public static partial class AiClient
         using var doc = JsonDocument.Parse(data);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return false;
+        // 流里塞一条 {"error":…}（额度用完、内容被拦等）：按失败抛出，别当空增量吞掉
+        if (root.TryGetProperty("error", out _))
+            throw new AiException(AiApiError.DescribeBody(data));
         if (!root.TryGetProperty("choices", out var choices)
             || choices.ValueKind != JsonValueKind.Array
             || choices.GetArrayLength() == 0)
@@ -308,8 +329,8 @@ public static partial class AiClient
             case "message_stop":
                 return true;
             case "error":
-                // 服务端在流里报错：按失败收尾，前半段正文由调用方决定留不留
-                return true;
+                // 服务端在流里报错：按失败抛给调用方，前半段正文由调用方决定留不留
+                throw new AiException(AiApiError.DescribeBody(data));
             default:
                 return false;
         }

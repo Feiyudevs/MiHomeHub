@@ -304,9 +304,26 @@ public partial class MainViewModel
     {
         if (BigTrendCardOptions.Count == 0 && SmallTrendCardOptions.Count == 0) return;
 
-        var keys = BigTrendCardOptions.Concat(SmallTrendCardOptions)
+        // 开发模式关闭时，开发中的新功能卡（如电网）连同排序中的位置一起保留但不展示，
+    // 重新打开开发模式后按原顺序回来
+        var visibleKeys = BigTrendCardOptions.Concat(SmallTrendCardOptions)
             .Select(option => option.Key)
             .ToList();
+        var visibleSet = visibleKeys.ToHashSet(StringComparer.Ordinal);
+        var queue = new Queue<string>(visibleKeys);
+        var keys = new List<string>(visibleKeys.Count);
+        foreach (var key in TrendCardOrder)
+        {
+            if (visibleSet.Contains(key))
+            {
+                if (queue.Count > 0) keys.Add(queue.Dequeue());
+            }
+            else if (IsTrendCardKey(key) && !DataCardCatalog.IsAvailable(key))
+            {
+                keys.Add(key);
+            }
+        }
+        while (queue.Count > 0) keys.Add(queue.Dequeue());
         AppSettingsStore.SetTrendCardOrder(keys);
         TrendCardOrder = keys;
     }
@@ -314,13 +331,16 @@ public partial class MainViewModel
     /// <summary>按给定顺序重排弹窗里的行；未列出的行保持原有相对位置。重排后按大卡 / 小卡拆回两列。</summary>
     private void ApplyTrendCardOrderToOptions(IReadOnlyList<string> order)
     {
-        for (var target = 0; target < order.Count; target++)
+        // 开发模式关闭时排序里可能留着被隐藏的新功能卡，跳过它们并按可见项顺次落位
+        var target = 0;
+        foreach (var key in order)
         {
-            var item = TrendCardOptions.FirstOrDefault(option => option.Key == order[target]);
+            var item = TrendCardOptions.FirstOrDefault(option => option.Key == key);
             if (item is null) continue;
 
             var current = TrendCardOptions.IndexOf(item);
             if (current >= 0 && current != target) TrendCardOptions.Move(current, target);
+            target++;
         }
 
         SplitTrendCardOptions();
@@ -338,6 +358,8 @@ public partial class MainViewModel
 
     private bool CardShown(string key)
     {
+        // 开发模式关闭时，新功能卡无论设置里开关如何都不展示
+        if (!DataCardCatalog.IsAvailable(key)) return false;
         // 双击标题行的整段演示是「把所有卡的样子摆出来看」，不掺用户自己的显隐
         if (IsTrendPreview) return true;
         return AppSettingsStore.GetTrendCardShown(key) ?? true;
@@ -857,8 +879,27 @@ public partial class MainViewModel
         TrendCardOptions.Add(new TrendCardOptionItem("tvoc", "TVOC", "挥发性有机物浓度（mg/m³）", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("co2", "CO₂", "室内二氧化碳浓度（ppm）", OnTrendCardToggled, OnTrendCardDesktopToggled));
 
+        // 数据卡目录里标了 DeveloperOnly 的开发功能卡在当前模式下自动剔除，后续新增同类卡不用再逐处判断
+        for (var i = TrendCardOptions.Count - 1; i >= 0; i--)
+            if (!DataCardCatalog.IsAvailable(TrendCardOptions[i].Key)) TrendCardOptions.RemoveAt(i);
+
         // 上次拖过的顺序优先：弹窗每次打开看到的行序就是首页实际的卡片顺序
         ApplyTrendCardOrderToOptions(TrendCardOrder);
+    }
+
+    /// <summary>
+    /// 开发模式切换后刷新「数据看板」：清掉缓存的编辑选项并重算首页显隐，
+    /// 电网卡等新功能卡随之整张消失 / 恢复，不留任何入口。
+    /// </summary>
+    private void RefreshDeveloperTrendCards()
+    {
+        _trendCardOptionsBuilt = false;
+        TrendCardOptions.Clear();
+        BigTrendCardOptions.Clear();
+        SmallTrendCardOptions.Clear();
+        IsTrendCardEditOpen = false;
+        IsTrendHideConfirmOpen = false;
+        ReapplyTrendCardChoices();
     }
 
     /// <summary>把弹窗里的每一行对齐到当前状态：首页上现在显不显示、桌面上有没有。</summary>
@@ -1507,7 +1548,8 @@ public partial class MainViewModel
         HasMetering = pool.Any(d => EnergyStatsService.CanShowEnergy(d)
             || _cloudEnergy.ContainsKey(d.TargetDid));
         // 电网卡不认米家设备，只认有没有在「电网」页登录过南网 / 国网账号；没登录就铺示例数据并标「预览」
-        HasGridAccount = _utilitySync?.Runtimes.Any(r => IsGridProvider(r.Account.ProviderId)) == true;
+        HasGridAccount = DeveloperEntriesVisible
+            && _utilitySync?.Runtimes.Any(r => IsGridProvider(r.Account.ProviderId)) == true;
 
         // 逐卡预览标记：整段演示，或缺这类设备时，用示例数据把卡片铺满
         IsTempPreview = IsTrendPreview || !HasTempReading;
@@ -2288,14 +2330,14 @@ public partial class MainViewModel
         GridXLabels = labels;
         GridBarBrushes = UtilityHeatScale.BuildSoftBrushes(series, legendMax);
         GridTrendFocus = focus;
-        GridTrendValue = $"{total:0.##}";
+        GridTrendValue = $"{total:0.00}";
         var unitName = monthly ? "个月" : "天";
         var avgName = monthly ? "月均" : "日均";
         GridTrendNow = counted < span
-            ? $"{counted} {unitName}有记录 · {avgName} {total / counted:0.##} 度"
-            : $"{avgName} {total / counted:0.##} 度";
-        GridTrendLow = $"最少 {min:0.##} 度";
-        GridTrendHigh = $"最多 {max:0.##} 度";
+            ? $"{counted} {unitName}有记录 · {avgName} {total / counted:0.00} 度"
+            : $"{avgName} {total / counted:0.00} 度";
+        GridTrendLow = $"最少 {min:0.00} 度";
+        GridTrendHigh = $"最多 {max:0.00} 度";
         GridTrendPlaceholder = "";
         GridChartTip = tip;
         ShowGridChart = true;
@@ -2437,6 +2479,7 @@ public partial class MainViewModel
     [RelayCommand]
     private void OpenGridDetail()
     {
+        if (!DeveloperEntriesVisible) return;
         UtilityAccountRuntime? picked = null;
         if (_utilitySync is not null)
         {

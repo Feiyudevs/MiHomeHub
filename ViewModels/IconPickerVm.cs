@@ -124,6 +124,9 @@ public partial class IconPickerVm : ObservableObject, IDisposable
 
     [ObservableProperty] private int _modeIndex;
 
+    /// <summary>「AI下载」图标库来自小爱管家搜图功能：开发模式关闭时这一页连入口一起隐藏。</summary>
+    public bool AiDownloadVisible => DeveloperFeatures.Visible;
+
     /// <summary>0 = 内置图标，1 = SVG，2 = PNG，3 = 已下载（小爱管家搜图换图标时下载到本地的图片）。</summary>
     public bool IsBuiltinMode => ModeIndex == 0;
 
@@ -131,7 +134,7 @@ public partial class IconPickerVm : ObservableObject, IDisposable
 
     public bool IsPngMode => ModeIndex == 2;
 
-    public bool IsDownloadedMode => ModeIndex == 3;
+    public bool IsDownloadedMode => AiDownloadVisible && ModeIndex == 3;
 
     partial void OnModeIndexChanged(int value)
     {
@@ -300,6 +303,7 @@ public partial class IconPickerVm : ObservableObject, IDisposable
     [RelayCommand]
     private void ShowDownloaded()
     {
+        if (!AiDownloadVisible) return;
         ModeIndex = 3;
         ReloadDownloadedIcons();
     }
@@ -334,6 +338,7 @@ public partial class IconPickerVm : ObservableObject, IDisposable
     /// <summary>点「已下载」里的一枚格子：更新预览与高亮，应用时按 PNG / SVG 原样写入自定义图标。</summary>
     public void SelectDownloaded(DownloadedIconOption option)
     {
+        if (!AiDownloadVisible) return;
         foreach (var item in DownloadedIcons) item.IsSelected = ReferenceEquals(item, option);
         ClearBuiltinSelection();
         _selectedDownloaded = option.Item;

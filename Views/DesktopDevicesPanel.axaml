@@ -162,7 +162,7 @@
                     </StackPanel>
                     <Border Grid.Column="2" Width="30" Height="30" CornerRadius="15" VerticalAlignment="Center"
                             Background="{DynamicResource DskSwitchBrush}">
-                        <Path Width="12" Height="12" Stretch="Uniform"
+                        <Path Width="8.8" Height="12" Stretch="Uniform"
                               HorizontalAlignment="Center" VerticalAlignment="Center"
                               Fill="{DynamicResource DskTextBrush}" Data="{StaticResource GeoPlay}" />
                     </Border>

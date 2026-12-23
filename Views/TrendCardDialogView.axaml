@@ -200,25 +200,36 @@
             <!-- 一行两项：左边「所有家庭的数据源」开关，右边看板自己的刷新频率。
                  说明都收进悬停提示，这一行只留名字和控件 -->
             <Border Classes="Card" Padding="12,10">
-                <Grid ColumnDefinitions="*,Auto">
-                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                        <TextBlock Text="所有家庭的数据源" FontSize="13.5"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <ToggleButton Classes="Switch" VerticalAlignment="Center"
-                                      IsChecked="{Binding DataBoardAllHomes, Mode=TwoWay}"
-                                      IsEnabled="{Binding CanSwitchHome}"
-                                      ToolTip.Tip="打开后加载其他家庭的设备，供卡片选择数据来源" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
-                                VerticalAlignment="Center"
-                                ToolTip.Tip="看板读数与曲线多久重算一次，调慢后数字不会一直跳；只影响这块看板，设备卡与首页统计仍按原来的节奏刷新">
-                        <TextBlock Text="刷新频率" FontSize="13" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <ctl:OptionPicker VerticalAlignment="Center"
-                                          Options="{Binding BoardRefreshOptions}"
-                                          SelectedValue="{Binding SelectedBoardRefresh, Mode=TwoWay}" />
-                    </StackPanel>
-                </Grid>
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="所有家庭的数据源" FontSize="13.5"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <ToggleButton Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding DataBoardAllHomes, Mode=TwoWay}"
+                                          IsEnabled="{Binding CanSwitchHome}"
+                                          ToolTip.Tip="打开后加载其他家庭的设备，供卡片选择数据来源" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
+                                    VerticalAlignment="Center"
+                                    ToolTip.Tip="看板读数与曲线多久重算一次，调慢后数字不会一直跳；只影响这块看板，设备卡与首页统计仍按原来的节奏刷新">
+                            <TextBlock Text="刷新频率" FontSize="13" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <ctl:OptionPicker VerticalAlignment="Center"
+                                              Options="{Binding BoardRefreshOptions}"
+                                              SelectedValue="{Binding SelectedBoardRefresh, Mode=TwoWay}" />
+                        </StackPanel>
+                    </Grid>
+                    <!-- 与设置 → 桌面组件里的「详细信息展示情况」是同一份设置，两处改哪边都同步 -->
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="详细信息展示" FontSize="13.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextBrush}"
+                                   ToolTip.Tip="桌面数据卡的时间范围、设备来源与右侧详细读数什么时候显示" />
+                        <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                          Options="{Binding DesktopAppearance.DesktopDetailOptions}"
+                                          SelectedValue="{Binding DesktopAppearance.DesktopDetailMode, Mode=TwoWay}" />
+                    </Grid>
+                </StackPanel>
             </Border>
             <TextBlock Text="正在加载其他家庭的设备…" Classes="Hint Sub" Margin="2,-4,0,0"
                        IsVisible="{Binding IsLoadingAllHomesSources}" />

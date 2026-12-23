@@ -16,6 +16,9 @@ internal interface IHotkeyBackend
     /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
     event Action<HotkeyBinding>? Triggered;
 
+    /// <summary>命中过的绑定松开（已在 UI 线程上投递）：语音输入法靠它区分短按与长按。</summary>
+    event Action<HotkeyBinding>? Released;
+
     /// <summary>录制完成（已在 UI 线程上投递）。</summary>
     event Action<HotkeyCombo>? Captured;
 

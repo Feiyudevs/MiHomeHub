@@ -267,6 +267,20 @@ public sealed class CsgApiClient
         return DataOf(root).Clone();
     }
 
+    /// <summary>年度阶梯档位信息（当前档位、本档剩余电量、各档区间与单价）。</summary>
+    public async Task<JsonElement> QueryAnnualTierAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, int year, CancellationToken ct = default)
+    {
+        var root = await PostAsync("charge/queryAnnualElectricityTierInfo", new Dictionary<string, object?>
+        {
+            ["areaCode"] = areaCode,
+            ["electricityBillYear"] = year,
+            ["eleCustId"] = eleCustId,
+            ["meteringPointId"] = null,
+        }, authToken, custNumber, needCrypto: false, ct).ConfigureAwait(false);
+        return DataOf(root).Clone();
+    }
+
     // ---------- 传输 ----------
 
     private async Task<JsonElement> PostAsync(string path, object? body, string? authToken,
@@ -663,6 +677,7 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin, IUt
 
         // 年度逐月账单
         ElectricityTariff? tariff = null;
+        double? yearUsage = null;
         double? currentBill = null;
         string? currentBillPeriod = null;
         var pricedPeriod = "";
@@ -711,6 +726,24 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin, IUt
             {
                 // 年度账单结构变化：不把它当致命错误，保留余额/欠费
             }
+
+            // 年度阶梯档位：部分省份账号返回失败（sta=02），失败时保留账单折算的综合电价
+            try
+            {
+                var tierData = await _client.QueryAnnualTierAsync(token, cust, binding.AreaCode,
+                    binding.CustomerId, now.LocalDateTime.Year, ct).ConfigureAwait(false);
+                var annual = ParseAnnualTier(tierData, out yearUsage);
+                if (annual is not null)
+                    tariff = annual with { AveragePrice = tariff?.AveragePrice };
+            }
+            catch (UtilityTransientException)
+            {
+                // 阶梯接口失败不影响余额、账单与综合电价
+            }
+            catch (UtilitySchemaException)
+            {
+                // 阶梯接口结构变化不影响其余字段
+            }
         }
 
         // 缴费流水：按账单年度查今年与去年，合并去重
@@ -757,6 +790,13 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin, IUt
         var noteParts = new List<string> { "南网在线官方接口" };
         if (binding.Address.Length > 0) noteParts.Add(binding.Address);
         if (tariff?.AveragePrice is { } avgPrice) noteParts.Add($"综合电价约 {avgPrice:0.####} 元/度");
+        if (tariff is not null && (tariff.Tiers is { Count: > 0 } || tariff.Tier is not null))
+        {
+            var tierText = tariff.Tier is { } currentTier ? $"第 {currentTier} 档" : "分档计费";
+            noteParts.Add(tariff.UnitPrice is { } tierPrice
+                ? $"阶梯电价 {tierText} {tierPrice:0.####} 元/度"
+                : $"阶梯电价 {tierText}");
+        }
 
         return new ProviderSnapshot(
             account.Id, ProviderId, now,
@@ -768,7 +808,52 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin, IUt
             string.Join(" · ", noteParts),
             dailyUsages,
             currentBillPeriod,
-            tariff);
+            tariff,
+            YearUsageKwh: yearUsage);
+    }
+
+    /// <summary>南网年度阶梯接口返回的上限哨兵值（999999 度），表示该档无上限 / 最高档剩余电量不限。</summary>
+    private const double TierUnlimitedSentinel = 999999;
+
+    /// <summary>
+    /// 解析南网年度阶梯档位接口的 data：当前档位、当前阶梯单价、本档剩余电量（最高档哨兵值不显示）、
+    /// 各档电量区间与单价，以及今年累计用电量。
+    /// </summary>
+    public static ElectricityTariff? ParseAnnualTier(JsonElement data, out double? yearUsage)
+    {
+        yearUsage = null;
+        if (data.ValueKind != JsonValueKind.Object) return null;
+
+        yearUsage = JsonAccess.Number(JsonAccess.Get(data, "totalElectricityOfYear"));
+
+        int? currentTier = null;
+        if (JsonAccess.Number(JsonAccess.Get(data, "currentGear")) is { } gear)
+            currentTier = (int)Math.Round(gear);
+
+        var unitPrice = JsonAccess.Number(JsonAccess.Get(data, "currentElectricityPrice"));
+
+        double? remaining = null;
+        if (JsonAccess.Number(JsonAccess.Get(data, "gearPowerLeft")) is { } left && left < TierUnlimitedSentinel)
+            remaining = Math.Round(left, 2);
+
+        var tiers = new List<ElectricityTierRate>();
+        foreach (var row in JsonAccess.Items(data, "ladderInfoList"))
+        {
+            var name = RowText(row, "ladderName");
+            var from = JsonAccess.Number(JsonAccess.Get(row, "threshholdBottom"));
+            var top = JsonAccess.Number(JsonAccess.Get(row, "threshholdTop"));
+            var price = JsonAccess.Number(JsonAccess.Get(row, "priceValue"));
+            if (name.Length == 0 && from is null && top is null && price is null) continue;
+            tiers.Add(new ElectricityTierRate(
+                name.Length > 0 ? name : $"第{tiers.Count + 1}档",
+                from,
+                top is { } to && to < TierUnlimitedSentinel ? to : null,
+                price));
+        }
+
+        if (currentTier is null && unitPrice is null && tiers.Count == 0) return null;
+        return new ElectricityTariff(currentTier, unitPrice, remaining, null,
+            tiers.Count > 0 ? tiers : null);
     }
 
     private static DateOnly? ParseDateOnly(string? raw)

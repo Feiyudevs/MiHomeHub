@@ -133,7 +133,7 @@ public class ApplianceCompletionTests
         d.ApplyApplianceWorkStates(map);
         Assert.Equal(ApplianceWorkPhase.Done, d.AppliancePhase);
         Assert.False(d.ApplianceRunning);
-        Assert.Equal(0, d.ApplianceRemainMinutes);
+        Assert.Null(d.ApplianceRemainMinutes);
         Assert.Equal("洗涤完成", d.ApplianceStatusText);
     }
 

@@ -57,14 +57,14 @@
             </Grid>
             <!-- 输入 + 发送同行；麦克风与发送收成一对靠右并排，和 AI 管家输入框一致 -->
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,2,0,0">
-                <TextBox x:Name="VoiceInputBox" Grid.Column="0" Classes="VoiceInput" Watermark="说点什么，例如「打开客厅灯」"
+                <TextBox x:Name="VoiceInputBox" Grid.Column="0" Classes="VoiceInput" Watermark="{Binding VoiceInputWatermark}"
                          Text="{Binding VoiceText, Mode=TwoWay}" KeyDown="OnVoiceKeyDown" />
                 <!-- 语音输入：轻点开始/再点停止；按住说话松手结束。录音中向左展开成绿色胶囊并显示流式声波 -->
                 <Button x:Name="MicButton" Grid.Column="1" Classes="IconBtn MicBtn"
                         IsVisible="{Binding VoiceMicVisible}"
                         Classes.listening="{Binding IsVoiceListening}"
                         Height="38" Padding="0" VerticalAlignment="Center" Focusable="False"
-                        ToolTip.Tip="语音输入：点一下开始，再点一下停止；按住说话，松开结束">
+                        ToolTip.Tip="{Binding VoiceMicTip}">
                     <Panel>
                         <!-- 待机态麦克风：与 AI 管家输入框同一套 15×15 Viewbox 包裹 24 画布，大小和位置一致 -->
                         <Viewbox Width="15" Height="15" Stretch="Uniform"

@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Serialization;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.Models;
 
@@ -189,12 +191,13 @@ public static class HotkeySystemEntries
     public const string CameraWall = "system-camera-wall";
     public const string XiaoAi = "system-xiaoai";
     public const string AiChat = "system-ai-chat";
+    public const string VoiceInput = "system-voice-input";
 
     /// <summary>一个入口：id 落盘，Name 进列表，IconKey 指到 Icons.axaml 的几何资源。</summary>
     public sealed class Entry
     {
         public Entry(string id, string name, string detail, string iconKey,
-            HotkeyModifier defaultModifiers, int defaultVirtualKey)
+            HotkeyModifier defaultModifiers, int defaultVirtualKey, bool developerOnly = false)
         {
             Id = id;
             Name = name;
@@ -202,10 +205,14 @@ public static class HotkeySystemEntries
             IconKey = iconKey;
             DefaultModifiers = defaultModifiers;
             DefaultVirtualKey = defaultVirtualKey;
+            DeveloperOnly = developerOnly;
         }
 
         public string Id { get; }
         public string Name { get; }
+
+        /// <summary>开发模式专属入口：关闭开发模式后连同快捷键卡片一起隐藏，且不响应。</summary>
+        public bool DeveloperOnly { get; }
 
         /// <summary>选择弹窗 / 步骤卡上的一句说明。</summary>
         public string Detail { get; }
@@ -232,8 +239,26 @@ public static class HotkeySystemEntries
         new(XiaoAi, "小爱同学", "弹出小爱语音指令窗", "GeoSpeaker",
             HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x41),
         new(AiChat, "小爱管家", "打开 AI 小爱管家对话窗", "GeoSparkle",
-            HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x4B),
+            HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift, 0x4B, developerOnly: true),
+        new(VoiceInput, "语音输入", "短按开关语音输入，长按说话、松开结束", "GeoMic",
+            VoiceInputDefaultModifiers, VoiceInputDefaultKey, developerOnly: true),
     };
+
+    // Windows 键盘的 Fn 键由固件拦下、基本不上报给系统，默认给一组能直接按的组合（Mac 上 Fn 可上报，仍用 Fn）
+    private static HotkeyModifier VoiceInputDefaultModifiers => OperatingSystem.IsMacOS()
+        ? HotkeyModifier.None
+        : HotkeyModifier.Ctrl | HotkeyModifier.Alt | HotkeyModifier.Shift;
+
+    private static int VoiceInputDefaultKey => OperatingSystem.IsMacOS()
+        ? HotkeyKeyMap.VirtualKeyFn
+        : 0x51;   // Q
+
+    /// <summary>当前模式下可展示 / 可绑定的入口：开发模式关闭时过滤掉小爱管家等开发入口。</summary>
+    public static IReadOnlyList<Entry> Available =>
+        DeveloperFeatures.Visible ? All : All.Where(entry => !entry.DeveloperOnly).ToList();
+
+    public static bool IsAvailable(string? id)
+        => Find(id) is { } entry && DeveloperFeatures.IsAvailable(entry.DeveloperOnly);
 
     public static Entry? Find(string? id)
     {

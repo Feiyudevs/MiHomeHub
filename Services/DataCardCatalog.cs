@@ -20,7 +20,8 @@ public sealed record DataCardDef(
     string Description,
     string Unit,
     string AccentHex,
-    bool Compact)
+    bool Compact,
+    bool DeveloperOnly = false)
 {
     /// <summary>默认设计宽度（DIP）：大卡 440、空气小卡 214（两张并排正好与大卡同宽）。</summary>
     public double DefaultWidth => Compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
@@ -47,7 +48,7 @@ public static class DataCardCatalog
         new DataCardDef(Temp, "温度", "室内温度曲线与舒适度", "℃", "#FFC07A", false),
         new DataCardDef(Hum, "湿度", "室内湿度曲线", "%", "#8FD9FF", false),
         new DataCardDef(Power, "用电", "用电量与用电趋势", "kWh", "#B3A6FF", false),
-        new DataCardDef(Grid, "电网", "电网户号逐日用电（需在「水电燃气」页登录）", "kWh", "#FFD45A", false),
+        new DataCardDef(Grid, "电网", "电网户号逐日用电（需在「水电燃气」页登录）", "kWh", "#FFD45A", false, DeveloperOnly: true),
         new DataCardDef(Water, "用水", "热水器、净水器的用水量", "m³", "#5FB4FF", false),
         new DataCardDef(Gas, "用气", "燃气热水器的用气量", "m³", "#FFB066", false),
         new DataCardDef(Tds, "水质", "净水器出水 TDS", "ppm", "#7BE3C4", false),
@@ -65,8 +66,16 @@ public static class DataCardCatalog
     private static readonly Dictionary<string, DataCardDef> Map =
         All.ToDictionary(def => def.Key, StringComparer.Ordinal);
 
+    /// <summary>当前可见的数据卡：开发模式关闭时自动去掉标了 DeveloperOnly 的新功能卡。</summary>
+    public static IReadOnlyList<DataCardDef> Available =>
+        DeveloperFeatures.Visible ? All : All.Where(def => !def.DeveloperOnly).ToList();
+
     public static DataCardDef? Find(string? key)
         => key != null && Map.TryGetValue(key, out var def) ? def : null;
+
+    /// <summary>这张卡在当前开发模式状态下是否应该出现（首页、桌面、编辑弹窗共用）。</summary>
+    public static bool IsAvailable(string? key)
+        => Find(key) is { } def && DeveloperFeatures.IsAvailable(def.DeveloperOnly);
 
     public static bool IsAir(string? key) => Find(key)?.Compact == true;
 

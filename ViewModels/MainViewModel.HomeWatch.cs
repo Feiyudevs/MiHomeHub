@@ -23,6 +23,8 @@ public partial class MainViewModel
 
     private void HomeWatchTick()
     {
+        // 开发者模式关闭时，主动巡检与 AI 简报入口一起隐藏，也不再后台弹提醒
+        if (!DeveloperEntriesVisible) return;
         // 功能开关：关掉「主动巡检提醒」后不做后台巡检、不弹提醒（手动问体检仍然可用）
         if (!AiConfigStore.IsFeatureEnabled(AiFeatures.ProactiveWatch)) return;
         if (!IsLoggedIn || _pollTick < 2 || _allDevices.Count == 0) return;
@@ -47,7 +49,8 @@ public partial class MainViewModel
             $"{head}{more}。点一下让 AI 生成今天的家庭简报",
             HotkeyToastKind.Alert,
             HotkeyToastGlyph.Device,
-            OpenHomeWatchBrief);
+            OpenHomeWatchBrief,
+            developerOnly: true);
         Log($"[巡检] {head}（共 {findings.Count} 项）");
 
         _homeWatch = new HomeWatchStore.State { Day = today, Signature = signature, NotifiedAt = now };

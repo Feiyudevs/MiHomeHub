@@ -521,6 +521,28 @@ public partial class MainViewModel : ObservableObject
     [JsonIgnore]
     public bool VoiceMicVisible => DeveloperEntriesVisible;
 
+    /// <summary>语音输入快捷键（如 Ctrl + Alt + Shift + Q / Fn），快捷键变动时同步过来；空串表示没绑 / 已停用。</summary>
+    private string _voiceDictationHotkeyHint = "";
+
+    private void SetVoiceDictationHotkeyHint(string hint)
+    {
+        hint ??= "";
+        if (_voiceDictationHotkeyHint == hint) return;
+        _voiceDictationHotkeyHint = hint;
+        OnPropertyChanged(nameof(VoiceMicTip));
+        OnPropertyChanged(nameof(VoiceInputWatermark));
+    }
+
+    /// <summary>小爱同学面板麦克风的悬停气泡：当前语音输入法有快捷键时把用法一起说清。</summary>
+    public string VoiceMicTip => string.IsNullOrEmpty(_voiceDictationHotkeyHint)
+        ? "语音输入：点一下开始，再点一下停止；按住说话，松开结束"
+        : $"语音输入：点一下开始，再点一下停止；按住说话，松开结束\n长按 {_voiceDictationHotkeyHint} 说话，短按 {_voiceDictationHotkeyHint} 开关";
+
+    /// <summary>小爱同学面板输入框的占位文案：绑了快捷键就在气泡里顺手提示。</summary>
+    public string VoiceInputWatermark => string.IsNullOrEmpty(_voiceDictationHotkeyHint)
+        ? "说点什么，例如「打开客厅灯」"
+        : $"说点什么，例如「打开客厅灯」 · 长按 {_voiceDictationHotkeyHint} 说话";
+
     [ObservableProperty] private bool _isVoiceListening;
 
     /// <summary>实时麦克风音量 0–1，驱动麦克风按钮里的流式声波动画。</summary>
@@ -552,7 +574,8 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task StartVoiceDictationAsync()
     {
-        if (_voiceDictation is not null) return;
+        // 语音识别配置在 AI 分栏里，开发模式关闭时不响应任何麦克风入口
+        if (!DeveloperEntriesVisible || _voiceDictation is not null) return;
 
         var session = new VolcAsrSession(SpeechConfigStore.Current);
         session.PartialText += text => Dispatcher.UIThread.Post(() =>

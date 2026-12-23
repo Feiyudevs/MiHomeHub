@@ -335,6 +335,11 @@
         <Style Selector="Button.AiChip:pointerover">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
         </Style>
+        <!-- 推荐对象（按搜图关键词认出的那台设备 / 房间 / 场景）：描边和字色换成强调色，排在选项行最前 -->
+        <Style Selector="Button.AiChip.accent">
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
         <Style Selector="Button.AiChip:pressed /template/ Border#Hov">
             <Setter Property="Opacity" Value="1" />
         </Style>
@@ -1426,16 +1431,37 @@
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                                <!-- 通用搜图：只给图不预设用途，用户自己挑要设成哪个对象的图标 -->
+                                                <!-- 通用搜图：只给图不预设用途，用户自己挑要设成哪个对象的图标。
+                                                 关键词认出的对象排最前，点一下直接替换它的图标；其他对象走全局设备选择弹窗 -->
                                                 <StackPanel Orientation="Horizontal" Spacing="8"
                                                             IsVisible="{Binding ShowIconTargetPicker}">
                                                     <TextBlock Text="用作图标" FontSize="11.5"
                                                                Foreground="{DynamicResource Text3Brush}"
                                                                VerticalAlignment="Center" />
-                                                    <ComboBox ItemsSource="{Binding IconTargetLabels}"
-                                                              SelectedItem="{Binding SelectedIconTargetLabel, Mode=TwoWay}"
-                                                              PlaceholderText="选择设备 / 房间 / 场景"
-                                                              FontSize="11.5" MinWidth="210" Height="30" />
+                                                    <ItemsControl ItemsSource="{Binding SuggestedIconOptions}"
+                                                                  IsVisible="{Binding ShowSuggestedIconOption}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <StackPanel Orientation="Horizontal" Spacing="8" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Button Classes="AiChip accent"
+                                                                        Content="{Binding ActionText}"
+                                                                        IsVisible="{Binding !IsSelected}"
+                                                                        Command="{Binding UseCommand}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <TextBlock Text="{Binding SelectedIconTargetText}" FontSize="11.5"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Accent2Brush}"
+                                                               VerticalAlignment="Center"
+                                                               IsVisible="{Binding HasSelectedIconTarget}" />
+                                                    <Button Classes="AiChip"
+                                                            Content="{Binding IconTargetPickerText}"
+                                                            Command="{Binding PickIconTargetCommand}" />
                                                 </StackPanel>
                                                 <StackPanel Orientation="Horizontal" Spacing="7"
                                                             IsVisible="{Binding ImagePickLoading}">
@@ -1991,6 +2017,14 @@
                                         </Grid>
                                     </Grid>
 
+                                    <Grid ColumnDefinitions="82,*" IsVisible="{Binding Config.HasKeyUrl}">
+                                        <TextBlock Text="获取地址" FontSize="12" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Text2Brush}" />
+                                        <Button Grid.Column="1" Classes="LinkBtn" Content="{Binding Config.KeyUrlText}"
+                                                Command="{Binding Config.OpenKeyUrlCommand}"
+                                                ToolTip.Tip="打开官网获取 API Key" />
+                                    </Grid>
+
                                     <Grid ColumnDefinitions="82,*">
                                         <TextBlock Text="模型" FontSize="12" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource Text2Brush}" />
@@ -2151,6 +2185,14 @@
                                         </Grid>
                                     </Grid>
 
+                                    <Grid ColumnDefinitions="82,*" IsVisible="{Binding Draw.ConfigHasKeyUrl}">
+                                        <TextBlock Text="获取地址" FontSize="12" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Text2Brush}" />
+                                        <Button Grid.Column="1" Classes="LinkBtn" Content="{Binding Draw.ConfigKeyUrlText}"
+                                                Command="{Binding Draw.OpenConfigKeyUrlCommand}"
+                                                ToolTip.Tip="打开官网获取 API Key" />
+                                    </Grid>
+
                                     <Grid ColumnDefinitions="82,*">
                                         <TextBlock Text="模型" FontSize="12" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource Text2Brush}" />
@@ -2302,6 +2344,14 @@
                                                 </Panel>
                                             </Button>
                                         </Grid>
+                                    </Grid>
+
+                                    <Grid ColumnDefinitions="82,*">
+                                        <TextBlock Text="获取地址" FontSize="12" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Text2Brush}" />
+                                        <Button Grid.Column="1" Classes="LinkBtn" Content="{Binding Speech.ConsoleUrlText}"
+                                                Command="{Binding Speech.OpenConsoleCommand}"
+                                                ToolTip.Tip="打开引擎控制台获取 Access Token" />
                                     </Grid>
 
                                     <Grid ColumnDefinitions="82,*">
@@ -2655,7 +2705,7 @@
                                             IsVisible="{Binding ShowMicButton}"
                                             Classes.listening="{Binding IsDictating}"
                                             Focusable="False"
-                                            ToolTip.Tip="语音输入：点一下开始，再点一下停止；按住说话，松开结束"
+                                            ToolTip.Tip="{Binding VoiceMicTip}"
                                             VerticalAlignment="Center" Margin="0,0,6,0">
                                         <Panel>
                                             <Viewbox Width="15" Height="15" Stretch="Uniform"
@@ -2864,7 +2914,7 @@
                                                     IsVisible="{Binding ShowMicButton}"
                                                     Classes.listening="{Binding IsDictating}"
                                                     Focusable="False"
-                                                    ToolTip.Tip="语音输入：点一下开始，再点一下停止；按住说话，松开结束"
+                                                    ToolTip.Tip="{Binding VoiceMicTip}"
                                                     VerticalAlignment="Center">
                                                 <Panel>
                                                     <Viewbox Width="15" Height="15" Stretch="Uniform"

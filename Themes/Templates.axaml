@@ -426,7 +426,7 @@
                         <!-- 右列：电源键固定垂直居中；
                              多路设备的卡片不再显示「N 路」角标（设备名里已看出是双开/多键），这一列对它们留空。
                              离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。 -->
-                        <Grid Grid.Column="2" MinWidth="32">
+                        <Grid Grid.Column="2" MinWidth="32" IsVisible="{Binding ShowCardPower}">
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                           Classes.key="{Binding CardPowerIsKey}"
                                           Classes.lamp="{Binding IsLightLike}"

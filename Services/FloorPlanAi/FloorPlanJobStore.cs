@@ -43,12 +43,24 @@ public sealed class FloorPlanJobStore
         PropertyNameCaseInsensitive = true,
     };
 
-    /// <summary>默认位置：数据目录下 floorplan-ai\job.json。</summary>
-    public static FloorPlanJobStore Default { get; } = new(Path.Combine(AppPaths.Dir, "floorplan-ai"));
+    private readonly string? _fixedDir;
 
-    public FloorPlanJobStore(string dir) => Dir = dir;
+    /// <summary>默认位置：当前账号目录下 accounts\&lt;uid&gt;\floorplan-ai\job.json。</summary>
+    public static FloorPlanJobStore Default { get; } = new();
 
-    public string Dir { get; }
+    public FloorPlanJobStore() { }
+
+    public FloorPlanJobStore(string dir) => _fixedDir = dir;
+
+    public string Dir
+    {
+        get
+        {
+            if (_fixedDir is not null) return _fixedDir;
+            AccountScopedData.ClaimLegacyFloorPlan();
+            return Path.Combine(AccountScopedData.Dir, "floorplan-ai");
+        }
+    }
 
     public string JobPath => Path.Combine(Dir, "job.json");
 

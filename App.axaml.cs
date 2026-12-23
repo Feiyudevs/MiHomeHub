@@ -454,7 +454,8 @@ public partial class App : Application
                 openTrayMenu: () => OpenTrayMenuFromHotkey(main),
                 openCameraWall: () => OpenCameraWall(main),
                 openVoicePopup: () => VoicePopupHost.Open(hotkeyVm),
-                openAiChat: () => hotkeyVm.OpenAiChatCommand.Execute(null));
+                openAiChat: () => hotkeyVm.OpenAiChatCommand.Execute(null),
+                openVoiceInput: hotkeyVm.ToggleVoiceInputFromEntry);
         }
 
         // 托盘消息挂在窗口句柄上，得等窗口真正创建出来
@@ -484,8 +485,7 @@ public partial class App : Application
 
                 if (OperatingSystem.IsMacOS())
                 {
-                    // macOS：菜单栏图标点一下直接弹组件中心。弹层语义（点别处收起），
-                    // 卡片右上角的「钉住」可以把它转成常驻面板
+                    // macOS：菜单栏图标点一下按设置执行（默认弹组件中心，弹层语义点别处收起）
                     _trayIcon.LeftClicked += () =>
                     {
                         if (Services.PrivacyLock.IsLocked)
@@ -493,33 +493,34 @@ public partial class App : Application
                             Services.PrivacyLock.ShowPrompt();
                             return;
                         }
-                        _trayMenuOpenedAt = DateTime.UtcNow;
-                        _trayMenu?.ToggleAtCursor();
+                        switch (TrayClickActions.Parse(AppSettingsStore.TrayLeftClickActionKey))
+                        {
+                            case TrayClickAction.MainWindow:
+                                ShowMainWindow(main);
+                                break;
+                            case TrayClickAction.QuickCenter:
+                                _trayMenuOpenedAt = DateTime.UtcNow;
+                                _trayMenu?.ToggleAtCursor(TrayMenuContent.QuickOnly);
+                                break;
+                            case TrayClickAction.TrayMenu:
+                                _trayMenuOpenedAt = DateTime.UtcNow;
+                                _trayMenu?.ToggleAtCursor();
+                                break;
+                        }
                     };
                 }
                 else
                 {
+                    // 单击 / 双击行为不同时才等系统双击间隔；一样就直接响应当前单击
+                    _trayIcon.DeferLeftClick = () =>
+                        AppSettingsStore.TrayLeftClickActionKey != AppSettingsStore.TrayLeftDoubleClickActionKey;
                     // 锁定期间托盘不给内容：只弹密码窗，连菜单都不开
                     _trayIcon.LeftClicked += () =>
-                    {
-                        if (Services.PrivacyLock.IsLocked)
-                        {
-                            Services.PrivacyLock.ShowPrompt();
-                            return;
-                        }
-                        _alertHover?.HideHover();
-                        ShowMainWindow(main);
-                    };
+                        RunTrayClick(main, AppSettingsStore.TrayLeftClickActionKey);
+                    _trayIcon.DoubleClicked += () =>
+                        RunTrayClick(main, AppSettingsStore.TrayLeftDoubleClickActionKey);
                     _trayIcon.RightClicked += () =>
-                    {
-                        if (Services.PrivacyLock.IsLocked)
-                        {
-                            Services.PrivacyLock.ShowPrompt();
-                            return;
-                        }
-                        _alertHover?.HideHover();
-                        OpenTrayMenu(main);
-                    };
+                        RunTrayClick(main, AppSettingsStore.TrayRightClickActionKey);
                 }
 
                 // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
@@ -626,7 +627,31 @@ public partial class App : Application
         _alertHover.ShowHover(vm, screen, anchor, iconRect);
     }
 
-    private void OpenTrayMenu(MainWindow main)
+    /// <summary>按设置执行一次托盘点击行为（Windows 左键单击 / 双击 / 右键都走这里）。</summary>
+    private void RunTrayClick(MainWindow main, string actionKey)
+    {
+        // 锁定期间托盘只弹密码窗：菜单与主界面里都有设备名与场景，等于把内容漏出来
+        if (Services.PrivacyLock.IsLocked)
+        {
+            Services.PrivacyLock.ShowPrompt();
+            return;
+        }
+        _alertHover?.HideHover();
+        switch (TrayClickActions.Parse(actionKey))
+        {
+            case TrayClickAction.MainWindow:
+                ShowMainWindow(main);
+                break;
+            case TrayClickAction.QuickCenter:
+                OpenTrayMenu(main, TrayMenuContent.QuickOnly);
+                break;
+            case TrayClickAction.TrayMenu:
+                OpenTrayMenu(main);
+                break;
+        }
+    }
+
+    private void OpenTrayMenu(MainWindow main, TrayMenuContent content = TrayMenuContent.Default)
     {
         _alertHover?.HideHover();
         // 锁定期间托盘只弹密码窗：菜单里有设备名与场景，等于把内容漏出来
@@ -646,7 +671,7 @@ public partial class App : Application
         Services.RuntimeDiagnostics.Phase("traymenu.open");
         try
         {
-            _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor);
+            _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor, content);
         }
         finally
         {

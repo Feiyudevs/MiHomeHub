@@ -14,6 +14,12 @@ public sealed record AiIconTarget(string Scope, string Key, string Label, string
 {
     /// <summary>换图前这个对象正在用的图标（有自定义图标优先，其次设备真机图）；拿不到为空，对比图里显示占位。</summary>
     public IImage? BeforeImage { get; init; }
+
+    /// <summary>设备线稿回退用的图标 key（设备目标才有）。</summary>
+    public string? IconKey { get; init; }
+
+    /// <summary>设备所属房间（选对象弹窗按房间分组、搜索用）。</summary>
+    public string? RoomName { get; init; }
 }
 
 public static partial class AiHomeTools
@@ -27,10 +33,11 @@ public static partial class AiHomeTools
     [
         new("search_icon_from_web",
             "从网上搜图片。用户只是说「找一张 XX 的图片 / 来几张 XX 壁纸」时只传 query，直接搜，不要先查房间或设备，也不要把图片硬当成图标；"
+            + "这时如果用户的话里明确点名了家里某台设备 / 某个房间 / 场景（比如「给我找一张小米音箱Pro的图片」，设备清单里对应「小爱音箱Pro」），把清单里那个对象的真实名称填进 suggest_targets（找到多个候选或拿不准是哪个时就把它们都填上，卡片会逐个列出来让用户选）；只是泛泛要图或清单里没有对应对象就不要填，不要硬凑。"
             + "只有用户明确说「把 XX 的图标换成网上的图 / 给 XX 换个图标」时才传 target（设备名 / 房间名 / 场景名）和 kind（device 设备、room 房间、scene 场景 / 自动化）。"
             + "工具会在对话里列出搜到的候选图，用户可以在卡片上另存为、存到图标库，或选一个设备 / 房间 / 场景设为图标（可换一批、可关闭）；之后按工具返回简短告诉用户即可，搜不到或关闭如实说，不要自己编图片地址。",
             """
-            {"type":"object","properties":{"query":{"type":"string","description":"网上搜索图片的关键词，如「电竞房 图片」「空调 图标」「客厅 简约图标」"},"target":{"type":"string","description":"可选：只有用户明确要给某个对象换图标时才填设备名（可用「房间+设备名」）、房间名或场景 / 自动化名"},"kind":{"type":"string","enum":["device","room","scene"],"description":"可选：目标类型，配合 target 使用；device 设备（默认）、room 房间、scene 场景 / 自动化"}},"required":["query"]}
+            {"type":"object","properties":{"query":{"type":"string","description":"网上搜索图片的关键词，如「电竞房 图片」「空调 图标」「客厅 简约图标」"},"suggest_targets":{"type":"array","items":{"type":"string"},"description":"可选：只是找图、但用户话里明确提到家里某个对象时，填本地清单里最匹配的一个或多个真实设备名 / 房间名 / 场景名，按可能性从高到低、最多 3 个；找到多个或拿不准是哪个就都填，卡片会并排列出来让用户点选；必须和清单名字对得上（品牌口语差异可自行对应到那一台），不确定或没有对应对象就不要填"},"suggest_kind":{"type":"string","enum":["device","room","scene"],"description":"可选：suggest_targets 的类型；device 设备、room 房间、scene 场景 / 自动化。不填会自动按本地清单核对是哪一类"},"target":{"type":"string","description":"可选：只有用户明确要给某个对象换图标时才填设备名（可用「房间+设备名」）、房间名或场景 / 自动化名"},"kind":{"type":"string","enum":["device","room","scene"],"description":"可选：目标类型，配合 target 使用；device 设备（默认）、room 房间、scene 场景 / 自动化"}},"required":["query"]}
             """),
     ];
 
@@ -97,7 +104,9 @@ public static partial class AiHomeTools
             var (scope, key) = CustomIconStore.DeviceTarget(device);
             list.Add(new AiIconTarget(scope, key, device.Name, "设备")
             {
-                BeforeImage = device.CustomIcon?.Image ?? device.Icon
+                BeforeImage = device.CustomIcon?.Image ?? device.Icon,
+                IconKey = device.IconKey,
+                RoomName = device.RoomName,
             });
         }
         foreach (var room in snapshot.Devices.Select(d => d.RoomName ?? "").Where(r => r.Length > 0).Distinct(StringComparer.Ordinal).OrderBy(r => r, StringComparer.CurrentCulture))
@@ -142,8 +151,83 @@ public static partial class AiHomeTools
 
         var (scope, key) = CustomIconStore.DeviceTarget(device);
         var before = device.CustomIcon?.Image ?? device.Icon;
-        target = new AiIconTarget(scope, key, device.Name, "设备图标") { BeforeImage = before };
+        target = new AiIconTarget(scope, key, device.Name, "设备图标")
+        {
+            BeforeImage = before,
+            IconKey = device.IconKey,
+            RoomName = device.RoomName,
+        };
         return true;
+    }
+
+    /// <summary>
+    /// 通用搜图时模型给出的推荐替换对象（suggest_targets / suggest_kind，兼容旧的 suggest_target）：
+    /// 模型先对照本地清单选出一个或多个最匹配的候选，这里逐个做本地核对——只保留清单里真实存在且能唯一确定的
+    /// 设备 / 房间 / 场景；没填、名字对不上或重名分不清的丢掉，不靠猜、不强行匹配。
+    /// </summary>
+    public static IReadOnlyList<AiIconTarget> ReadSuggestedIconTargets(AiToolCall call, AiHomeSnapshot snapshot)
+    {
+        var args = ParseArgs(call.ArgumentsJson);
+        var names = ReadStringArray(args, "suggest_targets");
+        if (names.Count == 0)
+        {
+            var single = ReadString(args, "suggest_target");
+            if (single.Length > 0) names.Add(single);
+        }
+        if (names.Count == 0) return [];
+
+        var kindRaw = ReadString(args, "suggest_kind").ToLowerInvariant();
+        var kind = kindRaw switch
+        {
+            "" => "auto",
+            "device" or "设备" => "device",
+            "room" or "房间" => "room",
+            "scene" or "场景" or "自动化" => "scene",
+            _ => "",
+        };
+        if (kind.Length == 0) return [];
+
+        var result = new List<AiIconTarget>();
+        foreach (var name in names)
+        {
+            var resolved = ResolveSuggestedOne(name, kind, snapshot);
+            if (resolved is null) continue;
+            if (result.Any(t => t.Scope == resolved.Scope && string.Equals(t.Key, resolved.Key, StringComparison.Ordinal))) continue;
+            result.Add(resolved);
+            if (result.Count >= 4) break;
+        }
+        return result;
+    }
+
+    private static AiIconTarget? ResolveSuggestedOne(string name, string kind, AiHomeSnapshot snapshot)
+    {
+        if (kind == "auto")
+        {
+            // 先按全名 / 房间+名字精确对：唯一命中就直接用（重名分不清则丢掉）
+            var key = NormalizeQuery(name);
+            var exact = EnumerateIconTargets(snapshot)
+                .Where(t => NormalizeQuery(t.Label) == key
+                            || (t.Scope == CustomIconStore.DeviceScope
+                                && NormalizeQuery((t.RoomName ?? "") + t.Label) == key))
+                .ToList();
+            if (exact.Count > 0) return exact.Count == 1 ? exact[0] : null;
+
+            // 没有精确命中：同一名字只能唯一落到某一种对象才采用，设备 / 房间重名分不清就丢掉
+            var hits = new List<AiIconTarget>();
+            if (TryResolveDeviceTarget(snapshot, name, null, out var device, out _) && device is not null) hits.Add(device);
+            if (TryResolveRoomTarget(snapshot, name, out var room, out _) && room is not null) hits.Add(room);
+            if (TryResolveSceneTarget(snapshot, name, out var scene, out _) && scene is not null) hits.Add(scene);
+            return hits.Count == 1 ? hits[0] : null;
+        }
+
+        AiIconTarget? target;
+        string error;
+        var ok = kind == "device"
+            ? TryResolveDeviceTarget(snapshot, name, null, out target, out error)
+            : kind == "room"
+                ? TryResolveRoomTarget(snapshot, name, out target, out error)
+                : TryResolveSceneTarget(snapshot, name, out target, out error);
+        return ok ? target : null;
     }
 
     private static bool TryResolveRoomTarget(AiHomeSnapshot snapshot, string name, out AiIconTarget? target, out string error)

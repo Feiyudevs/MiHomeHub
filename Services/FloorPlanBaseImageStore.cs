@@ -10,33 +10,61 @@ using System.Text.Json;
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 户型编辑器「最近一次选过的底图」持久化在 %APPDATA%\Feiyu\MiHomeHub\floorplan-base.json。
+/// 户型编辑器「最近一次选过的底图」按账号存在 accounts\&lt;uid&gt;\floorplan-base.json。
 /// 新建 / 还没设自己底图的户型直接拿这张来描，不用每次都去选图。
 /// </summary>
 public static class FloorPlanBaseImageStore
 {
-    private static readonly string Dir = AppPaths.Dir;
-    private static readonly string FilePath = Path.Combine(Dir, "floorplan-base.json");
+    private static bool _loaded;
+    private static string? _lastPath;
+
+    private static string Dir
+    {
+        get
+        {
+            AccountScopedData.ClaimLegacyFloorPlan();
+            return AccountScopedData.Dir;
+        }
+    }
+
+    private static string FilePath => Path.Combine(Dir, "floorplan-base.json");
 
     /// <summary>上次导入的底图绝对路径；没选过就是 null。</summary>
-    public static string? LastPath { get; private set; }
-
-    static FloorPlanBaseImageStore()
+    public static string? LastPath
     {
+        get
+        {
+            EnsureLoaded();
+            return _lastPath;
+        }
+    }
+
+    /// <summary>切号 / 退出后重新读当前账号目录的底图记录（没有就当作未选过）。</summary>
+    public static void ReloadForAccount()
+    {
+        _loaded = false;
+        _lastPath = null;
+    }
+
+    private static void EnsureLoaded()
+    {
+        if (_loaded) return;
+        _loaded = true;
         try
         {
-            if (File.Exists(FilePath))
+            var path = FilePath;
+            if (File.Exists(path))
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
                 if (doc.RootElement.TryGetProperty("path", out var p))
                 {
-                    var path = p.GetString();
-                    if (!string.IsNullOrWhiteSpace(path)) LastPath = path;
+                    var value = p.GetString();
+                    if (!string.IsNullOrWhiteSpace(value)) _lastPath = value;
                 }
             }
 
             // 第一次用这个功能：从已有方案里挑最近改过、底图还在的那张，省得用户再选一遍
-            LastPath ??= FindFromSavedPlans();
+            _lastPath ??= FindFromSavedPlans();
         }
         catch
         {
@@ -49,10 +77,11 @@ public static class FloorPlanBaseImageStore
     {
         try
         {
+            var dir = Dir;
             var files = new List<string>();
-            var plansDir = Path.Combine(Dir, "floorplans");
+            var plansDir = Path.Combine(dir, "floorplans");
             if (Directory.Exists(plansDir)) files.AddRange(Directory.GetFiles(plansDir, "*.json"));
-            var single = Path.Combine(Dir, "floorplan.json");
+            var single = Path.Combine(dir, "floorplan.json");
             if (File.Exists(single)) files.Add(single);
 
             foreach (var file in files.OrderByDescending(File.GetLastWriteTimeUtc))
@@ -81,19 +110,18 @@ public static class FloorPlanBaseImageStore
     public static void Set(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
-        LastPath = path;
-        var payload = JsonSerializer.Serialize(new { path });
-        _ = System.Threading.Tasks.Task.Run(() =>
+        EnsureLoaded();
+        _lastPath = path;
+        var file = FilePath;
+        try
         {
-            try
-            {
-                Directory.CreateDirectory(Dir);
-                File.WriteAllText(FilePath, payload);
-            }
-            catch
-            {
-                // 写入失败不影响本次运行
-            }
-        });
+            var dir = Path.GetDirectoryName(file);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(file, JsonSerializer.Serialize(new { path }));
+        }
+        catch
+        {
+            // 写入失败不影响本次运行
+        }
     }
 }

@@ -76,6 +76,13 @@ public sealed class HomeTimerRunner : IDisposable
 
     public IReadOnlyList<HomeTimer> Timers => _timers;
 
+    /// <summary>切换 / 退出账号后重读当前账号的定时表：先丢掉上一账号留在内存里的规则再加载。</summary>
+    public int Reload()
+    {
+        _timers.Clear();
+        return Load();
+    }
+
     /// <summary>读盘并自检排期；返回加载条数。</summary>
     public int Load()
     {

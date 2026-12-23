@@ -16,6 +16,14 @@ internal static class HotkeyKeyMap
     /// <summary>macOS 上修饰键按 Mac 的叫法写（⌘ / Option），Windows 上保持原来的写法。</summary>
     private static readonly bool MacNaming = OperatingSystem.IsMacOS();
 
+    /// <summary>
+    /// Fn 键的占位虚拟键码：多数 Windows 键盘由固件处理不会上报，部分笔记本 / Mac 会送出该键码；
+    /// 语音输入法默认绑它，键盘不上报时用户可改录其它组合。
+    /// </summary>
+    public const int VirtualKeyFn = 0xFF;
+
+    public static bool IsFnKey(int virtualKey) => virtualKey == VirtualKeyFn;
+
     public static string Describe(HotkeyCombo combo) => Describe(combo.Modifiers, combo.VirtualKey);
 
     /// <summary>录制进行中显示已按下的修饰键，如「Ctrl + Shift + …」；还没按修饰键时给引导文案。</summary>
@@ -98,12 +106,13 @@ internal static class HotkeyKeyMap
             0xDC => "\\",
             0xDD => "]",
             0xDE => "'",
+            VirtualKeyFn => "Fn",
             _ => $"VK{virtualKey:X2}",
         };
     }
 
-    /// <summary>F1–F24 允许单键绑定（不会耽误正常输入）；字母/数字/符号单键不行。</summary>
-    public static bool IsFunctionKey(int virtualKey) => virtualKey is >= 0x70 and <= 0x87;
+    /// <summary>F1–F24 与 Fn 允许单键绑定（不会耽误正常输入）；字母/数字/符号单键不行。</summary>
+    public static bool IsFunctionKey(int virtualKey) => virtualKey is >= 0x70 and <= 0x87 || IsFnKey(virtualKey);
 
     /// <summary>修饰键本身不参与「主键」判定，捕获时要跳过。</summary>
     public static bool IsModifierKey(int virtualKey) => virtualKey is

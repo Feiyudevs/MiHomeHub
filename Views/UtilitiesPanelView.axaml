@@ -318,30 +318,47 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="vm:UtilityDetailBillVm">
-                                        <Border Classes="CompTile" Margin="0,0,8,8" Padding="12,10">
-                                            <StackPanel Spacing="6">
+                                        <Border Classes="CompTile" Margin="0,0,8,8" Padding="13,11">
+                                            <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="7">
+                                                <!-- 头行：月份在左、缴费状态靠右 -->
                                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                                                     <TextBlock Text="{Binding MonthText}" FontSize="12.5" FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource TextBrush}"
+                                                               Foreground="{DynamicResource Text2Brush}"
                                                                VerticalAlignment="Center"
                                                                ToolTip.Tip="{Binding PeriodText}"
                                                                TextTrimming="CharacterEllipsis" />
-                                                    <Border Grid.Column="1" Classes="UtilityPill" Classes.ok="{Binding IsPaid}"
+                                                    <Border Grid.Column="1" Classes="UtilityPill"
+                                                            Classes.ok="{Binding IsPaid}"
+                                                            Classes.warn="{Binding IsUnpaid}"
                                                             ToolTip.Tip="{Binding StatusTip}" VerticalAlignment="Center">
                                                         <TextBlock Text="{Binding StatusText}" />
                                                     </Border>
                                                 </Grid>
-                                                <TextBlock Text="{Binding AmountText}" FontSize="16" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource TextBrush}" />
-                                                <TextBlock Text="{Binding UsageText}" Classes="Hint Sub" FontSize="11"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           ToolTip.Tip="{Binding UsageText}" />
-                                                <Button Classes="BtnGhost" Height="26" Padding="8,0" FontSize="11.5"
-                                                        HorizontalAlignment="Left"
-                                                        IsVisible="{Binding CanTogglePaid}"
-                                                        Click="OnUtilityBillPaidClick"
-                                                        Content="{Binding ActionText}" />
-                                            </StackPanel>
+                                                <!-- 金额为主视觉，用量摘要收成右侧小胶囊 -->
+                                                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                                    <TextBlock Text="{Binding AmountText}" FontSize="21" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextBrush}"
+                                                               VerticalAlignment="Center" />
+                                                    <Border Grid.Column="1" Classes="UtilityUsageChip"
+                                                            VerticalAlignment="Center"
+                                                            IsVisible="{Binding UsagePrimaryText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                            ToolTip.Tip="{Binding UsageText}">
+                                                        <TextBlock Text="{Binding UsagePrimaryText}" />
+                                                    </Border>
+                                                </Grid>
+                                                <!-- 账期 / 表读数等附注与操作按钮同一行 -->
+                                                <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                    <TextBlock Text="{Binding UsageSecondaryText}" Classes="Hint Sub" FontSize="11"
+                                                               VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               ToolTip.Tip="{Binding UsageText}" />
+                                                    <Button Grid.Column="1" Classes="BtnGhost" Height="24" Padding="8,0" FontSize="11"
+                                                            VerticalAlignment="Center"
+                                                            IsVisible="{Binding CanTogglePaid}"
+                                                            Click="OnUtilityBillPaidClick"
+                                                            Content="{Binding ActionText}" />
+                                                </Grid>
+                                            </Grid>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -495,6 +512,18 @@
         <Style Selector="Border.UtilityPill.danger TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
         </Style>
+        <!-- 月度账单卡上的用量摘要小胶囊：比状态胶囊更轻，只做弱底托住一行用量 -->
+        <Style Selector="Border.UtilityUsageChip">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+        </Style>
+        <Style Selector="Border.UtilityUsageChip TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
         <!-- 逐日用电日历格：有数据的格子用主色深浅表示用电高低，今天描边强调 -->
         <Style Selector="Border.UtilityCalDay">
             <Setter Property="CornerRadius" Value="10" />
@@ -545,22 +574,21 @@
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="13" Background="Transparent"
-                            Padding="{TemplateBinding Padding}">
-                        <Panel>
-                            <Border Name="Hov" CornerRadius="13" Background="{DynamicResource HoverBrush}"
-                                    Opacity="0" IsHitTestVisible="False">
-                                <Border.Transitions>
-                                    <Transitions>
-                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
-                                    </Transitions>
-                                </Border.Transitions>
-                            </Border>
-                            <ContentPresenter Content="{TemplateBinding Content}"
-                                              TextBlock.Foreground="{TemplateBinding Foreground}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Panel>
-                    </Border>
+                    <!-- 悬停底色盖住整个按钮（含左右 Padding），内容只靠 Margin 让出；不能把 Hov 放进带 Padding 的外层里，否则高亮只包住文字 -->
+                    <Panel>
+                        <Border Name="Hov" CornerRadius="13" Background="{DynamicResource HoverBrush}"
+                                Opacity="0" IsHitTestVisible="False">
+                            <Border.Transitions>
+                                <Transitions>
+                                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                                </Transitions>
+                            </Border.Transitions>
+                        </Border>
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          Margin="{TemplateBinding Padding}"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Panel>
                 </ControlTemplate>
             </Setter>
         </Style>

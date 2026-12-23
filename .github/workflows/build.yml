@@ -202,6 +202,27 @@ jobs:
             }
           }
 
+      # 清单里的 SHA256 必须按本次真正要上传的安装包重算：CI 打包与本地打包产物不同，
+      # 两份清单混用会让所有用户更新时卡在“安装包校验失败（SHA256 不匹配）”。
+      - name: Align update manifests with built installers
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $dir = Join-Path $PWD "publish/release/$v"
+          $enc = New-Object System.Text.UTF8Encoding($false)
+          foreach ($pair in @(@("win-x64", "update.json"), @("win-arm64", "update-arm64.json"))) {
+            $setup = Join-Path $dir "MiHomeHub-Setup-$v-$($pair[0]).exe"
+            $manifestPath = Join-Path $dir $pair[1]
+            if (-not (Test-Path -LiteralPath $setup)) { throw "installer not found: $setup" }
+            if (-not (Test-Path -LiteralPath $manifestPath)) { throw "manifest not found: $manifestPath" }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
+            $m = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+            $m.sha256 = $hash
+            $m.setup = Split-Path -Leaf $setup
+            [System.IO.File]::WriteAllText($manifestPath, (($m | ConvertTo-Json -Depth 4) + "`n"), $enc)
+            Write-Host "$($pair[1]) -> $hash"
+          }
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -214,6 +235,28 @@ jobs:
             publish/release/${{ steps.ver.outputs.version }}/update-arm64.json
           body_path: publish/release/${{ steps.ver.outputs.version }}/RELEASE-NOTES.md
           generate_release_notes: false
+
+      # 发布后再核对一次：Release 上安装包的实际摘要必须与清单里的 SHA256 一致，
+      # 有人后补/覆盖了其中一份就会在这里红掉。
+      - name: Verify release assets match manifests
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $dir = Join-Path $PWD "publish/release/$v"
+          $assets = @{}
+          $json = & gh release view "v$v" --json assets
+          if ($LASTEXITCODE -ne 0) { throw "gh release view failed for v$v" }
+          ($json | ConvertFrom-Json).assets | ForEach-Object { $assets[$_.name] = ([string]$_.digest -replace '^sha256:', '').ToLowerInvariant() }
+          foreach ($pair in @(@("update.json", "MiHomeHub-Setup-$v-win-x64.exe"), @("update-arm64.json", "MiHomeHub-Setup-$v-win-arm64.exe"))) {
+            $m = Get-Content -LiteralPath (Join-Path $dir $pair[0]) -Raw | ConvertFrom-Json
+            $expected = ([string]$m.sha256).ToLowerInvariant()
+            $actual = $assets[$pair[1]]
+            if (-not $actual) { throw "release asset digest missing: $($pair[1])" }
+            if ($actual -ne $expected) { throw "manifest $($pair[0]) sha256 $expected != release asset $($pair[1]) $actual" }
+            Write-Host "$($pair[0]) matches $($pair[1]) ($actual)"
+          }
 
   # 测试通道：固定的滚动 tag 'test'，永远 pre-release；releases/latest 选不到它，
   # 所以正式用户即使拿着同样的 exe 也永远不会被引到测试版本（清单本身也带 channel=test）。

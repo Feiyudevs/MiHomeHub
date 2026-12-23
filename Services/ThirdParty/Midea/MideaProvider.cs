@@ -89,7 +89,35 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
     private readonly SemaphoreSlim _scanGate = new(1, 1);
     private readonly SemaphoreSlim _cloudAuthGate = new(1, 1);
 
+    /// <summary>上次发现到的设备地址：缓存里恢复的设备本轮还没扫到时，先单播问一下这个地址。</summary>
+    private readonly ConcurrentDictionary<long, string> _knownHosts = new();
+
+    /// <summary>按需补扫的节流时间戳：读轮询别对一台离线设备每拍都扫一遍。</summary>
+    private readonly ConcurrentDictionary<long, long> _lastRediscoverAt = new();
+
+    private const int RediscoverMinIntervalMs = 15_000;
+    private static readonly TimeSpan RediscoverWindow = TimeSpan.FromMilliseconds(1200);
+
     public string DidPrefix => Prefix;
+
+    /// <summary>
+    /// 把缓存里记过的美的设备地址记下来：启动后设备还没被广播扫到、或缓存里 IP 还能连上时，
+    /// 控制 / 读取按这个地址单播补扫一次，不用等下一轮 5 分钟扫描。
+    /// </summary>
+    public void SeedCachedDevices(IEnumerable<ThirdPartyDeviceCache.Entry> cached)
+    {
+        foreach (var item in cached)
+        {
+            var device = item.Device;
+            if (!string.Equals(device.Brand, "midea", StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.IsNullOrWhiteSpace(device.Ip) || !long.TryParse(device.Id, out var id)) continue;
+            _knownHosts[id] = device.Ip;
+        }
+    }
+
+    /// <summary>确保设备表里有这台设备：缓存里恢复的设备在控制前可按需补扫；返回是否已找到。</summary>
+    public async Task<bool> EnsureDiscoveredAsync(string deviceId, CancellationToken ct)
+        => await EnsureEntryAsync(deviceId, force: true, ct) != null;
 
     public IReadOnlyList<ThirdPartyDevice> Devices
     {
@@ -499,23 +527,7 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
         try
         {
             var found = await MideaDiscovery.ScanAsync(TimeSpan.FromSeconds(3), ManualHosts(), ct);
-            foreach (var hit in found)
-            {
-                if (_entries.TryGetValue(hit.DeviceId, out var existing) && existing.Info != hit)
-                {
-                    // IP 会变：地址换了旧连接必然失效，直接丢掉重连
-                    if (existing.Info.Ip != hit.Ip || existing.Info.Port != hit.Port)
-                    {
-                        existing.Client?.Dispose();
-                        existing.Client = null;
-                    }
-                    existing.Info = hit;
-                }
-                else
-                {
-                    _entries.TryAdd(hit.DeviceId, new Entry { Info = hit });
-                }
-            }
+            ApplyScanResults(found);
             foundCount = found.Count;
         }
         finally
@@ -525,6 +537,78 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
         // 扫到还没密钥的 v3 设备就自动用本机已登录的美居账号换一次密钥：登录一次就够，不用再回设置页手动授权
         await AutoAuthorizeMissingV3Async(ct);
         return foundCount;
+    }
+
+    private void ApplyScanResults(IReadOnlyList<MideaScanResult> found)
+    {
+        foreach (var hit in found)
+        {
+            _knownHosts[hit.DeviceId] = hit.Ip;
+            if (_entries.TryGetValue(hit.DeviceId, out var existing))
+            {
+                if (existing.Info != hit)
+                {
+                    // IP 会变：地址换了旧连接必然失效，直接丢掉重连
+                    if (existing.Info.Ip != hit.Ip || existing.Info.Port != hit.Port)
+                    {
+                        existing.Client?.Dispose();
+                        existing.Client = null;
+                    }
+                    existing.Info = hit;
+                }
+            }
+            else
+            {
+                _entries.TryAdd(hit.DeviceId, new Entry { Info = hit });
+            }
+        }
+    }
+
+    /// <summary>
+    /// 缓存里恢复出来的设备在本次启动还没被广播扫到（刚启动、设备休眠 / 刚通电、IP 变了）时，
+    /// 按上次地址 + 手工 IP 单播补扫一次；扫到就放进设备表，扫不到返回 null。
+    /// <paramref name="force"/> 为用户指令触发（每次点击都补扫），读轮询受节流保护。
+    /// </summary>
+    private async Task<Entry?> EnsureEntryAsync(string deviceId, bool force, CancellationToken ct)
+    {
+        if (TryGetEntry(deviceId, out var entry)) return entry;
+        var raw = deviceId.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+            ? deviceId[Prefix.Length..]
+            : deviceId;
+        if (!long.TryParse(raw, out var id)) return null;
+
+        var now = Environment.TickCount64;
+        if (!force && _lastRediscoverAt.TryGetValue(id, out var last) && now - last < RediscoverMinIntervalMs)
+            return null;
+
+        try
+        {
+            await _scanGate.WaitAsync(ct);
+            try
+            {
+                if (_entries.TryGetValue(id, out entry)) return entry;
+                var current = Environment.TickCount64;
+                if (!force && _lastRediscoverAt.TryGetValue(id, out var lastAt) && current - lastAt < RediscoverMinIntervalMs)
+                    return null;
+                _lastRediscoverAt[id] = current;
+
+                var hosts = new List<string>(ManualHosts());
+                if (_knownHosts.TryGetValue(id, out var knownIp) && !string.IsNullOrWhiteSpace(knownIp))
+                    hosts.Insert(0, knownIp);
+                var found = await MideaDiscovery.ScanAsync(RediscoverWindow, hosts, ct);
+                ApplyScanResults(found);
+            }
+            finally
+            {
+                _scanGate.Release();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 补扫失败（网卡没就绪 / 无回包）按未发现处理，由调用方给离线原因
+            DesktopLog.Write($"midea rediscover: device={id}: {ex.Message}");
+        }
+        return _entries.TryGetValue(id, out entry) ? entry : null;
     }
 
     /// <summary>
@@ -586,7 +670,12 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
 
     public async Task<DeviceSnapshot?> ReadAsync(string deviceId, CancellationToken ct)
     {
-        if (!TryGetEntry(deviceId, out var entry)) return null;
+        if (!TryGetEntry(deviceId, out var entry))
+        {
+            // 缓存里还挂着、本轮却还没扫到：先补扫一次；仍然找不到就按离线算，别让卡片假装在线还能点
+            entry = await EnsureEntryAsync(deviceId, force: false, ct);
+            if (entry == null) return new DeviceSnapshot { Online = false };
+        }
         // 只识别品类的电器没有接协议：不发报文、不判离线，卡片上认出是什么就够了
         if (MideaDeviceCatalog.IsIdentificationOnly(entry.Info.DeviceType))
             return entry.Snapshot ??= new DeviceSnapshot { Online = true };
@@ -637,7 +726,12 @@ internal sealed class MideaProvider : IThirdPartyProvider, IThirdPartyAiPanelSou
     public async Task WriteAsync(string deviceId, ThirdPartyCommand command, CancellationToken ct)
     {
         if (!TryGetEntry(deviceId, out var entry))
-            throw new MideaProtocolException($"未知的美的设备：{deviceId}");
+        {
+            // 缓存里恢复的设备还没被扫到（刚启动 / 设备刚醒 / 换了 IP）：按上次地址补扫一次再发
+            entry = await EnsureEntryAsync(deviceId, force: true, ct);
+            if (entry == null)
+                throw new MideaProtocolException("未在局域网发现这台美的设备，可能已离线或休眠，请确认设备通电后重新扫描");
+        }
         // 只识别品类的电器没有控制协议：明确说不支持，不能掉进空调分支瞎发 0x40 报文
         var catalog = MideaDeviceCatalog.Of(entry.Info.DeviceType);
         if (catalog.Support == MideaSupport.ReadOnly)

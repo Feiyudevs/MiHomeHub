@@ -104,17 +104,18 @@ public static class HotkeyToast
     /// <paramref name="bypassFullscreenPause"/> 摄像头告警照常投递，全屏拦不拦由告警自己的「全屏时不提醒」判断，不套普通的「全屏游戏时不提示」。</paramref>
     public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done,
         HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt, Action? onClick = null, int? dismissSecondsOverride = null,
-        Bitmap? thumbnail = null, bool bypassFullscreenPause = false)
+        Bitmap? thumbnail = null, bool bypassFullscreenPause = false, bool developerOnly = false)
     {
+        if (developerOnly && !DeveloperFeatures.Visible) return;
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph, onClick, dismissSecondsOverride, thumbnail, bypassFullscreenPause));
+            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph, onClick, dismissSecondsOverride, thumbnail, bypassFullscreenPause, developerOnly));
             return;
         }
 
         // 告警类消息同时留一份到消息中心：提示卡自动消失 / 被关掉后，仍能在标题栏铃铛和托盘列表里回看与跳转
         if (kind == HotkeyToastKind.Alert)
-            AlertInbox.Add(head, body, glyph, onClick);
+            AlertInbox.Add(head, body, glyph, onClick, developerOnly);
 
         // 前台在游戏 / 全屏视频里就先不打扰：普通消息提示按设置跳过，摄像头告警不套这一条
         if (!bypassFullscreenPause && AppSettingsStore.ToastPauseFullscreen

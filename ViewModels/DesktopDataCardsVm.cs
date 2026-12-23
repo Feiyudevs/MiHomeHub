@@ -21,8 +21,9 @@ public sealed partial class DesktopDataCardsVm : ObservableObject
     /// <summary>设置页每次打开、以及桌面数据卡增删后按 desktop.json 的现状重算。</summary>
     public void Reload()
     {
-        var total = DataCardCatalog.All.Count;
-        var shown = DataCardCatalog.All.Count(def => DesktopHost.IsDataCardShown(def.Key));
+        var cards = DataCardCatalog.Available;
+        var total = cards.Count;
+        var shown = cards.Count(def => DesktopHost.IsDataCardShown(def.Key));
         SummaryText = shown == 0
             ? $"还没有卡片放到桌面 · 共 {total} 张可选"
             : $"已投到桌面 {shown} 张 · 共 {total} 张可选";

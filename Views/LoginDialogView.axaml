@@ -32,21 +32,23 @@
                                TextAlignment="Center" />
                 </StackPanel>
             </Border>
-            <!-- 扫码是唯一入口：一键登录已去掉，登录态靠启动时自动续期 -->
-            <Button Classes="BtnPrimary" Content="获取二维码" Margin="0,18,0,0"
+            <!-- 扫码是唯一入口：打开面板自动取码，出过码后这个按钮变成「刷新二维码」；
+                 一键登录已去掉，登录态靠启动时自动续期 -->
+            <Button Classes="BtnPrimary" Content="{Binding QrActionText}" Margin="0,18,0,0"
                     HorizontalAlignment="Stretch" Command="{Binding QrLoginCommand}" />
-            <!-- 公共电脑：只登这一会，本机不留登录数据 -->
-            <Grid ColumnDefinitions="*,Auto" Margin="0,16,0,0">
-                <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="仅本次生效" FontSize="12.5"
-                               Foreground="{DynamicResource TextBrush}" />
-                    <Border Classes="WarnHint weak" Padding="9,4" HorizontalAlignment="Left" Margin="0,4,0,0">
-                        <TextBlock Text="不保存登录数据，关闭应用后需重新扫码" TextWrapping="Wrap" />
-                    </Border>
-                </StackPanel>
-                <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
-                              IsChecked="{Binding TempLogin}" />
-            </Grid>
+            <!-- 公共电脑：只登这一会，本机不留登录数据。
+                 一张浅底小卡：左边标题 + 一句说明，开关贴右，说明不折行 -->
+            <Border CornerRadius="14" Background="{DynamicResource SurfaceBrush}" Padding="14,11" Margin="0,14,0,0">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="仅本次生效" FontSize="13"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Classes="Hint" Text="不保存登录数据，关闭后需重新扫码" />
+                    </StackPanel>
+                    <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                  IsChecked="{Binding TempLogin}" />
+                </Grid>
+            </Border>
             <TextBlock Classes="Hint" Text="{Binding CredentialHint}" HorizontalAlignment="Center"
                        Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center" />
         </StackPanel>

@@ -12,11 +12,22 @@ using MiHomeHub.Models;
 
 namespace MiHomeHub.Services;
 
-/// <summary>桌面组件布局持久化：%APPDATA%\Feiyu\MiHomeHub\config\desktop.json（与 theme.json / app.json 同目录）。</summary>
+/// <summary>
+/// 桌面组件布局按账号持久化在 data\accounts\&lt;uid&gt;\desktop.json；未登录不读不写，
+/// 空布局默认关闭总开关，退出登录后桌面不会再冒出上个账号的卡片。
+/// </summary>
 public static class DesktopGroupStore
 {
-    private static readonly string Dir = AppPaths.ConfigDir;
-    private static readonly string FilePath = Path.Combine(Dir, "desktop.json");
+    private static readonly string LegacyPath = Path.Combine(AppPaths.ConfigDir, "desktop.json");
+
+    /// <summary>备份 / 导入用的当前实际路径：登录态取账号目录，未登录回落到旧路径。</summary>
+    public static string CurrentPath => AccountScopedData.HasAccount ? ScopedPath() : LegacyPath;
+
+    private static string ScopedPath()
+    {
+        AccountScopedData.ClaimLegacyFile(LegacyPath, "desktop.json");
+        return Path.Combine(AccountScopedData.Dir, "desktop.json");
+    }
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -27,10 +38,12 @@ public static class DesktopGroupStore
 
     public static DesktopLayout Load()
     {
+        if (!AccountScopedData.HasAccount) return new DesktopLayout { Enabled = false };
         try
         {
-            if (!File.Exists(FilePath)) return new DesktopLayout();
-            var text = File.ReadAllText(FilePath);
+            var path = ScopedPath();
+            if (!File.Exists(path)) return new DesktopLayout();
+            var text = File.ReadAllText(path);
             if (string.IsNullOrWhiteSpace(text)) return new DesktopLayout();
             var layout = JsonSerializer.Deserialize<DesktopLayout>(text, Options) ?? new DesktopLayout();
             // 毛玻璃开关已从界面移除：卡片恒为磨砂玻璃，旧配置里的 false 一律归位，
@@ -188,17 +201,19 @@ public static class DesktopGroupStore
     // 以前每次 Save 各起一个 Task.Run，拖拽 / 拉边连着落盘时几次异步写会互相超车 ——
     // 先序列化的旧快照后写完，就把刚拖好的位置盖回去了（重启后看到「位置又变了」）。
     private static readonly object WriteGate = new();
-    private static string? _pending;
+    private static (string Path, string Payload)? _pending;
     private static bool _writing;
 
     public static void Save(DesktopLayout layout)
     {
+        if (!AccountScopedData.HasAccount) return;
         try
         {
+            var path = ScopedPath();
             var payload = JsonSerializer.Serialize(layout, Options);
             lock (WriteGate)
             {
-                _pending = payload;
+                _pending = (path, payload);
                 if (_writing) return;
                 _writing = true;
             }
@@ -220,19 +235,20 @@ public static class DesktopGroupStore
     {
         while (true)
         {
-            string? payload;
+            string path;
+            string payload;
             lock (WriteGate)
             {
-                payload = _pending;
-                _pending = null;
-                if (payload is null)
+                if (_pending is not { } pending)
                 {
                     _writing = false;
                     return;
                 }
+                (path, payload) = pending;
+                _pending = null;
             }
 
-            WriteAtomic(payload);
+            WriteAtomic(path, payload);
         }
     }
 
@@ -240,14 +256,15 @@ public static class DesktopGroupStore
     /// 先写临时文件再整体替换：写到一半被杀 / 断电时，原布局文件还是完整的，
     /// 不会出现「读出来半截 JSON → 回落空布局 → 卡片全跑默认位置」。
     /// </summary>
-    private static void WriteAtomic(string payload)
+    private static void WriteAtomic(string path, string payload)
     {
         try
         {
-            Directory.CreateDirectory(Dir);
-            var tmp = FilePath + ".tmp";
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = path + ".tmp";
             File.WriteAllText(tmp, payload);
-            File.Move(tmp, FilePath, overwrite: true);
+            File.Move(tmp, path, overwrite: true);
         }
         catch
         {

@@ -21,15 +21,17 @@ public static class SystemEntryHost
     private static Action? _openCameraWall;
     private static Action? _openVoicePopup;
     private static Action? _openAiChat;
+    private static Action? _openVoiceInput;
 
     public static void Register(Action openMainWindow, Action openTrayMenu,
-        Action openCameraWall, Action openVoicePopup, Action openAiChat)
+        Action openCameraWall, Action openVoicePopup, Action openAiChat, Action? openVoiceInput = null)
     {
         _openMainWindow = openMainWindow;
         _openTrayMenu = openTrayMenu;
         _openCameraWall = openCameraWall;
         _openVoicePopup = openVoicePopup;
         _openAiChat = openAiChat;
+        _openVoiceInput = openVoiceInput;
     }
 
     /// <summary>按入口 id 打开对应窗口；未知 / 尚未注册时只记一条日志，不抛异常。</summary>
@@ -45,6 +47,13 @@ public static class SystemEntryHost
         if (!Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(() => Open(id));
+            return;
+        }
+
+        // 开发模式专属入口（小爱管家）关闭时即使旧快捷键还在也不响应
+        if (!HotkeySystemEntries.IsAvailable(id))
+        {
+            DesktopLog.Write($"system entry hidden → {id}");
             return;
         }
 
@@ -64,6 +73,9 @@ public static class SystemEntryHost
                 break;
             case HotkeySystemEntries.AiChat:
                 Invoke(_openAiChat, id);
+                break;
+            case HotkeySystemEntries.VoiceInput:
+                Invoke(_openVoiceInput, id);
                 break;
             default:
                 DesktopLog.Write($"system entry unknown → {id}");

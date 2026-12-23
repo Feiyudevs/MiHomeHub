@@ -277,6 +277,30 @@ public abstract partial class AiEntry : ObservableObject
     public virtual string RestartTip => "以这句话重新开始对话";
 }
 
+/// <summary>搜图卡片上排在前面的推荐对象：一个按钮对应 AI 对照本地清单挑出的一个候选。</summary>
+public sealed class AiSuggestedIconOption : ObservableObject
+{
+    private readonly AiBubble _bubble;
+
+    public AiSuggestedIconOption(AiBubble bubble, AiIconTarget target)
+    {
+        _bubble = bubble;
+        Target = target;
+        UseCommand = new RelayCommand(() => bubble.UseSuggestedIconTarget(Target));
+    }
+
+    public AiIconTarget Target { get; }
+
+    public string ActionText => $"替换「{Target.Label}」图标";
+
+    /// <summary>已经选中它了就不再重复列出这个按钮，改由「已选「XX」」显示。</summary>
+    public bool IsSelected => _bubble.IsIconTargetSelected(Target);
+
+    public IRelayCommand UseCommand { get; }
+
+    public void RefreshSelected() => OnPropertyChanged(nameof(IsSelected));
+}
+
 /// <summary>对话里的一行气泡：用户、助手、工具调用记录或错误提示。</summary>
 public partial class AiBubble : AiEntry
 {
@@ -372,18 +396,45 @@ public partial class AiBubble : AiEntry
     /// <summary>AI 已经从用户的话里认出要换图标的对象：卡片主按钮直接写「设为 XX 图标」。</summary>
     [ObservableProperty] private bool _hasPresetIconTarget;
 
-    /// <summary>通用搜图时让用户自己挑要设成图标的对象（设备 / 房间 / 场景）。</summary>
-    [ObservableProperty] private IReadOnlyList<string> _iconTargetLabels = [];
+    /// <summary>明确换图标时 AI 识别出的对象名（确认提示文案用）。</summary>
+    [ObservableProperty] private string _presetIconTargetLabel = "";
 
-    [ObservableProperty] private string? _selectedIconTargetLabel;
+    /// <summary>通用搜图时家里有可选作图标的对象（设备 / 房间 / 场景）。</summary>
+    [ObservableProperty] private bool _hasIconTargets;
+
+    /// <summary>AI 对照本地清单选出的候选对象（可能一个，也可能找到多个都列出来）：卡片上并排给出，点哪个就当选中哪个。</summary>
+    [ObservableProperty] private IReadOnlyList<AiSuggestedIconOption> _suggestedIconOptions = [];
+
+    /// <summary>通用搜图里用户选中的图标对象；确认后就把选中的图设成它的图标。</summary>
+    [ObservableProperty] private AiIconTarget? _selectedIconTarget;
+
+    public bool HasSelectedIconTarget => SelectedIconTarget is not null;
 
     public bool ShowIconTargetPicker => IsImagePick && IsPending && !ImagePickLoading && !ImagePickBusy
-                                        && !HasPresetIconTarget && IconTargetLabels.Count > 0;
+                                        && !HasPresetIconTarget && HasIconTargets;
+
+    /// <summary>还有没被选中的推荐对象时，选项行最前面亮出它们的「替换「XX」图标」。</summary>
+    public bool ShowSuggestedIconOption => ShowIconTargetPicker && SuggestedIconOptions.Any(o => !o.IsSelected);
+
+    public bool IsIconTargetSelected(AiIconTarget? target) => SameIconTarget(SelectedIconTarget, target);
+
+    /// <summary>模型给出的一个或多个推荐对象（本地核对通过后才落到卡片上）。</summary>
+    public void SetSuggestedIconTargets(IReadOnlyList<AiIconTarget> targets)
+    {
+        SuggestedIconOptions = targets.Select(t => new AiSuggestedIconOption(this, t)).ToList();
+    }
+
+    public string SelectedIconTargetText => SelectedIconTarget is { } picked ? $"已选「{picked.Label}」" : "";
+
+    /// <summary>选对象入口的文案：还没选叫「选择…」，选过了叫「更换…」。</summary>
+    public string IconTargetPickerText => HasSelectedIconTarget ? "更换…" : "选择其他设备 / 房间 / 场景…";
 
     /// <summary>AI 已识别目标时的主按钮文案：设为「客厅空调」图标。</summary>
     [ObservableProperty] private string _presetIconPrimaryText = "设为图标";
 
-    public string ImagePickPrimaryText => HasPresetIconTarget ? PresetIconPrimaryText : "设为图标";
+    public string ImagePickPrimaryText => HasPresetIconTarget
+        ? PresetIconPrimaryText
+        : SelectedIconTarget is { } picked ? $"设为「{picked.Label}」图标" : "设为图标";
 
     public bool ShowImagePickPrimary => ShowImagePickButtons && HasImageOptions;
 
@@ -393,21 +444,73 @@ public partial class AiBubble : AiEntry
     partial void OnHasPresetIconTargetChanged(bool value)
     {
         OnPropertyChanged(nameof(ShowIconTargetPicker));
+        OnPropertyChanged(nameof(ShowSuggestedIconOption));
         OnPropertyChanged(nameof(CanConfirmImagePick));
         OnPropertyChanged(nameof(ShowImagePickCompare));
         OnPropertyChanged(nameof(ImagePickPrimaryText));
+        OnPropertyChanged(nameof(ImagePickConfirmHint));
+    }
+
+    partial void OnPresetIconTargetLabelChanged(string value)
+    {
+        OnPropertyChanged(nameof(ImagePickConfirmHint));
     }
 
     partial void OnPresetIconPrimaryTextChanged(string value)
         => OnPropertyChanged(nameof(ImagePickPrimaryText));
 
-    partial void OnSelectedIconTargetLabelChanged(string? value)
+    partial void OnHasIconTargetsChanged(bool value)
+        => OnPropertyChanged(nameof(ShowIconTargetPicker));
+
+    partial void OnSuggestedIconOptionsChanged(IReadOnlyList<AiSuggestedIconOption> value)
     {
+        OnPropertyChanged(nameof(ShowSuggestedIconOption));
+    }
+
+    partial void OnSelectedIconTargetChanged(AiIconTarget? value)
+    {
+        foreach (var option in SuggestedIconOptions) option.RefreshSelected();
+        OnPropertyChanged(nameof(HasSelectedIconTarget));
+        OnPropertyChanged(nameof(ShowSuggestedIconOption));
+        OnPropertyChanged(nameof(SelectedIconTargetText));
+        OnPropertyChanged(nameof(IconTargetPickerText));
+        OnPropertyChanged(nameof(ImagePickPrimaryText));
+        OnPropertyChanged(nameof(ImagePickConfirmHint));
+        OnPropertyChanged(nameof(ShowImagePickConfirmHint));
+        OnPropertyChanged(nameof(ShowImagePickCompare));
         OnPropertyChanged(nameof(CanConfirmImagePick));
     }
 
-    partial void OnIconTargetLabelsChanged(IReadOnlyList<string> value)
-        => OnPropertyChanged(nameof(ShowIconTargetPicker));
+    private static bool SameIconTarget(AiIconTarget? a, AiIconTarget? b)
+        => a is not null && b is not null
+           && a.Scope == b.Scope && string.Equals(a.Key, b.Key, StringComparison.Ordinal);
+
+    /// <summary>通用搜图里选定 / 换掉图标对象：同时把对比条里的「原图标」换成新对象正在用的图标。</summary>
+    public void SetIconTarget(AiIconTarget? target)
+    {
+        if (SameIconTarget(SelectedIconTarget, target) && (target is null || BeforeIconImage == target.BeforeImage)) return;
+        BeforeIconImage = target?.BeforeImage;
+        SelectedIconTarget = target;
+        if (ImagePickStatus.Length > 0) ImagePickStatus = "";
+    }
+
+    /// <summary>点某个推荐对象：把它设为要换图标的对象。</summary>
+    public void UseSuggestedIconTarget(AiIconTarget target)
+    {
+        if (!IsImagePick || !IsPending || ImagePickLoading || ImagePickBusy) return;
+        SetIconTarget(target);
+    }
+
+    /// <summary>点「选择 / 更换…」：由窗口弹出全局设备选择弹窗挑对象。</summary>
+    [RelayCommand]
+    private void PickIconTarget()
+    {
+        if (!IsImagePick || !IsPending || ImagePickLoading || ImagePickBusy) return;
+        PickIconTargetRequested?.Invoke();
+    }
+
+    /// <summary>用户点「选择 / 更换…」，由窗口弹出设备选择弹窗。</summary>
+    public event Action? PickIconTargetRequested;
 
     /// <summary>单击候选图只是切换选中：不动任何图标，等用户点「确认替换」。</summary>
     public void SelectImage(AiImageOption option)
@@ -428,6 +531,7 @@ public partial class AiBubble : AiEntry
         OnPropertyChanged(nameof(ShowImagePickConfirmHint));
         OnPropertyChanged(nameof(ShowImagePickCompare));
         OnPropertyChanged(nameof(ShowIconTargetPicker));
+        OnPropertyChanged(nameof(ShowSuggestedIconOption));
         OnPropertyChanged(nameof(ShowImagePickPrimary));
         OnPropertyChanged(nameof(CanConfirmImagePick));
     }
@@ -442,6 +546,7 @@ public partial class AiBubble : AiEntry
         OnPropertyChanged(nameof(ShowImagePickConfirmHint));
         OnPropertyChanged(nameof(ShowImagePickCompare));
         OnPropertyChanged(nameof(ShowIconTargetPicker));
+        OnPropertyChanged(nameof(ShowSuggestedIconOption));
         OnPropertyChanged(nameof(ShowImagePickPrimary));
         OnPropertyChanged(nameof(CanConfirmImagePick));
     }
@@ -454,7 +559,16 @@ public partial class AiBubble : AiEntry
     partial void OnImagePickStatusChanged(string value) => OnPropertyChanged(nameof(HasImagePickStatus));
 
     /// <summary>明确告诉用户「确认替换」会把这个对象的图标换成选中的这张。</summary>
-    [ObservableProperty] private string _imagePickConfirmHint = "";
+    public string ImagePickConfirmHint
+    {
+        get
+        {
+            var label = HasPresetIconTarget ? PresetIconTargetLabel : SelectedIconTarget?.Label;
+            return !string.IsNullOrWhiteSpace(label)
+                ? $"确认后会把「{label}」的图标换成选中的这张，并保存到图标库"
+                : "确认后会把选中的图片设为所选对象的图标，并保存到图标库";
+        }
+    }
 
     /// <summary>还有下一页可以「换一批」；翻到尽头后按钮隐藏。</summary>
     [ObservableProperty] private bool _canMoreImagePick = true;
@@ -467,10 +581,12 @@ public partial class AiBubble : AiEntry
     /// <summary>选中了图才亮出提示与「设为图标」按钮；已经指定对象时才有原图标 → 新图标对比。</summary>
     public bool ShowImagePickConfirmHint => IsImagePick && IsPending && !ImagePickLoading && !ImagePickBusy && HasSelectedImage;
 
-    public bool ShowImagePickCompare => ShowImagePickConfirmHint && HasPresetIconTarget;
+    /// <summary>已经有明确要换图标的对象（AI 认出的，或通用搜图里选好的）。</summary>
+    public bool HasResolvedIconTarget => HasPresetIconTarget || SelectedIconTarget is not null;
 
-    public bool CanConfirmImagePick => ShowImagePickConfirmHint
-                                       && (HasPresetIconTarget || !string.IsNullOrWhiteSpace(SelectedIconTargetLabel));
+    public bool ShowImagePickCompare => ShowImagePickConfirmHint && HasResolvedIconTarget;
+
+    public bool CanConfirmImagePick => ShowImagePickConfirmHint && HasResolvedIconTarget;
 
     /// <summary>换图前这个对象正在用的图标：选中候选后跟新图并排对比；拿不到为空，界面显示占位。</summary>
     [ObservableProperty] private IImage? _beforeIconImage;
@@ -620,6 +736,7 @@ public partial class AiBubble : AiEntry
         OnPropertyChanged(nameof(ShowImagePickConfirmHint));
         OnPropertyChanged(nameof(ShowImagePickCompare));
         OnPropertyChanged(nameof(ShowIconTargetPicker));
+        OnPropertyChanged(nameof(ShowSuggestedIconOption));
         OnPropertyChanged(nameof(ShowImagePickPrimary));
         OnPropertyChanged(nameof(ShowIconResultCompare));
         OnPropertyChanged(nameof(CanConfirmImagePick));
@@ -808,6 +925,9 @@ public partial class AiChatVm : ObservableObject
     private Func<MijiaDevice, CancellationToken, Task<(string? Path, string? Error)>>? _captureCamera;
     private CancellationTokenSource? _cts;
 
+    /// <summary>账号上下文版本：切号 / 退出时 +1，旧账号发出的确认卡 / 场景执行在这里失效。</summary>
+    private int _accountEpoch;
+
     /// <summary>流式正文的缓冲：读取线程只往这里塞，UI 线程按帧取一次，避免每个 token 都排一次版。</summary>
     private readonly StringBuilder _streamBuffer = new();
     private readonly object _streamLock = new();
@@ -909,10 +1029,29 @@ public partial class AiChatVm : ObservableObject
 
     public bool ShowDrawWelcome => IsDrawMode && !HasMessages;
 
-    /// <summary>输入框占位文案：按当前模式换口径。</summary>
+    /// <summary>语音输入法快捷键（如 Fn），由主视图模型在快捷键变动时同步过来；空串表示没绑 / 已停用。</summary>
+    private string _voiceHotkeyHint = "";
+
+    public void SetVoiceHotkeyHint(string hint)
+    {
+        hint ??= "";
+        if (_voiceHotkeyHint == hint) return;
+        _voiceHotkeyHint = hint;
+        OnPropertyChanged(nameof(InputWatermark));
+        OnPropertyChanged(nameof(VoiceMicTip));
+    }
+
+    /// <summary>麦克风按钮的悬停气泡：当前语音输入法有快捷键时把用法一起说清。</summary>
+    public string VoiceMicTip => string.IsNullOrEmpty(_voiceHotkeyHint)
+        ? "语音输入：点一下开始，再点一下停止；按住说话，松开结束"
+        : $"语音输入：点一下开始，再点一下停止；按住说话，松开结束\n长按 {_voiceHotkeyHint} 说话，短按 {_voiceHotkeyHint} 开关";
+
+    /// <summary>输入框占位文案：按当前模式换口径；语音输入法绑了快捷键时在气泡里顺手提示。</summary>
     public string InputWatermark => IsFloorPlanMode
         ? "让 AI 改户型：移动墙、加门窗、改房间名"
-        : "说点什么：问知识、读链接、管家里";
+        : string.IsNullOrEmpty(_voiceHotkeyHint) || !ShowMicButton
+            ? "说点什么：问知识、读链接、管家里"
+            : $"说点什么：问知识、读链接、管家里 · 长按 {_voiceHotkeyHint} 说话";
 
     /// <summary>右上角的「清空」只要当前会话有内容就露头。</summary>
     public bool CanClearCurrent => HasMessages;
@@ -1064,6 +1203,8 @@ public partial class AiChatVm : ObservableObject
         if (!DrawEnabled && IsDrawMode) IsDrawMode = false;
         if (!FloorPlanEnabled && IsFloorPlanMode) IsFloorPlanMode = false;
         if (!ShowMicButton) AbortDictation();
+        OnPropertyChanged(nameof(InputWatermark));
+        OnPropertyChanged(nameof(VoiceMicTip));
 
         // 历史里的系统提示还是旧开关：下一轮 EnsureSystemPrompt 只替换不重建，这里先换掉
         if (_history.Count > 0 && _history[0].Role == "system")
@@ -1106,6 +1247,30 @@ public partial class AiChatVm : ObservableObject
 
         await StartDictationAsync();
     }
+
+    /// <summary>语音输入法快捷键按下：切回对话页并立即开始收音；已经在听时不动，松手由调用方按短按 / 长按收尾。</summary>
+    public void BeginHotkeyDictation()
+    {
+        if (IsDrawMode || IsFloorPlanMode) ShowChat();
+        if (_dictation is null) _ = StartDictationAsync();
+    }
+
+    /// <summary>语音输入法快捷键松开 / 短按再按：结束本次收音，识别结果落回输入框。</summary>
+    public void EndHotkeyDictation()
+    {
+        if (_dictation is not null) _ = StopDictationAsync();
+    }
+
+    /// <summary>系统入口 / 多步快捷键里的「语音输入法」：没在听就开始，在听就收尾。</summary>
+    public void ToggleHotkeyDictation()
+    {
+        if (IsDrawMode || IsFloorPlanMode) ShowChat();
+        if (_dictation is not null) _ = StopDictationAsync();
+        else _ = StartDictationAsync();
+    }
+
+    /// <summary>窗口关掉时调用：别让麦克风留在后台继续听。</summary>
+    public void AbortDictationOnClose() => AbortDictation();
 
     /// <summary>开始收音（轻点与按住共用）：连接期间就进入听的状态，界面立刻给反馈。</summary>
     [RelayCommand]
@@ -1465,6 +1630,9 @@ public partial class AiChatVm : ObservableObject
     /// <summary>换图标卡点「另存为…」：窗口弹系统保存框写文件，返回成功路径 / 取消 / 失败原因。</summary>
     public event Func<byte[], string, string, Task<IconSaveAsResult>>? IconSaveAsRequested;
 
+    /// <summary>换图标卡点「选择 / 更换…」：窗口弹出全局设备选择弹窗（设备 / 房间 / 场景），返回选中的对象。</summary>
+    public event Func<IReadOnlyList<AiIconTarget>, AiIconTarget?, CancellationToken, Task<AiIconTarget?>>? IconTargetPickRequested;
+
     /// <summary>语音没配时又点了麦克风：不再刷一条红字，让底部那行提示抖一下。</summary>
     public event Action? SpeechHintNudge;
 
@@ -1604,6 +1772,18 @@ public partial class AiChatVm : ObservableObject
         RestoreLastSessionIfEmpty();
     }
 
+    /// <summary>
+    /// 切号 / 退出登录时调用：取消在途回答（含 3D 户型生成），换掉旧账号的设备上下文。
+    /// 旧对话里残留的设备名不会再发给模型，旧确认卡上的操作也会因版本号变化被拒绝。
+    /// </summary>
+    public void OnAccountChanged()
+    {
+        _accountEpoch++;
+        try { _cts?.Cancel(); } catch { /* 没有在途请求时不用管 */ }
+        _history.Clear();
+        _history.Add(AiTurn.System(BuildSystemPrompt(AiHomeSnapshot.Empty)));
+    }
+
     /// <summary>窗口收起前调一次，别把最后一段回答或刚画好的图落下；整段统一会话一次落盘。</summary>
     public void PersistNow() => PersistSession();
 
@@ -1634,6 +1814,8 @@ public partial class AiChatVm : ObservableObject
         OnPropertyChanged(nameof(CurrentModelName));
         OnPropertyChanged(nameof(AttachHint));
         if (SpeechReady) ShowSpeechHint = false;
+        OnPropertyChanged(nameof(InputWatermark));
+        OnPropertyChanged(nameof(VoiceMicTip));
         OnPropertyChanged(nameof(SpeechReady));
         OnPropertyChanged(nameof(ShowVisionHint));
         OnPropertyChanged(nameof(ChatModelReady));
@@ -1731,6 +1913,7 @@ public partial class AiChatVm : ObservableObject
         IsBusy = true;
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
+        var accountEpoch = _accountEpoch;
         try
         {
             if (IsFloorPlanMode)
@@ -1892,6 +2075,20 @@ public partial class AiChatVm : ObservableObject
 
                     if (plans.TryGetValue(call, out var plan))
                     {
+                        var writeTitle = plan.Ok && confirmedNames.TryGetValue(call, out var confirmedName)
+                            ? plan.TitleWithName(confirmedName)
+                            : plan.Title;
+
+                        // 确认卡弹出后已经退出登录 / 切了账号：不再下发旧账号的操作（计划里的 client 也过期了）
+                        if (plan.Ok && (accountEpoch != _accountEpoch || _client?.Invoke() is null))
+                        {
+                            var staleBubble = AppendToolBubble(label, writeTitle);
+                            var stale = AiToolResult.Fail(call, "当前没有登录米家（或已切换账号），没有可控制的设备，这次没有执行");
+                            _history.Add(AiTurn.Tool(call.Id, call.Name, stale.Content));
+                            staleBubble.FinishTool(false, "没有设备");
+                            continue;
+                        }
+
                         // 用户点了取消：确认卡上已经写着「已取消」，这里不再补一条失败进度
                         if (plan.Ok && !approved)
                         {
@@ -1899,9 +2096,6 @@ public partial class AiChatVm : ObservableObject
                             continue;
                         }
 
-                        var writeTitle = plan.Ok && confirmedNames.TryGetValue(call, out var confirmedName)
-                            ? plan.TitleWithName(confirmedName)
-                            : plan.Title;
                         var writeBubble = AppendToolBubble(label, writeTitle);
                         var result = plan.Ok
                             ? await plan.Run!(token)
@@ -1910,7 +2104,7 @@ public partial class AiChatVm : ObservableObject
                         // 新建的手动场景给一枚「执行一次」，用户点一下就能当场验效果
                         if (result.Ok && call.Name == "create_scene"
                             && TryReadCreatedScene(result.Content, out var sceneName, out var sceneId))
-                            extraChips.Add(BuildRunSceneChip(sceneName, sceneId));
+                            extraChips.Add(BuildRunSceneChip(sceneName, sceneId, accountEpoch));
 
                         _history.Add(AiTurn.Tool(call.Id, call.Name, result.Content));
                         var failWhy = result.Ok ? "" : ErrorBrief(result.Content);
@@ -3348,33 +3542,47 @@ public partial class AiChatVm : ObservableObject
 
         var progress = AppendToolBubble(label, generic ? query : $"{target!.Label} · {query}");
         var beforeImage = target?.BeforeImage;
-        // 通用搜图不预设对象，把家里能设图标的对象列给用户自己挑
-        var targetMap = new Dictionary<string, AiIconTarget>(StringComparer.Ordinal);
-        var targetLabels = new List<string>();
-        if (generic)
-        {
-            foreach (var item in AiHomeTools.EnumerateIconTargets(snapshot))
-            {
-                var baseLabel = $"{item.KindLabel} · {item.Label}";
-                var unique = baseLabel;
-                for (var i = 2; targetMap.ContainsKey(unique); i++) unique = $"{baseLabel} #{i}";
-                targetMap[unique] = item;
-                targetLabels.Add(unique);
-            }
-        }
+        // 通用搜图不预设对象：把家里能设图标的对象列出来供用户自己挑；
+        // 首选推荐由模型先对照本地清单挑出（suggest_targets，找到多个或拿不准时可以给多个），这里只核对本地确有这些对象，没给或对不上就只留选择入口
+        var allTargets = generic ? AiHomeTools.EnumerateIconTargets(snapshot) : [];
+        var suggestedTargets = generic ? AiHomeTools.ReadSuggestedIconTargets(call, snapshot) : [];
 
         var bubble = AddBubble("imgpick", $"搜图 · {query}");
         bubble.IsPending = true;
         bubble.BeforeIconImage = beforeImage;
         bubble.HasPresetIconTarget = !generic;
+        bubble.PresetIconTargetLabel = generic ? "" : target!.Label;
         if (!generic) bubble.PresetIconPrimaryText = $"设为「{target!.Label}」图标";
-        bubble.IconTargetLabels = targetLabels;
+        bubble.HasIconTargets = allTargets.Count > 0;
+        bubble.SetSuggestedIconTargets(suggestedTargets);
         bubble.ImagePickCancelText = generic ? "关闭" : "取消";
-        bubble.ImagePickConfirmHint = generic
-            ? "确认后会把选中的图片设为所选对象的图标，并保存到图标库"
-            : $"确认后会把「{target!.Label}」的图标换成选中的这张，并保存到图标库";
         bubble.ImagePickLoading = true;
         bubble.CanMoreImagePick = true;
+
+        // 点「选择 / 更换…」：弹出全局设备选择弹窗，挑中谁就把谁设为图标对象
+        bubble.PickIconTargetRequested += async () =>
+        {
+            if (!bubble.IsPending || bubble.ImagePickLoading || bubble.ImagePickBusy || IconTargetPickRequested is null) return;
+            bubble.ImagePickBusy = true;
+            try
+            {
+                var picked = await IconTargetPickRequested(allTargets,
+                    bubble.SelectedIconTarget ?? bubble.SuggestedIconOptions.FirstOrDefault()?.Target, ct);
+                if (picked is not null && bubble.IsPending) bubble.SetIconTarget(picked);
+            }
+            catch (OperationCanceledException)
+            {
+                // 整轮对话被取消：弹窗跟着收掉即可
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke($"[AI] {label}：打开对象选择窗失败 {ex.Message}");
+            }
+            finally
+            {
+                bubble.ImagePickBusy = false;
+            }
+        };
 
         var shown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var page = 0;
@@ -3449,6 +3657,8 @@ public partial class AiChatVm : ObservableObject
             foreach (var option in bubble.ImageOptions) AttachOption(option);
             bubble.ImagePickStatus = "";
             bubble.CanMoreImagePick = true;
+            // 候选图已经铺出来了：顶部这行进度到此收住，不再一直转圈等用户操作
+            progress.FinishTool(true);
 
             while (true)
             {
@@ -3555,11 +3765,7 @@ public partial class AiChatVm : ObservableObject
                     case IconPickAction.Confirm:
                     {
                         var chosen = bubble.SelectedImageOption;
-                        var applyTarget = target
-                                          ?? (bubble.SelectedIconTargetLabel is { Length: > 0 } pickedLabel
-                                              && targetMap.TryGetValue(pickedLabel, out var pickedTarget)
-                                                  ? pickedTarget
-                                                  : null);
+                        var applyTarget = target ?? bubble.SelectedIconTarget;
                         if (chosen is null || applyTarget is null)
                         {
                             if (applyTarget is null) bubble.ImagePickStatus = "先选一个要设成图标的对象";
@@ -4111,19 +4317,22 @@ public partial class AiChatVm : ObservableObject
     }
 
     /// <summary>刚建好的手动场景：给一枚「执行一次」，点一下直接调米家接口跑，不用再让模型绕一遍。</summary>
-    private AiActionChip BuildRunSceneChip(string name, string sceneId) =>
-        new($"执行一次「{name}」", () => RunSceneOnceAsync(name, sceneId))
+    private AiActionChip BuildRunSceneChip(string name, string sceneId, int? accountEpoch = null)
+    {
+        var epoch = accountEpoch ?? _accountEpoch;
+        return new($"执行一次「{name}」", () => RunSceneOnceAsync(name, sceneId, epoch))
         {
             SceneName = name,
             SceneId = sceneId,
         };
+    }
 
-    private async Task RunSceneOnceAsync(string name, string sceneId)
+    private async Task RunSceneOnceAsync(string name, string sceneId, int epoch)
     {
         var client = _client?.Invoke();
-        if (client is null)
+        if (client is null || epoch != _accountEpoch)
         {
-            AddBubble("error", "还没登录米家，场景执行不了");
+            AddBubble("error", "没有设备，场景执行不了");
             return;
         }
 
@@ -4342,7 +4551,7 @@ public partial class AiChatVm : ObservableObject
         if (canIdentify)
             builder.AppendLine("【拍照识别设备型号 / 设备详情页问 AI】用户发来设备、铭牌、包装盒或机身标签的照片，或从设备详情页点「问 AI」问某台设备的型号与功能时：如果是带图就先读图里的品牌、产品名和型号编码（铭牌上常见 lumi.xxx.yyy、xiaomi.xxx.yyy、MJ… 或产品型号），把读到的型号原样传给 lookup_device_model（可同时传 query 写中文名称或品类）；如果只有设备名（详情页入口会直接说设备名和房间），就调 lookup_device_model 并把 query 传设备名（或先 get_device_controls）。工具会先在你家清单里找同型号或同名设备，找不到再查米家公开规格库。按返回结果说清设备名 / 型号 / 能做什么（可写属性与自带动作翻成中文人话）。型号看不清就说哪一段看不清、请用户重拍铭牌特写，不要把猜测的型号传给工具；工具查不到就直说没查到，不要编造规格。认出的设备不在你家清单里时，提醒要先在米家 App 里添加才能控制。");
         if (canIcon)
-            builder.AppendLine("【从网上找图】用户说「找一张 XX 的图片 / 来几张 XX 图片 / 搜点 XX 壁纸」时，直接调 search_icon_from_web，只传 query（如「电竞房 图片」），不要先查房间、设备或场景，也不要因为家里没有同名房间就去追问——用户只是要图片，和本程序里的对象无关。只有用户明确说「把 XX 的图标换成网上的图」「给 XX 换个图标」时才在 search_icon_from_web 里带上 target（清单里的真实设备名 / 房间名 / 场景名）和 kind（device / room / scene），query 写简洁搜索词（如「空调 图标 简约」）。工具会在对话里列出候选图，用户可以另存为、存到图标库，或选一个设备 / 房间 / 场景设为图标；按工具返回简短说结果即可，没搜到或关闭如实说，不要编造图片地址，也不要把图片链接写到回复里——图片由卡片展示。");
+            builder.AppendLine("【从网上找图】用户说「找一张 XX 的图片 / 来几张 XX 图片 / 搜点 XX 壁纸」时，直接调 search_icon_from_web，只传 query（如「电竞房 图片」），不要先查房间、设备或场景，也不要因为家里没有同名房间就去追问——用户只是要图片，和本程序里的对象无关。若用户的话里明确点名了家里清单里的某台设备 / 某个房间 / 场景（例如设备清单里有「小爱音箱Pro」，用户说「给我找一张小米音箱Pro的图片」），就是把 query 照原话搜索，同时在 suggest_targets 里填清单里那个对象的真实名称（找到多个可能的或拿不准是哪个时就把候选都填上，最多 3 个，卡片会把「直接替换它的图标」逐个排在选项最前让用户点选；若候选类型不同可在需要时用 suggest_kind 注明，不填也会按本地清单核对）；清单里找不到明确对应时不要填 suggest_targets，不要强行匹配。只有用户明确说「把 XX 的图标换成网上的图」「给 XX 换个图标」时才带上 target（清单里的真实设备名 / 房间名 / 场景名）和 kind（device / room / scene），query 写简洁搜索词（如「空调 图标 简约」）。工具会在对话里列出候选图，用户可以另存为、存到图标库，或选一个设备 / 房间 / 场景设为图标；按工具返回简短说结果即可，没搜到或关闭如实说，不要编造图片地址，也不要把图片链接写到回复里——图片由卡片展示。");
         if (canSkills)
         {
             var skills = AiSkillStore.Enabled();

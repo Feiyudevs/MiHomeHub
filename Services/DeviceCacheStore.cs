@@ -64,7 +64,13 @@ public static class DeviceCacheStore
                 // 复制一份到本账号的缓存文件后照常读；之后再换账号不会读到它
                 if (_legacyImported || path == LegacyPath || !File.Exists(LegacyPath)) return null;
                 _legacyImported = true;
-                try { File.Copy(LegacyPath, path, overwrite: true); } catch { /* 复制失败就直接读旧文件，只是下次切号前仍可能被读到 */ }
+                try
+                {
+                    File.Copy(LegacyPath, path, overwrite: true);
+                    // 认领完就删旧文件，否则下次启动切到别的账号还会被再认领一次
+                    try { File.Delete(LegacyPath); } catch { /* 删不掉时本进程内已经挡住重复认领 */ }
+                }
+                catch { /* 复制失败就直接读旧文件，只是下次切号前仍可能被读到 */ }
                 path = File.Exists(path) ? path : LegacyPath;
             }
 
@@ -120,7 +126,9 @@ public static class DeviceCacheStore
     {
         try
         {
-            if (File.Exists(FilePath)) File.Delete(FilePath);
+            var path = FilePath;
+            if (File.Exists(path)) File.Delete(path);
+            if (File.Exists(LegacyPath)) File.Delete(LegacyPath);
         }
         catch
         {

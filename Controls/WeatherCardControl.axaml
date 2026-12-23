@@ -37,7 +37,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.WeatherCardRoot:pointerover Border.WeatherHoverBar">
+        <Style Selector="Border.WeatherCardRoot:pointerover Border.WeatherHoverBar, Border.WeatherCardRoot.detail-always Border.WeatherHoverBar">
             <Setter Property="Opacity" Value="1" />
         </Style>
 
@@ -70,7 +70,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.WeatherCardRoot.compact:pointerover TextBlock.HourAxis">
+        <Style Selector="Border.WeatherCardRoot.compact:pointerover TextBlock.HourAxis, Border.WeatherCardRoot.compact.detail-always TextBlock.HourAxis">
             <Setter Property="Opacity" Value="1" />
         </Style>
 

@@ -110,6 +110,9 @@ public static partial class AiClient
             if (!response.IsSuccessStatusCode) return AiChatReply.Fail(DescribeError(response.StatusCode, text));
 
             using var doc = JsonDocument.Parse(text);
+            // 个别网关 HTTP 200 却回了 {"error":…}，当成功会把空内容当成正常回复
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out _))
+                return AiChatReply.Fail(AiApiError.DescribeBody(text));
             return new AiChatReply(true, ReadAnswer(doc.RootElement, protocol), null);
         }
         catch (OperationCanceledException)
@@ -151,11 +154,20 @@ public static partial class AiClient
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var reader = new StreamReader(stream, Encoding.UTF8);
+        var sawData = false;
+        var rawBody = new StringBuilder();
         while (true)
         {
             var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
             if (line is null) break;
-            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+            if (!line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                // 200 但回的是普通 JSON 错误（部分网关会这样）：没有 data 行时把原文攒起来，结束后统一识别
+                if (!sawData && line.Trim().Length > 0 && rawBody.Length < 8192)
+                    rawBody.AppendLine(line);
+                continue;
+            }
+            sawData = true;
 
             var data = line[5..].Trim();
             if (data.Length == 0) continue;
@@ -164,6 +176,8 @@ public static partial class AiClient
             var delta = ReadStreamDelta(data, protocol);
             if (delta.Length > 0) yield return delta;
         }
+        if (!sawData && rawBody.Length > 0)
+            throw new AiException(AiApiError.DescribeBody(rawBody.ToString()));
     }
 
     /// <summary>连通性测试：用屏幕上的配置发一句最小请求，回来只给「连没连上」和耗时，不展示模型原话。</summary>
@@ -314,16 +328,21 @@ public static partial class AiClient
         {
             using var doc = JsonDocument.Parse(data);
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return "";
 
             if (protocol == AiProtocols.Anthropic)
             {
                 var type = ReadText(root, "type");
-                if (type == "error") throw new AiException(ReadErrorMessage(root) is { Length: > 0 } msg ? msg : "服务端返回错误");
+                if (type == "error") throw new AiException(AiApiError.DescribeBody(data));
                 if (type != "content_block_delta") return "";
                 if (!root.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
                     return "";
                 return ReadText(delta, "text");
             }
+
+            // OpenAI 兼容的流里也可能塞一条 {"error":…}（额度用完、内容被拦等），别当空增量吞掉
+            if (root.TryGetProperty("error", out _))
+                throw new AiException(AiApiError.DescribeBody(data));
 
             if (!root.TryGetProperty("choices", out var choices)
                 || choices.ValueKind != JsonValueKind.Array
@@ -347,43 +366,9 @@ public static partial class AiClient
             ? value.GetString() ?? ""
             : "";
 
-    /// <summary>把服务端的错误体整理成一句能看懂的话，取不到就用状态码 + 截断的原文。</summary>
+    /// <summary>把服务端的错误体整理成一句能看懂的话：按各家的 code / type / message 识别具体原因，取不到才落到状态码。</summary>
     private static string DescribeError(System.Net.HttpStatusCode statusCode, string body)
-    {
-        var status = (int)statusCode;
-        var hint = status switch
-        {
-            401 or 403 => "密钥被拒绝，检查 API Key",
-            404 => "接口地址或模型不存在，检查是否选对了接口格式",
-            429 => "请求太频繁或额度用完了",
-            >= 500 => "服务端异常，稍后再试",
-            _ => "",
-        };
-
-        var message = ExtractErrorMessage(body);
-        if (string.IsNullOrWhiteSpace(message))
-            message = body.Length > 240 ? body[..240] : body;
-
-        var text = $"HTTP {status}";
-        if (hint.Length > 0) text += $" · {hint}";
-        if (!string.IsNullOrWhiteSpace(message)) text += $" · {message.Trim()}";
-        return text;
-    }
-
-    private static string ExtractErrorMessage(string body)
-    {
-        if (string.IsNullOrWhiteSpace(body)) return "";
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            return ReadErrorMessage(doc.RootElement);
-        }
-        catch (JsonException)
-        {
-            // 不是 JSON：调用方直接展示原文
-            return "";
-        }
-    }
+        => AiApiError.Describe((int)statusCode, body);
 
     /// <summary>OpenAI 与 Anthropic 的错误体都是 <c>{"error":{"message":…}}</c>，一套读法够用。</summary>
     private static string ReadErrorMessage(JsonElement root)

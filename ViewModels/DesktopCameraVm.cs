@@ -256,10 +256,22 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     protected override string DangerConfirmText => "确认关闭？";
 
-    public override string EmptyHint => "家里没有可查看的摄像头";
+    /// <summary>副卡钉着的 did 在当前候选池里找不到（别家摄像头且「监控显示所有家庭」没开，或设备已不在）。</summary>
+    public bool IsPinnedCameraMissing => !string.IsNullOrEmpty(Model.CameraDid) && _camera == null;
+
+    public override string EmptyHint => IsPinnedCameraMissing
+        ? (Main.CameraWallAllHomes ? "找不到这台摄像头" : "这台摄像头不在当前家庭")
+        : "家里没有可查看的摄像头";
+
+    /// <summary>副卡钉的摄像头找不到：空态给一句提示和「换一台」，别悄悄顶成当前家庭的默认摄像头。</summary>
+    public bool ShowMissingCamera => IsEmpty && IsPinnedCameraMissing;
+
+    /// <summary>空态里能直接换台：候选池里至少有一台。</summary>
+    public bool CanPickMissingCamera => ShowMissingCamera && CameraPicks.Count > 0;
 
     /// <summary>首拉还没结束、摄像头还没认出来：这段是「还没数据」，不是「家里没摄像头」。</summary>
-    public bool IsLoading => _camera == null && Main.SyncPending;
+    public bool IsLoading => _camera == null && (Main.SyncPending ||
+        (IsPinnedCameraMissing && Main.CameraWallAllHomes && Main.IsLoadingAllHomesSources));
 
     public override bool IsEmpty => !IsLoading && _camera == null;
 
@@ -1494,17 +1506,13 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// <summary>
     /// 这块卡看哪台：钉了 did 就只看那台（多块监控卡各看各的）；
     /// 没钉（主监控卡）就跟随「设置 → 桌面组件」里选中的那台。
-    /// 钉住的那台暂时不在了（换家庭 / 设备被删）先回落到设置那台，等它回来再自动切回去。
+    /// 钉住的那台当前找不到（别家摄像头且「监控显示所有家庭」没开 / 设备被删）留空，
+    /// 空态提示并给「换一台」，不静默顶成当前家庭的默认摄像头；等它重新出现再自动接回。
     /// </summary>
     private MijiaDevice? ResolveCamera()
     {
         var did = Model.CameraDid;
-        if (!string.IsNullOrEmpty(did))
-        {
-            var pinned = Main.CameraByDid(did);
-            if (pinned != null) return pinned;
-        }
-        return Main.DesktopCamera;
+        return !string.IsNullOrEmpty(did) ? Main.CameraByDid(did) : Main.DesktopCamera;
     }
 
     /// <summary>
@@ -1541,6 +1549,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
         OnPropertyChanged(nameof(ShowCameraPicker));
         OnPropertyChanged(nameof(CameraPickTip));
+        OnPropertyChanged(nameof(CanPickMissingCamera));
     }
 
     /// <summary>
@@ -1582,6 +1591,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         {
             // 设备本体没换，候选列表仍可能刚增删过（新加 / 移除摄像头）
             ReloadCameraPicks();
+            NotifyEmptyState();
             return;
         }
 
@@ -1639,9 +1649,24 @@ public partial class DesktopCameraVm : DesktopZoneVm
         }
         else if (e.PropertyName == nameof(MainViewModel.SyncPending))
         {
-            OnPropertyChanged(nameof(IsLoading));
-            OnPropertyChanged(nameof(IsEmpty));
-            OnPropertyChanged(nameof(ShowCornerMenu));
+            NotifyEmptyState();
+        }
+        else if (e.PropertyName == nameof(MainViewModel.IsLoadingAllHomesSources))
+        {
+            NotifyEmptyState();
+        }
+    }
+
+    /// <summary>加载 / 空态 / 找不到钉住的摄像头这几面一起通知，调用方不用逐个记。</summary>
+    private void NotifyEmptyState()
+    {
+        foreach (var name in new[]
+                 {
+                     nameof(IsLoading), nameof(IsEmpty), nameof(EmptyHint), nameof(ShowCornerMenu),
+                     nameof(IsPinnedCameraMissing), nameof(ShowMissingCamera), nameof(CanPickMissingCamera)
+                 })
+        {
+            OnPropertyChanged(name);
         }
     }
 
@@ -1679,7 +1704,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
         foreach (var name in new[]
                  {
                      nameof(Camera), nameof(ShowControls), nameof(IsLoading), nameof(IsEmpty),
-                     nameof(ShowCornerMenu), nameof(CameraName), nameof(CameraRoom), nameof(CameraMeta),
+                     nameof(EmptyHint), nameof(ShowCornerMenu), nameof(IsPinnedCameraMissing),
+                     nameof(ShowMissingCamera), nameof(CanPickMissingCamera),
+                     nameof(CameraName), nameof(CameraRoom), nameof(CameraMeta),
                      nameof(IsOnline), nameof(IsBatteryCamera), nameof(ShowPowerWarn), nameof(PowerWarnText),
                      nameof(CanToggleSound), nameof(CanTogglePtz), nameof(SoundLabel), nameof(SoundTip),
                      nameof(ShowLensSwitch), nameof(CanToggleLens), nameof(ShowLensToggle),

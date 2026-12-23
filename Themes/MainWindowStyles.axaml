@@ -945,7 +945,7 @@
                 </ControlTemplate>
             </Setter>
         </Style>
-        <Style Selector="Border.TrendCard:pointerover Button.TrendDetailBtn, Border.TrendCard.pick-open Button.TrendDetailBtn">
+        <Style Selector="Border.TrendCard:pointerover Button.TrendDetailBtn, Border.TrendCard.pick-open Button.TrendDetailBtn, StackPanel.detail-always Border.TrendCard Button.TrendDetailBtn">
             <Setter Property="Opacity" Value="1" />
             <Setter Property="IsHitTestVisible" Value="True" />
         </Style>
@@ -962,7 +962,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.TrendCard:pointerover TextBlock.GridBalanceHint">
+        <Style Selector="Border.TrendCard:pointerover TextBlock.GridBalanceHint, StackPanel.detail-always Border.TrendCard TextBlock.GridBalanceHint">
             <Setter Property="Opacity" Value="1" />
         </Style>
         <!-- 用电卡标题旁的倍率入口：和「查看详情」同一套——平时完全收起，指针压到卡片才浮现，
@@ -1014,7 +1014,7 @@
                 </ControlTemplate>
             </Setter>
         </Style>
-        <Style Selector="Border.TrendCard:pointerover Button.TrendHoverBtn, Border.TrendCard.pick-open Button.TrendHoverBtn">
+        <Style Selector="Border.TrendCard:pointerover Button.TrendHoverBtn, Border.TrendCard.pick-open Button.TrendHoverBtn, StackPanel.detail-always Border.TrendCard Button.TrendHoverBtn">
             <Setter Property="Opacity" Value="1" />
             <Setter Property="IsHitTestVisible" Value="True" />
         </Style>
@@ -1079,7 +1079,7 @@
         <Style Selector="Button.TrendPreviewTag:pointerover">
             <Setter Property="Opacity" Value="1" />
         </Style>
-        <Style Selector="Border.TrendCard:pointerover Button.TrendPreviewTag">
+        <Style Selector="Border.TrendCard:pointerover Button.TrendPreviewTag, StackPanel.detail-always Border.TrendCard Button.TrendPreviewTag">
             <Setter Property="Opacity" Value="1" />
             <Setter Property="IsHitTestVisible" Value="True" />
         </Style>
@@ -1125,7 +1125,7 @@
             </Setter>
         </Style>
         <!-- 指针压在卡片上、或卡上的下拉正展开时，两行小字才一起浮出来 -->
-        <Style Selector="Border.TrendCard:pointerover TextBlock.TrendNote, Border.TrendCard:pointerover TextBlock.TrendFoot, Border.TrendCard.pick-open TextBlock.TrendNote, Border.TrendCard.pick-open TextBlock.TrendFoot">
+        <Style Selector="Border.TrendCard:pointerover TextBlock.TrendNote, Border.TrendCard:pointerover TextBlock.TrendFoot, Border.TrendCard.pick-open TextBlock.TrendNote, Border.TrendCard.pick-open TextBlock.TrendFoot, StackPanel.detail-always Border.TrendCard TextBlock.TrendNote, StackPanel.detail-always Border.TrendCard TextBlock.TrendFoot">
             <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="TextBlock.TrendFootVal">

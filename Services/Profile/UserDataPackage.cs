@@ -88,6 +88,7 @@ public static class UserDataPackage
             "switchSplit", "cardMetrics", "trendSources", "trendCards", "trendCardOrder", "utilitySelectedAccountId", "dataBoardHidden",
             "dataBoardAllHomes", "cameraWallAllHomes", "dataBoardRefreshMinutes", "trendPreviewNoticeSeen", "pollIntervalSeconds",
             "backgroundPollIntervalSeconds", "closeToTray", "showTrayQuick", "trayQuickTwoColumn",
+            "trayLeftClickAction", "trayLeftDoubleClickAction", "trayRightClickAction",
         },
         [UserDataCategory.Desktop] = new[]
         {
@@ -132,7 +133,11 @@ public static class UserDataPackage
 
     private static string AppSettingsPath => Path.Combine(AppPaths.ConfigDir, "app.json");
 
-    private static string DesktopPath => Path.Combine(AppPaths.ConfigDir, "desktop.json");
+    private static string DesktopPath => DesktopGroupStore.CurrentPath;
+
+    private static string TimerPath => TimerStore.CurrentPath;
+
+    private static string HotkeyPath => HotkeyStore.CurrentPath;
 
     private static string IconDir => Path.Combine(AppPaths.Dir, "icons", "custom");
 
@@ -149,15 +154,19 @@ public static class UserDataPackage
         AddFile(entries, "profile/theme.json", Path.Combine(AppPaths.ConfigDir, "theme.json"));
         AddFile(entries, "profile/iconstyle.json", Path.Combine(AppPaths.ConfigDir, "iconstyle.json"));
         AddFile(entries, "profile/tray-quick.json", Path.Combine(AppPaths.ConfigDir, "tray-quick.json"));
-        AddFile(entries, "profile/timers.json", Path.Combine(AppPaths.ConfigDir, "timers.json"));
-        AddFile(entries, "profile/hotkeys.json", Path.Combine(AppPaths.ConfigDir, "hotkeys.json"));
+        AddFile(entries, "profile/timers.json", TimerPath);
+        AddFile(entries, "profile/hotkeys.json", HotkeyPath);
         AddFile(entries, "profile/weather-city.json", Path.Combine(AppPaths.ConfigDir, "weather-city.json"));
-        AddFile(entries, FloorPlanEntry, FloorPlanDocument.DefaultPath);
-        AddFloorPlans(entries);
+        if (UserDataCategoryInfo.IsAvailable(UserDataCategory.FloorPlan))
+        {
+            AddFile(entries, FloorPlanEntry, FloorPlanDocument.DefaultPath);
+            AddFloorPlans(entries);
+        }
         AddFile(entries, "profile/energy-keys.json", Path.Combine(AppPaths.DataDir, "energy-keys.json"));
         AddFile(entries, "profile/energy-scale.json", Path.Combine(AppPaths.DataDir, "energy-scale.json"));
         // 水电燃气：只带账户与手动账单（utilities.json）；登录态 utility-sessions.json 与快照缓存不进包
-        AddFile(entries, "profile/utilities.json", Path.Combine(AppPaths.DataDir, "utilities.json"));
+        if (UserDataCategoryInfo.IsAvailable(UserDataCategory.Utilities))
+            AddFile(entries, "profile/utilities.json", Path.Combine(AppPaths.DataDir, "utilities.json"));
 
         if (Directory.Exists(IconDir))
         {
@@ -202,7 +211,7 @@ public static class UserDataPackage
             Platform = PlatformInfo.IsMacOS ? "macOS" : "Windows",
             Machine = Environment.MachineName,
             ExportedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
-            Categories = UserDataCategoryInfo.All.Select(i => i.Key).ToList(),
+            Categories = UserDataCategoryInfo.Available.Select(i => i.Key).ToList(),
             FileCount = entries.Count + 1,
         };
         entries["manifest.json"] = Utf8(JsonSerializer.Serialize(manifest, JsonWrite));
@@ -218,7 +227,7 @@ public static class UserDataPackage
             entryStream.Write(bytes, 0, bytes.Length);
         }
 
-        return UserDataCategoryInfo.All.Select(i => i.Category).ToList();
+        return UserDataCategoryInfo.Available.Select(i => i.Category).ToList();
     }
 
     /// <summary>读备份包的清单与可选类别，不改动任何本机文件。</summary>
@@ -229,7 +238,7 @@ public static class UserDataPackage
         var manifest = ReadManifest(archive);
 
         var keys = new HashSet<string>(manifest.Categories, StringComparer.Ordinal);
-        var categories = UserDataCategoryInfo.All
+        var categories = UserDataCategoryInfo.Available
             .Where(i => keys.Count == 0 || keys.Contains(i.Key))
             .Select(i => i.Category)
             .ToList();
@@ -250,6 +259,8 @@ public static class UserDataPackage
     public static UserDataImportResult Import(string zipPath, IEnumerable<UserDataCategory> categories)
     {
         var selected = new HashSet<UserDataCategory>(categories);
+        // 开发模式关闭时，即使旧弹窗还勾着 3D 户型 / 水电燃气也不导入这些开发功能数据
+        selected.RemoveWhere(category => !UserDataCategoryInfo.IsAvailable(category));
         if (selected.Count == 0) throw new InvalidOperationException("至少选择一个类别");
 
         using var archive = ZipFile.OpenRead(zipPath);
@@ -317,9 +328,9 @@ public static class UserDataPackage
         files += MergeIfSelected(archive, selected, UserDataCategory.Ordering,
             "profile/tray-quick.json", Path.Combine(AppPaths.ConfigDir, "tray-quick.json"), MergeTrayQuick, Backup);
         files += MergeIfSelected(archive, selected, UserDataCategory.Timers,
-            "profile/timers.json", Path.Combine(AppPaths.ConfigDir, "timers.json"), MergeTimers, Backup);
+            "profile/timers.json", TimerPath, MergeTimers, Backup);
         files += MergeIfSelected(archive, selected, UserDataCategory.Timers,
-            "profile/hotkeys.json", Path.Combine(AppPaths.ConfigDir, "hotkeys.json"), MergeHotkeys, Backup);
+            "profile/hotkeys.json", HotkeyPath, MergeHotkeys, Backup);
         files += MergeIfSelected(archive, selected, UserDataCategory.Calibration,
             "profile/energy-keys.json", Path.Combine(AppPaths.DataDir, "energy-keys.json"),
             (local, incoming) =>

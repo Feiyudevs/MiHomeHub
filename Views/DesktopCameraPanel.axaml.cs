@@ -132,6 +132,13 @@ public partial class DesktopCameraPanel : UserControl
         DesktopHost.OpenCameraPicker(vm, ScreenRect(anchor));
     }
 
+    /// <summary>空态里钉住的摄像头找不到：无论候选几台都直接开换摄像头浮层。</summary>
+    private void OnChangeCameraClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not DesktopCameraVm vm || sender is not Control anchor) return;
+        DesktopHost.OpenCameraPicker(vm, ScreenRect(anchor));
+    }
+
     /// <summary>
     /// 点放大键：和详情抽屉里那颗「放大」一样，给这台摄像头开一扇独立的实时画面窗
     /// （按设备去重，同一台已经开着就唤起它）。窗开起来后卡片自己让位，不停两张一样的画面。

@@ -161,6 +161,13 @@
     <!-- artifacts 是探针输出与反编译参考等临时产物目录（已 gitignore），里面的 cs / xaml 不参与主程序编译 -->
     <Compile Remove="artifacts\**" />
     <AvaloniaXaml Remove="artifacts\**" />
+    <!-- Sdk 是独立的插件 SDK 工程（ProjectReference 引用），源码不算主工程编译项 -->
+    <Compile Remove="Sdk\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 第三方品牌插件 SDK：独立程序集随主程序分发，插件运行期由自定义 AssemblyLoadContext 共享这份类型 -->
+    <ProjectReference Include="Sdk\MiHomeHub.Plugin.Sdk\MiHomeHub.Plugin.Sdk.csproj" />
   </ItemGroup>
 
   <ItemGroup>

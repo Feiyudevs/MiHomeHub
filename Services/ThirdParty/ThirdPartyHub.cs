@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
+using MiHomeHub.Services.Plugins;
 using MiHomeHub.Services.ThirdParty.Ai;
 using MiHomeHub.Services.ThirdParty.Gree;
 using MiHomeHub.Services.ThirdParty.Haier;
@@ -47,9 +48,12 @@ public sealed class ThirdPartyHub
     /// <summary>
     /// 局域网零配置发现的品牌：整个广播域里的设备都会回应，扫到的可能是别人家 / 隔壁房间的。
     /// 这些品牌必须用户确认「添加」或由已登录的账号档案自动认领（CloudOwned）才进设备列表。
+    /// 内置品牌固定这两家，社区插件按 manifest 的 confirmation 声明动态加入。
     /// </summary>
+    private static readonly string[] BuiltinConfirmationBrands = { "gree", "midea" };
+
     private static readonly HashSet<string> ConfirmationBrands =
-        new(StringComparer.OrdinalIgnoreCase) { "gree", "midea" };
+        new(BuiltinConfirmationBrands, StringComparer.OrdinalIgnoreCase);
 
     public static ThirdPartyHub Instance { get; } = new();
 
@@ -86,9 +90,14 @@ public sealed class ThirdPartyHub
         _providers.Add(new TuyaProvider());
         // 海尔：手机号 + 密码（或刷新令牌）走官方云，WebSocket 长连接下发，全品类先接空调
         _providers.Add(new HaierProvider());
+        // 社区品牌插件（plugins 目录）：加载失败只跳过自己，不影响内置品牌
+        LoadPlugins();
 
         // 缓存里读回来的设备先投影一遍：首页 / 第三方页首屏直接有卡，不用等局域网扫完
         _cachedDevices = ThirdPartyDeviceCache.Load();
+        // 美的设备按上次缓存地址备用：本次启动还没扫到它时，读取 / 控制按需单播补扫
+        foreach (var midea in _providers.OfType<MideaProvider>())
+            midea.SeedCachedDevices(_cachedDevices);
         if (_cachedDevices.Count > 0)
         {
             // 老缓存里的美的设备按当前型号码表重新识别一遍：新版本补了品类后不用等重新扫描才变过来
@@ -716,18 +725,28 @@ public sealed class ThirdPartyHub
     /// 没有对应能力时抛 <see cref="NotSupportedException"/>，调用方应当明确报错，
     /// 而不是静默成功（调研红线：协议能力变化不能被「设备离线」掩盖）。
     /// </summary>
-    public Task WriteAsync(string did, int siid, int piid, object? value, CancellationToken ct)
+    public async Task WriteAsync(string did, int siid, int piid, object? value, CancellationToken ct)
     {
         var provider = ProviderFor(did)
             ?? throw new NotSupportedException($"没有可处理 {did} 的第三方客户端");
+        // 美的：先确保设备表里有这台（缓存里恢复的设备 / 刚换 IP / 刚醒来自动补扫一次），
+        // 否则后面的净饮 / 空调分支会被判成不支持
+        if (provider is MideaProvider mideaPending)
+            await mideaPending.EnsureDiscoveredAsync(did, ct);
         // 按键位表读写的品牌（涂鸦）：siid/piid 本身就是它自己的绑定，不再翻成固定动作
         if (provider is IThirdPartyMiotBridge bridge)
-            return bridge.WritePropAsync(DeviceIdOf(did, provider.DidPrefix), siid, piid, value, ct);
+        {
+            await bridge.WritePropAsync(DeviceIdOf(did, provider.DidPrefix), siid, piid, value, ct);
+            return;
+        }
         // 美的净饮设备（0xED）：开关 / 童锁 / 冲洗 / 加热 / 保温 / 目标温度按本地规格的键位翻成 ED 命令
         if (provider is MideaProvider midea && midea.IsWaterPurifier(did)
             && MideaWaterSpec.TryMapWrite(siid, piid, out var waterKind))
-            return midea.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
+        {
+            await midea.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
                 new ThirdPartyCommand(waterKind, ToDouble(value)), ct);
+            return;
+        }
 
         var kind = (siid, piid) switch
         {
@@ -760,7 +779,7 @@ public sealed class ThirdPartyHub
         };
         if (kind == null)
             throw new NotSupportedException($"第三方设备暂不支持下发 siid={siid} piid={piid}");
-        return provider.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
+        await provider.WriteAsync(DeviceIdOf(did, provider.DidPrefix),
             new ThirdPartyCommand(kind.Value, ToDouble(value)), ct);
     }
 

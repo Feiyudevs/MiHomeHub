@@ -11,6 +11,7 @@ using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.DeviceState;
+using MiHomeHub.Services.ThirdParty;
 using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
@@ -27,6 +28,12 @@ public partial class MainViewModel : ObservableObject
     private const string EmptyKeyText = "未设置";
 
     private readonly List<HotkeyBinding> _hotkeyBindings = new();
+
+    /// <summary>
+    /// 退出登录时上个账号还按在手上的设备 / 场景快捷键：界面和数据都不再显示它们，
+    /// 但组合键继续占着监听，按下去只提示「没有设备」，不会静默没反应；下次登录换成新账号的绑定。
+    /// </summary>
+    private readonly List<HotkeyBinding> _ghostHotkeyBindings = new();
     private HotkeyCombo _hotkeyDraftCombo = default;
 
     /// <summary>编辑的是哪条绑定：null = 新建；非空 = 更新这条。</summary>
@@ -82,8 +89,8 @@ public partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private bool _hasHotkeys;
 
-    /// <summary>列表标题 / 状态卡里的计数：只算真正录了组合键的，内置空卡不计入。</summary>
-    public string HotkeyCountText => $"{_hotkeyBindings.Count(b => b.VirtualKey > 0)} 个组合键";
+    /// <summary>列表标题 / 状态卡里的计数：只算真正录了组合键且当前可见的，内置空卡与开发功能卡不计入。</summary>
+    public string HotkeyCountText => $"{_hotkeyBindings.Count(b => b.VirtualKey > 0 && IsHotkeyBindingVisible(b))} 个组合键";
 
     public bool HasCustomHotkeys => CustomHotkeyItems.Count > 0;
 
@@ -127,17 +134,74 @@ public partial class MainViewModel : ObservableObject
         _hotkeyLoading = true;
         HotkeysEnabled = data.Enabled;
         _hotkeyLoading = false;
+        // 旧落盘内置卡改名后就地落盘，避免配置文件里一直留着旧名字
+        HotkeyStore.Save(HotkeysEnabled, _hotkeyBindings.Where(b => b.VirtualKey > 0));
 
         GlobalHotkeyService.Triggered += OnHotkeyTriggered;
+        GlobalHotkeyService.Released += OnHotkeyReleased;
         GlobalHotkeyService.Captured += OnHotkeyCaptured;
         GlobalHotkeyService.CaptureProgress += OnHotkeyCaptureProgress;
         GlobalHotkeyService.CaptureCancelled += OnHotkeyCaptureCancelled;
-        GlobalHotkeyService.Initialize(data.Enabled, _hotkeyBindings);
+        GlobalHotkeyService.Initialize(data.Enabled, _hotkeyBindings.Where(IsHotkeyBindingVisible).ToList());
 
         // 键盘钩子推迟到界面空闲才装（否则启动那几秒整机按键都要先等本进程 UI 线程）。
         // 这里不改 HotkeyHookAvailable：装完由 SyncHotkeyHookState 按真实结果校准。
         DesktopLog.Write($"hotkeys loaded → {_hotkeyBindings.Count} binding(s), enabled={data.Enabled}");
         RebuildHotkeyItems();
+    }
+
+    /// <summary>切号 / 退出：换成当前账号的快捷键表；未登录时只留系统内置卡，上个账号的设备绑定转为幽灵占位。</summary>
+    private void ReloadHotkeysForAccount()
+    {
+        if (AccountScopedData.HasAccount)
+        {
+            // 换账号后旧账号的幽灵绑定不再保留，避免按到上一个账号的组合键
+            _ghostHotkeyBindings.Clear();
+        }
+        else
+        {
+            // 退出登录：把刚清掉的设备 / 场景绑定记下来，继续占着组合键，按了提示「没有设备」
+            foreach (var binding in _hotkeyBindings)
+            {
+                if (binding.VirtualKey <= 0 || !binding.Enabled) continue;
+                if (!binding.Steps.Any(s => s.Type != HotkeyTargetType.System)) continue;
+                if (_ghostHotkeyBindings.Any(g =>
+                        g.VirtualKey == binding.VirtualKey && (HotkeyModifier)g.Modifiers == (HotkeyModifier)binding.Modifiers)) continue;
+                _ghostHotkeyBindings.Add(binding);
+            }
+        }
+
+        _hotkeyBindings.Clear();
+        var data = HotkeyStore.Load();
+        _hotkeyBindings.AddRange(data.Items);
+        EnsureBuiltinHotkeyCards();
+
+        _hotkeyLoading = true;
+        HotkeysEnabled = data.Enabled;
+        _hotkeyLoading = false;
+
+        IsHotkeyEditorOpen = false;
+        GlobalHotkeyService.SetBindings(HotkeysEnabled, LiveHotkeyBindings());
+        SyncHotkeyHookState();
+        RebuildHotkeyItems();
+        RefreshVoiceHotkeyHint();
+        HotkeyStore.Save(HotkeysEnabled, _hotkeyBindings.Where(b => b.VirtualKey > 0));
+        OnPropertyChanged(nameof(HotkeyCountText));
+        OnPropertyChanged(nameof(HasHotkeys));
+    }
+
+    /// <summary>交给钩子的绑定：当前账号可见的绑定 + 未登录时占位的旧设备绑定（同组合键去重）。</summary>
+    private List<HotkeyBinding> LiveHotkeyBindings()
+    {
+        var live = _hotkeyBindings.Where(IsHotkeyBindingVisible).ToList();
+        if (AccountScopedData.HasAccount) return live;
+        foreach (var ghost in _ghostHotkeyBindings)
+        {
+            if (!IsHotkeyBindingVisible(ghost)) continue;
+            if (live.Any(b => b.VirtualKey == ghost.VirtualKey && (HotkeyModifier)b.Modifiers == (HotkeyModifier)ghost.Modifiers)) continue;
+            live.Add(ghost);
+        }
+        return live;
     }
 
     /// <summary>
@@ -148,11 +212,25 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     private void EnsureBuiltinHotkeyCards()
     {
-        foreach (var entry in HotkeySystemEntries.All)
+        foreach (var entry in HotkeySystemEntries.Available)
         {
             var exists = _hotkeyBindings.Any(b =>
                 b.Steps.Any(s => s.Type == HotkeyTargetType.System && s.Id == entry.Id));
-            if (exists) continue;
+            if (exists)
+            {
+                // 内置入口改过名（旧落盘卡片还带着旧标题）：同步成当前名字，免得列表里一直显示旧称
+                if (entry.Id == HotkeySystemEntries.VoiceInput
+                    && _hotkeyBindings.FirstOrDefault(b => b.Id == BuiltinHotkeyId(entry.Id)) is { } stale)
+                {
+                    if (stale.Title == "语音输入法") stale.Title = entry.Name;
+                    foreach (var step in stale.Steps)
+                    {
+                        if (step.Type == HotkeyTargetType.System && step.Id == entry.Id && step.Name == "语音输入法")
+                            step.Name = entry.Name;
+                    }
+                }
+                continue;
+            }
 
             var comboFree = entry.DefaultVirtualKey > 0
                 && !_hotkeyBindings.Any(b => b.VirtualKey == entry.DefaultVirtualKey
@@ -348,7 +426,7 @@ public partial class MainViewModel : ObservableObject
             candidateKeys.Add(StepKey(HotkeyTargetType.Device, d.CardKey));
         foreach (var s in SceneItems)
             candidateKeys.Add(StepKey(HotkeyTargetType.Scene, s.Scene.SceneId));
-        foreach (var e in HotkeySystemEntries.All)
+        foreach (var e in HotkeySystemEntries.Available)
             candidateKeys.Add(StepKey(HotkeyTargetType.System, e.Id));
 
         var carried = HotkeyDraftSteps
@@ -549,7 +627,7 @@ public partial class MainViewModel : ObservableObject
         {
             _hotkeyDraftCombo = default;
             HotkeyDraftKeyText = EmptyKeyText;
-            ShowHint($"{text} 是单键，会拦截正常输入：请加 {HotkeyKeyMap.ModifierName(HotkeyModifier.Ctrl)} / {HotkeyKeyMap.ModifierName(HotkeyModifier.Alt)} / {HotkeyKeyMap.ModifierName(HotkeyModifier.Shift)} / {HotkeyKeyMap.ModifierName(HotkeyModifier.Win)}，或改用 F1–F24", true);
+            ShowHint($"{text} 是单键，会拦截正常输入：请加 {HotkeyKeyMap.ModifierName(HotkeyModifier.Ctrl)} / {HotkeyKeyMap.ModifierName(HotkeyModifier.Alt)} / {HotkeyKeyMap.ModifierName(HotkeyModifier.Shift)} / {HotkeyKeyMap.ModifierName(HotkeyModifier.Win)}，或改用 F1–F24 / Fn", true);
             return;
         }
 
@@ -683,14 +761,36 @@ public partial class MainViewModel : ObservableObject
     /// <summary>改完绑定要同步给钩子：它在启动时拷了一份快照，不重新下发的话新增/删除不会生效。</summary>
     private void PersistHotkeys()
     {
-        GlobalHotkeyService.SetBindings(HotkeysEnabled, _hotkeyBindings);
+        GlobalHotkeyService.SetBindings(HotkeysEnabled, LiveHotkeyBindings());
         // 还没录组合键的内置卡片不落盘：它们每次启动自动补回，避免把空键写成脏数据
         HotkeyStore.Save(HotkeysEnabled, _hotkeyBindings.Where(b => b.VirtualKey > 0));
 
         // 下发完立刻按真实状态刷新界面：否则「保存成功」之后状态点还停在旧值，
         // 看起来就是「配好了却显示未监听」。
         SyncHotkeyHookState();
+        RefreshVoiceHotkeyHint();
     }
+
+    /// <summary>把「语音输入法」当前的组合键同步给小爱管家：输入框气泡与麦克风悬停提示据此标出快捷键。</summary>
+    private void RefreshVoiceHotkeyHint()
+    {
+        var hint = "";
+        if (DeveloperFeatures.Visible && HotkeysEnabled)
+        {
+            var binding = _hotkeyBindings.FirstOrDefault(b =>
+                b.Enabled && b.VirtualKey > 0 && IsHotkeyBindingVisible(b) && IsVoiceInputBinding(b));
+            if (binding is not null)
+                hint = HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey);
+        }
+        AiChat.SetVoiceHotkeyHint(hint);
+        SetVoiceDictationHotkeyHint(hint);
+    }
+
+    /// <summary>只有「语音输入法」这一步的绑定：按下即开始收音，松开按按住时长 / 原先是否在听决定收尾。</summary>
+    private static bool IsVoiceInputBinding(HotkeyBinding binding)
+        => binding.Steps.Count == 1
+           && binding.Steps[0].Type == HotkeyTargetType.System
+           && binding.Steps[0].Id == HotkeySystemEntries.VoiceInput;
 
     private void ShowHint(string message, bool isError)
     {
@@ -724,6 +824,8 @@ public partial class MainViewModel : ObservableObject
         BuiltinHotkeyItems.Clear();
         foreach (var b in _hotkeyBindings)
         {
+            // 开发模式关闭时，带小爱管家 / 第三方设备的绑定连同列表卡片一起藏掉，不占计数也不响应
+            if (!IsHotkeyBindingVisible(b)) continue;
             var item = new HotkeyItemVm { Binding = b };
             ApplyHotkeyItem(item);
             HotkeyItems.Add(item);
@@ -732,6 +834,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         SignalHotkeyCountChanged();
+        RefreshVoiceHotkeyHint();
     }
 
     /// <summary>
@@ -827,7 +930,7 @@ public partial class MainViewModel : ObservableObject
             case HotkeyTargetType.Scene:
                 return "执行 · 手动场景";
             case HotkeyTargetType.System:
-                return "内置系统入口";
+                return step.Id == HotkeySystemEntries.VoiceInput ? "短按开关，长按说话" : "内置系统入口";
             default:
             {
                 var scene = _scenes.FirstOrDefault(s => s.SceneId == step.Id);
@@ -836,6 +939,23 @@ public partial class MainViewModel : ObservableObject
             }
         }
     }
+
+    /// <summary>一步控制是不是属于开发模式专属功能：关闭时小爱管家入口与第三方设备都不能留入口。</summary>
+    private static bool IsDeveloperHiddenHotkeyStep(HotkeyStep step)
+    {
+        if (DeveloperFeatures.Visible) return false;
+        if (step.Type == HotkeyTargetType.System) return !HotkeySystemEntries.IsAvailable(step.Id);
+        if (step.Type == HotkeyTargetType.Device)
+        {
+            var did = MijiaDevice.TryParseChannelKey(step.Id, out var parentDid, out _) ? parentDid : step.Id;
+            return ThirdPartyHub.Instance.Handles(did);
+        }
+        return false;
+    }
+
+    /// <summary>含有开发模式专属步骤的绑定：开发模式关闭时整条隐藏、不注册、不响应。</summary>
+    private static bool IsHotkeyBindingVisible(HotkeyBinding binding)
+        => !binding.Steps.Any(IsDeveloperHiddenHotkeyStep);
 
     /// <summary>
     /// 按卡片标识找设备实例：「did#siid」先认按键卡缓存，按键独立关着时退回父设备；
@@ -854,6 +974,53 @@ public partial class MainViewModel : ObservableObject
 
     private void OnHotkeyTriggered(HotkeyBinding binding) => _ = ExecuteHotkeyAsync(binding);
 
+    // 长按判定的分界：松手时按住时长不到这个数算短按，语音输入法按「切换开关」处理
+    private const int VoiceHotkeyHoldMs = 350;
+    private long _voiceHotkeyDownAt;
+    private bool _voiceHotkeyWasDictating;
+    private bool _voiceHotkeyTargetPanel;
+
+    private void OnHotkeyReleased(HotkeyBinding binding)
+    {
+        if (PrivacyLock.IsLocked || !IsHotkeyBindingVisible(binding)) return;
+        if (!IsVoiceInputBinding(binding) || _voiceHotkeyDownAt == 0) return;
+
+        var held = Environment.TickCount64 - _voiceHotkeyDownAt;
+        _voiceHotkeyDownAt = 0;
+        var wasDictating = _voiceHotkeyWasDictating;
+        _voiceHotkeyWasDictating = false;
+        var panel = _voiceHotkeyTargetPanel;
+
+        // 短按 = 切换开关（按下时已开听，松手接着听，下一次短按才关）；
+        // 长按 = 按住说话，到阈值后松手就结束；按下前本来就在听的，一松手就关掉
+        var stop = wasDictating || held >= VoiceHotkeyHoldMs;
+        DesktopLog.Write($"voice hotkey up held={held}ms wasDictating={wasDictating} panel={panel} stop={stop}");
+        if (!stop) return;
+        if (panel) _ = StopVoiceDictationAsync();
+        else AiChat.EndHotkeyDictation();
+    }
+
+    /// <summary>语音输入法快捷键按下：小爱同学面板开着时开它的语音输入，别处一律拉起小爱管家；按下前已在听时只等松手收尾。</summary>
+    private void HandleVoiceInputKeyDown()
+    {
+        if (!DeveloperEntriesVisible) return;
+        var panelOpen = IsVoiceOpen || IsVoicePopupOpen;
+        _voiceHotkeyDownAt = Environment.TickCount64;
+        _voiceHotkeyTargetPanel = panelOpen;
+        _voiceHotkeyWasDictating = panelOpen ? _voiceDictation is not null : AiChat.IsDictating;
+        DesktopLog.Write($"voice hotkey down wasDictating={_voiceHotkeyWasDictating} panel={panelOpen}");
+        if (_voiceHotkeyWasDictating) return;
+
+        if (panelOpen)
+        {
+            _ = StartVoiceDictationAsync();
+            return;
+        }
+
+        OpenAiChat();
+        AiChat.BeginHotkeyDictation();
+    }
+
     /// <summary>
     /// 按绑定里的步骤顺序逐条下发：设备立刻改本地态再走 <see cref="ToggleDeviceAsync"/>，
     /// 场景走 RunSceneAsync，自动化走 SetSceneEnabledAsync；结束时汇总成一行动作反馈。
@@ -866,6 +1033,14 @@ public partial class MainViewModel : ObservableObject
             PrivacyLock.ShowPrompt();
             return;
         }
+        if (!IsHotkeyBindingVisible(binding)) return;
+
+        // 语音输入法要区分按下 / 松开：不走后面逐条下发的流程，也不弹快捷键提示气泡
+        if (IsVoiceInputBinding(binding))
+        {
+            HandleVoiceInputKeyDown();
+            return;
+        }
 
         var combo = HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey);
         var hotkeyName = string.IsNullOrWhiteSpace(binding.Title) ? StepsLabel(binding.Steps) : binding.Title;
@@ -874,12 +1049,12 @@ public partial class MainViewModel : ObservableObject
         if (_client == null || !IsLoggedIn)
         {
             // 内置系统入口（主界面 / 托盘 / 大屏 / 小爱同学 / 小爱管家）不依赖米家登录态：
-            // 整条绑定全是系统入口时照样执行，只有设备 / 场景才需要登录。
-            if (binding.Steps.All(s => s.Type != HotkeyTargetType.System))
+            // 整条绑定全是系统入口时照样执行；带设备 / 场景 / 自动化的绑定统一提示没有设备。
+            if (binding.Steps.Any(s => s.Type != HotkeyTargetType.System))
             {
-                Log($"快捷键 {combo} 未执行：尚未登录米家");
-                SetLast($"{combo} 未执行：尚未登录");
-                HotkeyToast.Show($"{combo} · {hotkeyName}", "未执行：尚未登录米家", HotkeyToastKind.Failed);
+                Log($"快捷键 {combo} 没有设备（未登录米家）");
+                SetLast($"{combo} · 没有设备");
+                HotkeyToast.Show($"{combo} · {hotkeyName}", "没有设备", HotkeyToastKind.Failed);
                 return;
             }
         }

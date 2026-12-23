@@ -63,6 +63,7 @@
         <ctl:WeatherCardControl Forecast="{Binding Main.WeatherForecast}"
                                 CityName="{Binding Main.WeatherCity}"
                                 UpdatedText="{Binding Main.WeatherCardUpdatedText}"
+                                DetailsAlways="{Binding Main.CardDetailsAlways}"
                                 ChangeCityRequested="OnWeatherCardChangeCity" />
     </Border>
 

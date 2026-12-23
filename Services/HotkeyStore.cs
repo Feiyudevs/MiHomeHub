@@ -20,12 +20,23 @@ public sealed class HotkeyStoreData
 }
 
 /// <summary>
-/// 全局快捷键持久化在 %APPDATA%\Feiyu\MiHomeHub\hotkeys.json。
-/// 与 app.json 一样写盘出 UI 线程；带版本号，短时间连续改动只落最后一份，避免旧值覆盖新值。
+/// 全局快捷键按账号持久化在 data\accounts\&lt;uid&gt;\hotkeys.json；未登录时不读不写。
+/// 写盘仍在后台线程；退出登录前会中止未落盘的旧快照，避免把已删除的账号文件又写回来。
 /// </summary>
 public static class HotkeyStore
 {
-    private static readonly string FilePath = Path.Combine(AppPaths.ConfigDir, "hotkeys.json");
+    private static readonly string LegacyPath = Path.Combine(AppPaths.ConfigDir, "hotkeys.json");
+
+    /// <summary>备份 / 导入用的当前实际路径：登录态取账号目录，未登录回落到旧路径（导入后再登录会被认领）。</summary>
+    public static string CurrentPath => AccountScopedData.HasAccount
+        ? ScopedPath()
+        : LegacyPath;
+
+    private static string ScopedPath()
+    {
+        AccountScopedData.ClaimLegacyFile(LegacyPath, "hotkeys.json");
+        return Path.Combine(AccountScopedData.Dir, "hotkeys.json");
+    }
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -38,10 +49,12 @@ public static class HotkeyStore
 
     public static HotkeyStoreData Load()
     {
+        if (!AccountScopedData.HasAccount) return new HotkeyStoreData();
         try
         {
-            if (!File.Exists(FilePath)) return new HotkeyStoreData();
-            var json = File.ReadAllText(FilePath);
+            var path = ScopedPath();
+            if (!File.Exists(path)) return new HotkeyStoreData();
+            var json = File.ReadAllText(path);
             var data = JsonSerializer.Deserialize<HotkeyStoreData>(json, Options);
             if (data == null) return new HotkeyStoreData();
             data.Items ??= new List<HotkeyBinding>();
@@ -59,6 +72,8 @@ public static class HotkeyStore
 
     public static void Save(bool enabled, IEnumerable<HotkeyBinding> items)
     {
+        if (!AccountScopedData.HasAccount) return;
+        var path = ScopedPath();
         var snapshot = new HotkeyStoreData { Enabled = enabled, Items = new List<HotkeyBinding>(items) };
         var payload = JsonSerializer.Serialize(snapshot, Options);
         var version = Interlocked.Increment(ref _pendingVersion);
@@ -71,7 +86,7 @@ public static class HotkeyStore
                 {
                     // 排队期间又改过一次：本次结果已过期，直接放弃，让后一次落盘
                     if (version != Volatile.Read(ref _pendingVersion)) return;
-                    JsonFile.WriteAllText(FilePath, payload);
+                    JsonFile.WriteAllText(path, payload);
                 }
             }
             catch
@@ -79,5 +94,18 @@ public static class HotkeyStore
                 // 写入失败不影响本次运行，下次改动会再写
             }
         });
+    }
+
+    /// <summary>
+    /// 退出登录删除账号目录前调用：让排队中的旧快照全部作废，并等正在写的那份落完，
+    /// 这样删完目录后不会又被一笔迟到的写入重建出来。
+    /// </summary>
+    public static void AbortPendingWrites()
+    {
+        Interlocked.Increment(ref _pendingVersion);
+        lock (IOLock)
+        {
+            // 等正在进行的写入退出
+        }
     }
 }

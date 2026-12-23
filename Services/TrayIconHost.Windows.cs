@@ -25,6 +25,7 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
 
     private const uint WM_MOUSEMOVE = 0x0200;
     private const uint WM_LBUTTONUP = 0x0202;
+    private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_RBUTTONUP = 0x0205;
 
     private const uint WM_BALLOONUSERCLICK = 0x0405;
@@ -48,7 +49,16 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
     private IntPtr _activeIcon;
     private bool _hasDot;
 
+    /// <summary>区分单击 / 双击时，单独响应单击的延时器（等系统双击间隔过去没等到双击）。</summary>
+    private readonly DispatcherTimer _singleClickTimer;
+    private long _pendingLeftQueued;
+    /// <summary>双击时系统还会补发一条 WM_LBUTTONUP，在这个时刻之前的那条要吞掉。</summary>
+    private long _swallowLeftUpUntil;
+
+    public Func<bool>? DeferLeftClick { get; set; }
+
     public event Action? LeftClicked;
+    public event Action? DoubleClicked;
     public event Action? RightClicked;
     /// <summary>用户点了气泡本体（不是托盘图标）。</summary>
     public event Action? BalloonClicked;
@@ -65,6 +75,16 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
         _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         _hook = OnWndProc;
         Win32Properties.AddWndProcHookCallback(owner, _hook);
+
+        _singleClickTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(Math.Max(150, GetDoubleClickTime()))
+        };
+        _singleClickTimer.Tick += (_, _) =>
+        {
+            _singleClickTimer.Stop();
+            Run("tray-left", _pendingLeftQueued, LeftClicked);
+        };
 
         // 直接用 exe 里嵌的图标，避免为了托盘再解一份资源
         ExtractIconEx(Environment.ProcessPath!, 0, out _icon, out var smallIcon, 1);
@@ -227,7 +247,8 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
             if (queued < 0) queued = 0;   // 两个计数器都是开机毫秒数，按 32 位相减防 49 天后翻负
             // 在 WndProc 里直接弹窗会重入消息循环，推迟到本轮消息处理完
             if (mouse == WM_MOUSEMOVE) Dispatcher.UIThread.Post(() => Run("tray-hover", queued, Hovered));
-            else if (mouse == WM_LBUTTONUP) Dispatcher.UIThread.Post(() => Run("tray-left", queued, LeftClicked));
+            else if (mouse == WM_LBUTTONUP) Dispatcher.UIThread.Post(() => HandleLeftUp(queued));
+            else if (mouse == WM_LBUTTONDBLCLK) Dispatcher.UIThread.Post(() => HandleLeftDoubleClick(queued));
             else if (mouse == WM_RBUTTONUP) Dispatcher.UIThread.Post(() => Run("tray-right", queued, RightClicked));
             else if (mouse == WM_BALLOONUSERCLICK) Dispatcher.UIThread.Post(() => Run("tray-balloon", queued, BalloonClicked));
             return IntPtr.Zero;
@@ -239,6 +260,37 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
         // 先让这条广播返回，再在 UI 线程上补图标。
         if (msg == _taskbarCreated) Dispatcher.UIThread.Post(AddIcon);
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 左键抬起：单击与双击行为一样时立刻响应；不一样时先等一个系统双击间隔，
+    /// 期间收到 WM_LBUTTONDBLCLK 就取消单击、改走双击。
+    /// </summary>
+    private void HandleLeftUp(long queued)
+    {
+        var now = Environment.TickCount64;
+        if (_swallowLeftUpUntil > now)
+        {
+            _swallowLeftUpUntil = 0;
+            return;
+        }
+        if (DeferLeftClick?.Invoke() != true)
+        {
+            Run("tray-left", queued, LeftClicked);
+            return;
+        }
+        _pendingLeftQueued = queued;
+        _singleClickTimer.Stop();
+        _singleClickTimer.Start();
+    }
+
+    private void HandleLeftDoubleClick(long queued)
+    {
+        if (DeferLeftClick?.Invoke() != true) return;
+        _singleClickTimer.Stop();
+        // 双击消息后面还会跟一条左键抬起，别把它当成又一次单击
+        _swallowLeftUpUntil = Environment.TickCount64 + 400;
+        Run("tray-dbl", queued, DoubleClicked);
     }
 
     /// <summary>
@@ -279,6 +331,7 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
 
     public void Dispose()
     {
+        _singleClickTimer.Stop();
         var data = CreateData();
         Shell_NotifyIcon(NIM_DELETE, ref data);
         Win32Properties.RemoveWndProcHookCallback(_owner, _hook);
@@ -364,6 +417,9 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
 
     [DllImport("user32.dll")]
     private static extern int GetMessageTime();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr icon);

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -84,6 +85,42 @@ public partial class AiSettingsVm : ObservableObject
 
     /// <summary>API Key 是否明文显示；小眼睛点一下切换。</summary>
     [ObservableProperty] private bool _showApiKey;
+
+    /// <summary>当前厂商的官网 API Key 获取页；本机或自定义认不出来时为空，界面隐藏这一行。</summary>
+    [ObservableProperty] private string _keyUrl = "";
+
+    public bool HasKeyUrl => KeyUrl.Length > 0;
+
+    public string KeyUrlText => HasKeyUrl ? $"获取密钥：{KeyUrl}" : "";
+
+    partial void OnKeyUrlChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasKeyUrl));
+        OnPropertyChanged(nameof(KeyUrlText));
+    }
+
+    [RelayCommand]
+    private void OpenKeyUrl()
+    {
+        if (string.IsNullOrWhiteSpace(KeyUrl)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(KeyUrl) { UseShellExecute = true });
+        }
+        catch
+        {
+            // 拉不起浏览器不影响配置，静默放过
+        }
+    }
+
+    /// <summary>按当前表单的厂商重新找一遍官网 API Key 获取页。</summary>
+    private void RefreshKeyUrl()
+    {
+        var preset = !IsCustomEditing && _loadedId.StartsWith("p:", StringComparison.Ordinal)
+            ? _loadedId[2..]
+            : AiPresets.Custom;
+        KeyUrl = AiPresets.KeyUrlFor(preset, BaseUrl);
+    }
 
     public char ApiKeyMask => ShowApiKey ? '\0' : '●';
 
@@ -232,7 +269,11 @@ public partial class AiSettingsVm : ObservableObject
     }
 
     partial void OnSelectedProtocolChanged(string value) => AutoSave();
-    partial void OnBaseUrlChanged(string value) => AutoSave();
+    partial void OnBaseUrlChanged(string value)
+    {
+        RefreshKeyUrl();
+        AutoSave();
+    }
     partial void OnApiKeyChanged(string value) => AutoSave();
     partial void OnCustomNameChanged(string value) => AutoSave();
 
@@ -391,6 +432,7 @@ public partial class AiSettingsVm : ObservableObject
         BaseUrl = provider.BaseUrl;
         ApiKey = provider.ApiKey;
         NewModel = "";
+        RefreshKeyUrl();
         var models = provider.Models.Count > 0
             ? provider.Models
             : string.IsNullOrWhiteSpace(provider.Model)

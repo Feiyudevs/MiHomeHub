@@ -19,22 +19,41 @@ public sealed class TimerStoreData
 }
 
 /// <summary>
-/// 本机定时任务持久化在 %APPDATA%\Feiyu\MiHomeHub\config\timers.json。
+/// 本地定时 / 联动按账号持久化在 data\accounts\&lt;uid&gt;\timers.json；未登录时不读不写。
 /// 文件只有几 KB，直接同步落盘（先写 .tmp 再替换，断电不会留半截 JSON）——
 /// 定时任务丢一条就是「到点没动作」，这里不省这点写入开销。
 ///
-/// 多个实例（安装版 + 各 worktree 的发布/调试版）会共用同一份配置目录：
-/// 所有改动都走 <see cref="Mutate"/> 在跨进程文件锁内「重新读盘 → 只改要改的那条 → 写回」，
-/// 不能拿启动时的旧快照整份覆盖，否则一个窗口里刚暂停的定时会被另一个实例改回启用。
+/// 多个实例会共用同一份配置目录：所有改动都走 <see cref="Mutate"/> 在跨进程文件锁内
+/// 「重新读盘 → 只改要改的那条 → 写回」，不能拿启动时的旧快照整份覆盖。
 /// </summary>
 public static class TimerStore
 {
     /// <summary>测试用：临时把存储指到别的文件，避免动真实的 timers.json。</summary>
     internal static string? TestFilePath { get; set; }
 
-    private static string FilePath => !string.IsNullOrEmpty(TestFilePath)
+    private static readonly string LegacyPath = Path.Combine(AppPaths.ConfigDir, "timers.json");
+
+    /// <summary>备份 / 导入用的当前实际路径：登录态取账号目录，未登录回落到旧路径。</summary>
+    public static string CurrentPath => !string.IsNullOrEmpty(TestFilePath)
         ? TestFilePath
-        : Path.Combine(AppPaths.ConfigDir, "timers.json");
+        : AccountScopedData.HasAccount ? ScopedPath() : LegacyPath;
+
+    private static string ScopedPath()
+    {
+        AccountScopedData.ClaimLegacyFile(LegacyPath, "timers.json");
+        return Path.Combine(AccountScopedData.Dir, "timers.json");
+    }
+
+    /// <summary>当前实际写入路径；未登录且不是测试环境时返回空串，读写都当作没有数据。</summary>
+    private static string FilePath
+    {
+        get
+        {
+            if (!string.IsNullOrEmpty(TestFilePath)) return TestFilePath;
+            if (!AccountScopedData.HasAccount) return "";
+            return ScopedPath();
+        }
+    }
 
     private static string LockPath => FilePath + ".lock";
 
@@ -44,6 +63,7 @@ public static class TimerStore
         try
         {
             var path = FilePath;
+            if (string.IsNullOrEmpty(path)) return DateTime.MinValue;
             return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
         }
         catch
@@ -63,6 +83,7 @@ public static class TimerStore
 
     public static List<HomeTimer> Load()
     {
+        if (string.IsNullOrEmpty(FilePath)) return new List<HomeTimer>();
         lock (IOLock)
         {
             using var fileLock = AcquireFileLock();
@@ -75,7 +96,7 @@ public static class TimerStore
         try
         {
             var path = FilePath;
-            if (!File.Exists(path)) return new List<HomeTimer>();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return new List<HomeTimer>();
             var json = File.ReadAllText(path);
             var data = JsonSerializer.Deserialize<TimerStoreData>(json, Options);
             if (data?.Items == null) return new List<HomeTimer>();
@@ -111,6 +132,7 @@ public static class TimerStore
 
     public static void Save(IEnumerable<HomeTimer> items)
     {
+        if (string.IsNullOrEmpty(FilePath)) return;
         lock (IOLock)
         {
             using var fileLock = AcquireFileLock();
@@ -125,6 +147,7 @@ public static class TimerStore
     /// </summary>
     public static List<HomeTimer> Mutate(Func<List<HomeTimer>, bool> mutate)
     {
+        if (string.IsNullOrEmpty(FilePath)) return new List<HomeTimer>();
         lock (IOLock)
         {
             using var fileLock = AcquireFileLock();
@@ -136,9 +159,11 @@ public static class TimerStore
 
     private static FileStream? AcquireFileLock()
     {
+        var path = FilePath;
+        if (string.IsNullOrEmpty(path)) return null;
         try
         {
-            var dir = Path.GetDirectoryName(FilePath);
+            var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         }
         catch
@@ -171,8 +196,9 @@ public static class TimerStore
     {
         try
         {
-            var payload = JsonSerializer.Serialize(new TimerStoreData { Items = items.ToList() }, Options);
             var path = FilePath;
+            if (string.IsNullOrEmpty(path)) return;
+            var payload = JsonSerializer.Serialize(new TimerStoreData { Items = items.ToList() }, Options);
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             var tmp = path + ".tmp";

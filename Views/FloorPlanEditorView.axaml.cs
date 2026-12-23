@@ -4551,6 +4551,16 @@ public partial class FloorPlanEditorView : UserControl, IFloorPlanAiHost
         catch { }
     }
 
+    private bool _discardForAccountReset;
+
+    /// <summary>切号 / 退出前由工作区调用：停掉自动保存，避免移除控件时把旧账号的文档又写回磁盘。</summary>
+    public void DiscardForAccountReset()
+    {
+        _discardForAccountReset = true;
+        CancelAutoSave();
+        CloseLivePreview();
+    }
+
     /// <summary>取消还没落地的防抖（换方案 / 手动保存前用，避免旧内容晚一步盖掉新文件）。</summary>
     private void CancelAutoSave()
     {
@@ -4561,6 +4571,11 @@ public partial class FloorPlanEditorView : UserControl, IFloorPlanAiHost
     /// <summary>马上落盘：切方案、离开编辑器、关窗时把还没到点的那次补齐。</summary>
     private void FlushAutoSave()
     {
+        if (_discardForAccountReset)
+        {
+            CancelAutoSave();
+            return;
+        }
         if (_autoSaveDebounce is null) return;
         CancelAutoSave();
         AutoSaveNow();
@@ -4568,7 +4583,7 @@ public partial class FloorPlanEditorView : UserControl, IFloorPlanAiHost
 
     private void AutoSaveNow(bool push = true)
     {
-        if (_autoSaving) return;
+        if (_discardForAccountReset || _autoSaving) return;
         var json = _doc.ToJson();
         if (string.Equals(json, _lastSavedJson, StringComparison.Ordinal))
         {

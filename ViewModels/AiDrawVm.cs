@@ -266,6 +266,33 @@ public sealed partial class AiDrawVm : ObservableObject
     /// <summary>配置页 API Key 是否明文显示。</summary>
     [ObservableProperty] private bool _configShowApiKey;
 
+    /// <summary>正在编辑的厂商的官网 API Key 获取页；自定义认不出来时为空，界面隐藏这一行。</summary>
+    [ObservableProperty] private string _configKeyUrl = "";
+
+    public bool ConfigHasKeyUrl => ConfigKeyUrl.Length > 0;
+
+    public string ConfigKeyUrlText => ConfigHasKeyUrl ? $"获取密钥：{ConfigKeyUrl}" : "";
+
+    partial void OnConfigKeyUrlChanged(string value)
+    {
+        OnPropertyChanged(nameof(ConfigHasKeyUrl));
+        OnPropertyChanged(nameof(ConfigKeyUrlText));
+    }
+
+    [RelayCommand]
+    private void OpenConfigKeyUrl()
+    {
+        if (string.IsNullOrWhiteSpace(ConfigKeyUrl)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(ConfigKeyUrl) { UseShellExecute = true });
+        }
+        catch
+        {
+            // 拉不起浏览器不影响配置，静默放过
+        }
+    }
+
     public char ConfigApiKeyMask => ConfigShowApiKey ? '\0' : '●';
 
     partial void OnConfigShowApiKeyChanged(bool value) => OnPropertyChanged(nameof(ConfigApiKeyMask));
@@ -278,7 +305,17 @@ public sealed partial class AiDrawVm : ObservableObject
     partial void OnConfigTestTextChanged(string value) => OnPropertyChanged(nameof(ConfigTestIsOk));
     partial void OnConfigTestIsErrorChanged(bool value) => OnPropertyChanged(nameof(ConfigTestIsOk));
 
-    partial void OnConfigBaseUrlChanged(string value) => ResetConfigTest();
+    partial void OnConfigBaseUrlChanged(string value)
+    {
+        ResetConfigTest();
+        RefreshConfigKeyUrl();
+    }
+
+    private void RefreshConfigKeyUrl()
+    {
+        var provider = ImageGenConfigStore.Find(ConfigProviderKey);
+        ConfigKeyUrl = ImagePresets.KeyUrlFor(provider?.Preset, ConfigBaseUrl);
+    }
     partial void OnConfigApiKeyChanged(string value) => ResetConfigTest();
     partial void OnConfigModelChanged(string value) => ResetConfigTest();
 
@@ -1086,12 +1123,14 @@ public sealed partial class AiDrawVm : ObservableObject
         ResetConfigTest();
         ConfigShowApiKey = false;
         ConfigModelOptions.Clear();
+        ConfigKeyUrl = "";
         var provider = ImageGenConfigStore.Find(providerId);
         if (provider is null) return;
         ConfigName = provider.Name;
         ConfigBaseUrl = provider.BaseUrl;
         ConfigApiKey = provider.ApiKey;
         ConfigIsCustom = provider.IsCustom;
+        ConfigKeyUrl = ImagePresets.KeyUrlFor(provider.Preset, provider.BaseUrl);
 
         foreach (var model in provider.Models)
         {

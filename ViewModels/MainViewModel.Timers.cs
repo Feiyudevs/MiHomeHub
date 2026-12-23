@@ -95,6 +95,16 @@ public partial class MainViewModel
         Log($"定时任务：已加载 {loaded} 条{(missed > 0 ? $"，{missed} 条已错过" : "")}；只在本软件运行时生效");
     }
 
+    /// <summary>切号 / 退出后重读当前账号的定时与联动，并把上一账号留在内存里的边沿状态清干净。</summary>
+    private void ReloadTimersForAccount()
+    {
+        if (!_timersInitialized) return;
+        _linkageLastMatch.Clear();
+        _linkageFiring.Clear();
+        EnsureTimerRunner().Reload();
+        RebuildTimerCards();
+    }
+
     private HomeTimerRunner EnsureTimerRunner()
     {
         if (_timerRunner != null) return _timerRunner;

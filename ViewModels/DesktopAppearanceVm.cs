@@ -62,6 +62,25 @@ public partial class DesktopAppearanceVm : ObservableObject
     /// <summary>卡片投影总开关：归在分区外观里，和桌面组件一起切换。</summary>
     [ObservableProperty] private bool _cardShadow = AppSettingsStore.CardShadow;
 
+    /// <summary>桌面数据卡的详细信息什么时候露出来：hover = 鼠标移入（默认），always = 一直显示。</summary>
+    public IReadOnlyList<OptionItem> DesktopDetailOptions { get; } =
+    [
+        new() { Label = "鼠标移入", Value = "hover" },
+        new() { Label = "一直显示", Value = "always" }
+    ];
+
+    [ObservableProperty] private string _desktopDetailMode =
+        AppSettingsStore.DesktopCardDetailsAlways ? "always" : "hover";
+
+    partial void OnDesktopDetailModeChanged(string value)
+    {
+        if (_loading) return;
+        var always = value == "always";
+        AppSettingsStore.SetDesktopCardDetailsAlways(always);
+        Log?.Invoke(always ? "桌面数据卡详细信息已改为一直显示" : "桌面数据卡详细信息已改为鼠标移入显示");
+        DesktopHost.RefreshDataCardDetails();
+    }
+
     /// <summary>前景色是否跟随主题（true = 未选前景色，文字按深/浅色主题自动取色）。</summary>
     [ObservableProperty] private bool _followTextTheme = true;
     [ObservableProperty] private string _textColorHex = "";
@@ -186,6 +205,8 @@ public partial class DesktopAppearanceVm : ObservableObject
             TextColorHex = look.TextColor;
             _cardShadow = AppSettingsStore.CardShadow;
             OnPropertyChanged(nameof(CardShadow));
+            _desktopDetailMode = AppSettingsStore.DesktopCardDetailsAlways ? "always" : "hover";
+            OnPropertyChanged(nameof(DesktopDetailMode));
             OnPropertyChanged(nameof(OpacityText));
             OnPropertyChanged(nameof(IsCustom));
             OnPropertyChanged(nameof(IsCustomText));

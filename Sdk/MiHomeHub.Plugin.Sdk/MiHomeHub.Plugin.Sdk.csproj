@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>MiHomeHub.Plugin.Sdk</RootNamespace>
+    <AssemblyName>MiHomeHub.Plugin.Sdk</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>Feiyu</Authors>
+    <Description>MiHomeHub 第三方品牌插件 SDK：品牌插件只需实现这里的契约接口。</Description>
+    <PackageId>MiHomeHub.Plugin.Sdk</PackageId>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+</Project>

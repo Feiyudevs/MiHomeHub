@@ -107,6 +107,18 @@ public sealed class UtilityDetailBillVm
     public bool CanUnmarkPaid { get; init; }
     public bool CanTogglePaid => CanMarkPaid || CanUnmarkPaid;
     public string ActionText => IsPaid ? "取消标记" : "标为已缴费";
+    /// <summary>用量摘要（如「用气 15 m³」「用电量 120 kWh」），卡片上单独成胶囊。</summary>
+    public string UsagePrimaryText => SplitUsage().Primary;
+    /// <summary>账期、表读数或缴费方式等附注。</summary>
+    public string UsageSecondaryText => SplitUsage().Secondary;
+
+    private (string Primary, string Secondary) SplitUsage()
+    {
+        var text = UsageText?.Trim() ?? "";
+        if (text.Length == 0 || text == "—") return ("", "");
+        var sep = text.IndexOf(" · ", StringComparison.Ordinal);
+        return sep < 0 ? (text, "") : (text[..sep], text[(sep + 3)..]);
+    }
 }
 
 /// <summary>账单总览里选中某个户号后的完整明细：概况、基本信息、逐日用电、月度账单与缴费记录。</summary>
@@ -175,7 +187,10 @@ public partial class MainViewModel
     private UtilitySyncService? _utilitySync;
     private UtilityLoginStore? _logins;
     private bool _utilitiesInitialized;
-    private bool _utilityAutoReloginTried;
+    private bool _sgccAutoReloginRunning;
+    /// <summary>每个国网账号上次自动重登的时间，避免登录失败时反复打 95598 消耗每日额度。</summary>
+    private readonly Dictionary<string, DateTimeOffset> _sgccAutoReloginAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan SgccAutoReloginCooldown = TimeSpan.FromMinutes(5);
     private CancellationTokenSource? _csgSmsCountdown;
     private string? _selectedUtilityAccountId;
     private bool _rebuildingUtilityAccounts;
@@ -474,7 +489,8 @@ public partial class MainViewModel
     /// <summary>启动时装载账单服务与已保存的账户；读盘失败只提示，不阻塞主界面。</summary>
     private void InitUtilities()
     {
-        if (_utilitiesInitialized) return;
+        // 水电燃气（含电网卡）属于开发模式功能：关闭时不启动账单同步，重新打开时再补初始化
+        if (_utilitiesInitialized || !DeveloperEntriesVisible) return;
         _utilitiesInitialized = true;
         try
         {
@@ -492,11 +508,10 @@ public partial class MainViewModel
                 if (savedTab is 0 or 1 or 2) UtilityPanelTab = savedTab;
             }
             // 抓取可能在线程池线程完成，列表回到 UI 线程重建
-            _utilitySync.Changed += () => Dispatcher.UIThread.Post(RebuildUtilityAccounts);
+            _utilitySync.Changed += OnUtilitySyncChanged;
             RebuildUtilityAccounts();
             RefreshUtilityLoginState();
-            _ = TryAutoReloginSgccAsync();
-            // 启动后先按缓存展示，后台补拉一次过期的在线账单（官方用电数据只到昨天，隔天看就是旧数）
+            // 启动后先恢复失效的国网登录态，再按缓存展示、后台补拉一次过期的在线账单
             _ = RefreshUtilitiesIfStaleAsync();
         }
         catch (Exception ex)
@@ -750,7 +765,7 @@ public partial class MainViewModel
     /// <summary>切换水电燃气内的平台板块；切到某平台时自动选该平台下的第一个户号。</summary>
     public void SelectUtilityPanel(int tab)
     {
-        if (tab is < 0 or > 2) return;
+        if (!DeveloperEntriesVisible || tab is < 0 or > 2) return;
         UtilityPanelTab = tab;
         UtilityAliasEditing = false;
         UtilityAliasInput = "";
@@ -1546,7 +1561,15 @@ public partial class MainViewModel
     /// <summary>切到「第三方 · 水电燃气」页签时补拉过期账单，不用等用户手动点刷新。</summary>
     partial void OnThirdPartyPageTabChanged(int value)
     {
-        if (value == 1 && SelectedNavIndex == 4) _ = RefreshUtilitiesIfStaleAsync();
+        if (value == 1 && SelectedNavIndex == 4 && DeveloperEntriesVisible) _ = RefreshUtilitiesIfStaleAsync();
+    }
+
+    /// <summary>开发模式切换后水电燃气同步跟着启停：关闭时不联网、不出任何电网 / 账单入口。</summary>
+    private void OnUtilitiesDeveloperVisibilityChanged(bool visible)
+    {
+        if (!visible) return;
+        InitUtilities();
+        _ = RefreshUtilitiesIfStaleAsync();
     }
 
     /// <summary>
@@ -1556,7 +1579,9 @@ public partial class MainViewModel
     /// </summary>
     private async Task RefreshUtilitiesIfStaleAsync()
     {
-        if (_utilitySync is null) return;
+        if (_utilitySync is null || !DeveloperEntriesVisible) return;
+        // 先把记住密码但登录态已失效的国网账号自动重登回来（启动 / 切回电网页时都会走这里）
+        await TryAutoReloginSgccAsync();
         var now = DateTimeOffset.Now;
         foreach (var runtime in _utilitySync.Runtimes)
         {
@@ -1582,7 +1607,7 @@ public partial class MainViewModel
     [RelayCommand]
     private async Task RefreshUtilitiesAsync()
     {
-        if (_utilitySync is null) return;
+        if (_utilitySync is null || !DeveloperEntriesVisible) return;
         try
         {
             await _utilitySync.RefreshAllAsync(force: true);
@@ -1694,11 +1719,21 @@ public partial class MainViewModel
             && r.SessionState is UtilityAuthState.Valid or UtilityAuthState.Expiring);
     }
 
-    /// <summary>国网会话失效但本机有加密记住的密码时，启动后对每个记住的账号各自动重登一次。</summary>
+    /// <summary>抓取结果变化：重建列表；国网登录态被上游判失效（如 code=20103）时若本机记住了密码就自动重登。</summary>
+    private void OnUtilitySyncChanged()
+    {
+        Dispatcher.UIThread.Post(RebuildUtilityAccounts);
+        Dispatcher.UIThread.Post(() => _ = TryAutoReloginSgccAsync());
+    }
+
+    /// <summary>
+    /// 国网会话失效但本机有加密记住的密码时自动重登。启动、切回电网页和任意一次抓取失败后都会尝试，
+    /// 不用等下次启动；同一账号 5 分钟内只尝试一次，失败时保留密码等下一次触发。
+    /// </summary>
     private async Task TryAutoReloginSgccAsync()
     {
-        if (_utilitySync is null || _logins is null || _utilityAutoReloginTried) return;
-        _utilityAutoReloginTried = true;
+        if (_utilitySync is null || _logins is null || _sgccAutoReloginRunning) return;
+        _sgccAutoReloginRunning = true;
         try
         {
             foreach (var account in _logins.GetAccounts(StateGridUtilityProvider.ProviderId))
@@ -1710,12 +1745,25 @@ public partial class MainViewModel
                 if (!needs) continue;
                 var password = _logins.GetPassword(StateGridUtilityProvider.ProviderId, account);
                 if (string.IsNullOrEmpty(password)) continue;
+                var now = DateTimeOffset.Now;
+                if (_sgccAutoReloginAttempts.TryGetValue(account, out var last)
+                    && now - last < SgccAutoReloginCooldown) continue;
+                _sgccAutoReloginAttempts[account] = now;
+
+                // 别的登录正在进行时先让一让，等它结束再重登
+                for (var waited = 0; _utilityOnlineBusy && waited < 40; waited++)
+                    await Task.Delay(250);
+                if (_utilityOnlineBusy) continue;
                 await LoginSgccCoreAsync(account, password, fromAuto: true);
             }
         }
         catch
         {
             // 自动重登失败不阻塞界面，用户仍可在国家电网板块手动登录
+        }
+        finally
+        {
+            _sgccAutoReloginRunning = false;
         }
     }
 

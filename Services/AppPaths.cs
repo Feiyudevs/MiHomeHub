@@ -28,6 +28,12 @@ public static class AppPaths
     /// <summary>诊断探针产物目录：手动跑 --xxx-probe 落下的原始响应与样张，可随时整目录删除。</summary>
     public static readonly string DiagnosticsDir = Path.Combine(Dir, "diagnostics");
 
+    /// <summary>社区品牌插件：plugins/&lt;插件 id&gt;/&lt;版本&gt;/（含 manifest.json 与 dll），从插件市场下载安装。</summary>
+    public static readonly string PluginsDir = Path.Combine(Dir, "plugins");
+
+    /// <summary>插件专属可写数据目录：plugin-data/&lt;插件 id&gt;/，卸载插件时一并清掉。</summary>
+    public static readonly string PluginDataDir = Path.Combine(Dir, "plugin-data");
+
     /// <summary>改名前的数据目录（MiHome），仅用于一次性迁移。</summary>
     public static readonly string LegacyDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Feiyu", "MiHome");

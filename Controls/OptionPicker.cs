@@ -242,7 +242,7 @@ public partial class OptionPicker : UserControl
         ShowMetaProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         MetaStrongProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncMetaStrong());
         TopmostPopupProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPopupTopmost());
-        GlassProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncGlass());
+        GlassProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.OnGlassChanged());
         MultiProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         SingleValueProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         RowPicksSingleProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
@@ -333,7 +333,7 @@ public partial class OptionPicker : UserControl
 
         // 毛玻璃主题下任何玻璃窗口里的普通下拉都切成抓屏磨砂玻璃档
         _glassExplicit = Glass;
-        Glass = _glassExplicit || GlassBrushScope.IsGlassHost(this);
+        SetGlassFromHost(_glassExplicit || GlassBrushScope.IsGlassHost(this));
 
         // 出现 / 消失纵向滚动条时，再决定要不要给右侧房间胶囊让出 14px
         Scroller.PropertyChanged += (_, e) =>
@@ -473,10 +473,37 @@ public partial class OptionPicker : UserControl
     /// <summary>XAML / 调用方显式指定的 Glass=True（桌面组件用）；主题切到毛玻璃时普通下拉临时也走玻璃档。</summary>
     private bool _glassExplicit;
 
+    /// <summary>控件自己按宿主环境重算 Glass 时置位：这段赋值不算「显式指定」，不能改写 <see cref="_glassExplicit"/>。</summary>
+    private bool _syncingGlass;
+
+    /// <summary>
+    /// XAML / 调用方给 Glass 赋值（构造返回后才会发生，不能只在构造函数里读一次，否则
+    /// 显式 Glass=True 会被后面挂树时的宿主判断重置成 false，玻璃档整体失效、文字退回实色蓝灰）。
+    /// </summary>
+    private void OnGlassChanged()
+    {
+        if (!_syncingGlass) _glassExplicit = Glass;
+        SyncGlass();
+    }
+
+    /// <summary>内部按宿主环境重算 Glass（主题切换 / 挂树），结果同时刷新触发器与浮层上的玻璃类。</summary>
+    private void SetGlassFromHost(bool value)
+    {
+        _syncingGlass = true;
+        try
+        {
+            Glass = value;
+        }
+        finally
+        {
+            _syncingGlass = false;
+        }
+        SyncGlass();
+    }
+
     private void OnThemeStoreChanged()
     {
-        Glass = _glassExplicit || GlassBrushScope.IsGlassHost(this);
-        SyncGlass();
+        SetGlassFromHost(_glassExplicit || GlassBrushScope.IsGlassHost(this));
         // 浮层还开着时切回深 / 浅色：本地磨砂底交还样式里的实色底，别留着上一档的玻璃
         if (!Glass && Pop.IsOpen)
         {
@@ -490,7 +517,7 @@ public partial class OptionPicker : UserControl
         base.OnAttachedToVisualTree(e);
         ThemeStore.Changed -= OnThemeStoreChanged;
         ThemeStore.Changed += OnThemeStoreChanged;
-        Glass = _glassExplicit || GlassBrushScope.IsGlassHost(this);
+        SetGlassFromHost(_glassExplicit || GlassBrushScope.IsGlassHost(this));
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)

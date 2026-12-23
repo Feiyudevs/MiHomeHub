@@ -85,6 +85,9 @@ public partial class SpeechSettingsVm : ObservableObject
     /// <summary>当前引擎的密钥获取页，设置页那颗「获取密钥」按钮跳这里。</summary>
     public string ConsoleUrl => SpeechEngines.Find(EngineKey).ConsoleUrl;
 
+    /// <summary>显示在配置页里的整行文案：前面带上「获取密钥」。</summary>
+    public string ConsoleUrlText => string.IsNullOrWhiteSpace(ConsoleUrl) ? "" : $"获取密钥：{ConsoleUrl}";
+
     [RelayCommand]
     private void SaveConfig()
     {
@@ -116,6 +119,7 @@ public partial class SpeechSettingsVm : ObservableObject
         OnPropertyChanged(nameof(IsConfigured));
         OnPropertyChanged(nameof(EngineNote));
         OnPropertyChanged(nameof(ConsoleUrl));
+        OnPropertyChanged(nameof(ConsoleUrlText));
         OnPropertyChanged(nameof(SpeechUrl));
         OnPropertyChanged(nameof(ResourceId));
     }
@@ -124,6 +128,7 @@ public partial class SpeechSettingsVm : ObservableObject
     {
         OnPropertyChanged(nameof(EngineNote));
         OnPropertyChanged(nameof(ConsoleUrl));
+        OnPropertyChanged(nameof(ConsoleUrlText));
         OnPropertyChanged(nameof(SpeechUrl));
         OnPropertyChanged(nameof(ResourceId));
         Persist();

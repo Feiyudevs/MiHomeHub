@@ -211,12 +211,16 @@
             </Border>
         </StackPanel>
 
-        <!-- 空态：家里没有摄像头 -->
-        <TextBlock Text="{Binding EmptyHint}" FontSize="11.5"
-                   Margin="2,4,2,6" TextAlignment="Center" TextWrapping="Wrap"
-                   VerticalAlignment="Top"
-                   Foreground="{DynamicResource DskText3Brush}"
-                   IsVisible="{Binding IsEmpty}" />
+        <!-- 空态：家里没有摄像头，或副卡钉住的摄像头在当前设置下找不到 -->
+        <StackPanel Spacing="8" Margin="2,4,2,6" VerticalAlignment="Top"
+                    HorizontalAlignment="Center" IsVisible="{Binding IsEmpty}">
+            <TextBlock Text="{Binding EmptyHint}" FontSize="11.5"
+                       TextAlignment="Center" TextWrapping="Wrap"
+                       Foreground="{DynamicResource DskText3Brush}" />
+            <Button Classes="CamRetry" Content="换一台" HorizontalAlignment="Center"
+                    IsVisible="{Binding CanPickMissingCamera}"
+                    Click="OnChangeCameraClick" />
+        </StackPanel>
 
         <!-- ===== 正常内容：上面一行（身份 · 播放/停止 · 声音 · 放大 · 菜单），下面是 16:9 画面 ===== -->
         <Grid RowDefinitions="Auto,Auto" RowSpacing="8" IsVisible="{Binding ShowControls}">

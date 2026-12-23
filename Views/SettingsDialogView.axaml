@@ -266,6 +266,57 @@ Tag="3" Click="OnTabClick" Content="外观" />
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding ShowTrayQuick}" />
                         </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoTray}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="托盘左键单击" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="点击托盘图标时执行" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="140"
+                                              Options="{Binding TrayLeftClickOptions}"
+                                              SelectedValue="{Binding TrayLeftClickKey, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding !IsMacOsPlatform}">
+                            <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoTray}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="托盘左键双击" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="与单击不同时会等系统双击间隔再响应单击" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="140"
+                                              Options="{Binding TrayLeftDoubleClickOptions}"
+                                              SelectedValue="{Binding TrayLeftDoubleClickKey, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding !IsMacOsPlatform}">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoTray}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="托盘右键单击" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="右键托盘图标时执行" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="140"
+                                              Options="{Binding TrayRightClickOptions}"
+                                              SelectedValue="{Binding TrayRightClickKey, Mode=TwoWay}" />
+                        </Grid>
                         <!-- 硬件加速是「应用怎么跑」而不是「长什么样」，跟启动项放一起，改完需重启才生效 -->
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
@@ -1502,7 +1553,7 @@ Tag="3" Click="OnTabClick" Content="外观" />
                 <!-- 桌面交互：管的是鼠标怎么用桌面组件，和上面的分区显隐分开成一节 -->
                 <StackPanel Spacing="10">
                     <TextBlock Classes="SecTitle" Margin="2,4,0,0" Text="桌面交互" />
-                    <Grid Classes="SetTiles" ColumnDefinitions="*,12,*">
+                    <Grid Classes="SetTiles" ColumnDefinitions="*,12,*" RowDefinitions="Auto,12,Auto">
                         <!-- 双击桌面：只有 Windows 有这套全局鼠标钩子（macOS 没有等价手势），默认开 -->
                         <Border Classes="CompTile" Grid.Column="0"
                                 IsVisible="{Binding SupportsDoubleClickDesktop}">
@@ -1563,6 +1614,28 @@ Tag="3" Click="OnTabClick" Content="外观" />
                                 </StackPanel>
                                 <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                               IsChecked="{Binding HoverExpand}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- 桌面数据卡的详细信息：鼠标移入才浮出，或一直铺在卡上 -->
+                        <Border Classes="CompTile" Grid.Row="2" Grid.ColumnSpan="2">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoDashboard}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="详细信息展示情况" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="桌面数据卡的时间、来源与详细读数" Classes="Hint Sub" />
+                                </StackPanel>
+                                <ctl:OptionPicker Grid.Column="2" Compact="True" Pill="True" MaxWidth="118"
+                                                  VerticalAlignment="Center"
+                                                  Options="{Binding DesktopAppearance.DesktopDetailOptions}"
+                                                  SelectedValue="{Binding DesktopAppearance.DesktopDetailMode, Mode=TwoWay}" />
                             </Grid>
                         </Border>
                     </Grid>
@@ -1715,6 +1788,10 @@ Tag="3" Click="OnTabClick" Content="外观" />
                                 </Grid>
                             </Grid>
                             <TextBlock Text="加密保存在本机，不上传" Classes="Hint Sub" Margin="46,0,0,0" />
+                            <Button Classes="LinkBtn" Margin="46,2,0,0" Content="{Binding Ai.KeyUrlText}"
+                                    IsVisible="{Binding Ai.HasKeyUrl}"
+                                    Command="{Binding Ai.OpenKeyUrlCommand}"
+                                    ToolTip.Tip="打开官网获取 API Key" />
                         </StackPanel>
 
                         <!-- 模型：输入一行，标签流在下方横向铺开 -->
@@ -1874,6 +1951,14 @@ Tag="3" Click="OnTabClick" Content="外观" />
                                 </Grid>
                             </Grid>
 
+                            <Grid ColumnDefinitions="82,*" IsVisible="{Binding AiChat.Draw.ConfigHasKeyUrl}">
+                                <TextBlock Text="获取地址" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <Button Grid.Column="1" Classes="LinkBtn" Content="{Binding AiChat.Draw.ConfigKeyUrlText}"
+                                        Command="{Binding AiChat.Draw.OpenConfigKeyUrlCommand}"
+                                        ToolTip.Tip="打开官网获取 API Key" />
+                            </Grid>
+
                             <Border IsVisible="{Binding AiChat.Draw.HasError}"
                                     Background="{DynamicResource DangerSoftBrush}"
                                     CornerRadius="8" Padding="10,5">
@@ -1992,6 +2077,10 @@ Tag="3" Click="OnTabClick" Content="外观" />
                                 </Button>
                             </Grid>
                         </Grid>
+
+                        <Button Classes="LinkBtn" Margin="46,0,0,0" Content="{Binding Speech.ConsoleUrlText}"
+                                Command="{Binding Speech.OpenConsoleCommand}"
+                                ToolTip.Tip="打开引擎控制台获取 Access Token" />
 
                         <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
                             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6"
@@ -2155,7 +2244,7 @@ Tag="3" Click="OnTabClick" Content="外观" />
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="跨电脑同步" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="命名、排序、桌面布局、图标与 3D 户型打包成一个文件；登录态不在其中，新电脑扫码即可"
+                                <TextBlock Text="命名、排序、桌面布局、图标等个人数据打包成一个文件；登录态不在其中，新电脑扫码即可"
                                            Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"

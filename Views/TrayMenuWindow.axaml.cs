@@ -40,6 +40,12 @@ public partial class TrayMenuWindow : Window
 
     /// <summary>只弹菜单卡时的窗口宽度（关掉了「托盘组件中心」）。</summary>
     private static double MenuOnlyWidth => ShadowMargin * 2 + MenuCardWidth;
+
+    /// <summary>只弹常用设备 / 场景卡时的窗口宽度。</summary>
+    private static double QuickOnlyWidth => ShadowMargin * 2 + QuickCardWidth;
+
+    /// <summary>这次弹出展示哪些卡：托盘点击行为可以在设置里指定只弹常用卡或只弹菜单。</summary>
+    private TrayMenuContent _contentMode = TrayMenuContent.Default;
     private readonly MainViewModel _vm;
     private readonly ScaleTransform _scale = new(1, 1);
     private readonly TranslateTransform _slide = new();
@@ -202,16 +208,37 @@ public partial class TrayMenuWindow : Window
     /// <returns>高度确实变了才返回 true，调用方据此决定要不要重新贴边。</returns>
     private bool FitToContent()
     {
-        // 量卡片本身（它没有外边距，DesiredSize 就是「内容 + 1px 边框」），
-        // 再补上四周留给阴影的留白（ShadowMargin）就是窗口该有的高度
+        var showQuick = QuickCard.IsVisible;
+        var showMenu = Card.IsVisible;
+
+        // 菜单卡被隐藏（只弹常用卡）时也要量一次它的高度当参照：量的时候临时摆出来，量完收回
+        Card.IsVisible = true;
         Card.Measure(new Size(MenuCardWidth, double.PositiveInfinity));
-        var needed = Card.DesiredSize.Height;
-        if (!(needed > 0) || double.IsInfinity(needed)) return false;
+        var menuH = Math.Ceiling(Card.DesiredSize.Height);
+        Card.IsVisible = showMenu;
+        if (!(menuH > 0) || double.IsInfinity(menuH)) return false;
 
-        // 常用卡按菜单卡的高度钉死：先给高度再量，ScrollViewer 才会在这个高度里滚动
-        QuickCard.Height = Math.Ceiling(needed);
+        double bodyH;
+        if (showQuick && showMenu)
+        {
+            // 常用卡按菜单卡的高度钉死：先给高度再量，ScrollViewer 才会在这个高度里滚动
+            QuickCard.Height = menuH;
+            bodyH = menuH;
+        }
+        else if (showMenu)
+        {
+            bodyH = menuH;
+        }
+        else
+        {
+            // 只弹常用卡：高度跟着内容走，设备多了封顶后卡内滚动
+            QuickCard.Height = double.NaN;
+            QuickCard.Measure(new Size(QuickCardWidth, double.PositiveInfinity));
+            bodyH = Math.Clamp(Math.Ceiling(QuickCard.DesiredSize.Height), 180, 560);
+            QuickCard.Height = bodyH;
+        }
 
-        var target = Math.Ceiling(needed + ShadowMargin * 2);
+        var target = bodyH + ShadowMargin * 2;
         if (Math.Abs(target - Height) < 0.5) return false;
         Height = target;
         return true;
@@ -224,11 +251,18 @@ public partial class TrayMenuWindow : Window
     private void ApplyQuickLayout()
     {
         EnsureQuickHooks();
-        var show = _vm.ShowTrayQuick;
-        QuickCard.IsVisible = show;
-        QuickGap.IsVisible = show;
-        Width = show ? FullWidth : MenuOnlyWidth;
-        QuickText.Text = show ? "隐藏托盘组件中心" : "显示托盘组件中心";
+        var showQuick = _contentMode switch
+        {
+            TrayMenuContent.QuickOnly => true,
+            TrayMenuContent.MenuOnly => false,
+            _ => _vm.ShowTrayQuick
+        };
+        var showMenu = _contentMode != TrayMenuContent.QuickOnly;
+        QuickCard.IsVisible = showQuick;
+        QuickGap.IsVisible = showQuick && showMenu;
+        Card.IsVisible = showMenu;
+        Width = showQuick && showMenu ? FullWidth : showQuick ? QuickOnlyWidth : MenuOnlyWidth;
+        QuickText.Text = _vm.ShowTrayQuick ? "隐藏托盘组件中心" : "显示托盘组件中心";
     }
 
     /// <summary>
@@ -236,7 +270,7 @@ public partial class TrayMenuWindow : Window
     /// 以前这里是开 / 关切换，叠加「点别处就收起」和 280ms 防抖，
     /// 连续右键时会先被失活收掉、再被防抖挡掉，用户看到的就是菜单闪一下又没了。
     /// </summary>
-    public void ToggleNearAnchor(Screen? screen, PixelPoint anchor)
+    public void ToggleNearAnchor(Screen? screen, PixelPoint anchor, TrayMenuContent content = TrayMenuContent.Default)
     {
         // 真右键到了：刚才那次「失活」不算用户切走
         CancelDeferredDismiss();
@@ -244,11 +278,18 @@ public partial class TrayMenuWindow : Window
         if (IsVisible)
         {
             // 已经摆着：只换位置、抬到最前，卡片留在原地，不再重放入场动画
+            var modeChanged = _contentMode != content;
+            _contentMode = content;
+            if (modeChanged)
+            {
+                ApplyQuickLayout();
+                FitToContent();
+            }
             if (screen is not null)
             {
                 // 位置没变就别再写一次；入场动画还没演完也别动它——
                 // 右键偶尔会补发第二条消息，动画中途重新贴边就是那一下「抖」
-                var moved = anchor != _anchor || !ReferenceEquals(screen, _screen);
+                var moved = modeChanged || anchor != _anchor || !ReferenceEquals(screen, _screen);
                 var settling = Environment.TickCount64 - _openedAt < 600;
                 _screen = screen;
                 _anchor = anchor;
@@ -261,6 +302,7 @@ public partial class TrayMenuWindow : Window
 
         // 同一次右键偶尔会来两条开窗消息（托盘区重绘、溢出区收起都会补发），挡掉后到的那条
         if (Environment.TickCount64 - _openedAt < 120) return;
+        _contentMode = content;
         Open(screen, anchor);
     }
 
@@ -302,6 +344,7 @@ public partial class TrayMenuWindow : Window
 
         CancelDeferredDismiss();
         _openedAt = 0;
+        _contentMode = TrayMenuContent.Default;
         Open(screen, anchor);
     }
 
@@ -310,11 +353,11 @@ public partial class TrayMenuWindow : Window
     /// 这里不走 <see cref="ToggleNearAnchor"/> 的 280ms 防抖——那只为 Windows 托盘一条点击重复投递准备，
     /// 状态栏 action 每次都是真点击，被挡掉就会变成「点一下没反应」。
     /// </summary>
-    public void ToggleAtCursor()
+    public void ToggleAtCursor(TrayMenuContent content = TrayMenuContent.Default)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(ToggleAtCursor);
+            Dispatcher.UIThread.Post(() => ToggleAtCursor(content));
             return;
         }
 
@@ -327,6 +370,7 @@ public partial class TrayMenuWindow : Window
         // 钉过就一直按钉住的样子回来：用户把它摆到桌角当遥控器，就不该每次又从菜单栏重新弹一次
         if (_preferPinned)
         {
+            _contentMode = TrayMenuContent.Default;
             ShowPinned(Screens.ScreenFromWindow(this) ?? Screens.Primary);
             return;
         }
@@ -338,6 +382,7 @@ public partial class TrayMenuWindow : Window
         // 菜单栏图标在 WorkingArea 上方，PlaceNear 会按「上方那条边」把卡片挂到图标下面
         CancelDeferredDismiss();
         _openedAt = 0;
+        _contentMode = content;
         Open(screen, anchor);
     }
 

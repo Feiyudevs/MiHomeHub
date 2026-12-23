@@ -51,6 +51,7 @@
 - 户型编辑器属性 / 操作卡片、类型下拉及其弹出选项、窗帘与设备绑定卡统一成品牌紫科技风：描边、选中底和高亮都走同一套紫色调，不再是中性灰面板。
 
 ## 修复
+- 更新到 1.1.7 时提示「安装包校验失败（SHA256 不匹配）」：重新发布了与安装包一致的更新清单，再检查更新即可正常下载安装。
 - 关掉设置里的「卡片阴影」后，桌面分组和数据卡上的投影也跟着收掉，不再只有主界面变扁平；重新打开会立刻补回。
 - 毛玻璃主题下快捷键页的组合键键帽不再是一块近黑的色块：改成和其他玻璃胶囊一致的半透明轻白底配淡紫字，和卡片融在一起。
 - 毛玻璃主题下标题栏右上角的图标不再发灰看不清：不再沿用深色实色的蓝灰，改成和玻璃下文字一致的亮白，鼠标不移上去也能看见。
@@ -66,5 +67,6 @@
 - 桌面分区弹窗里的设备详情点「编辑」后，编辑卡片外面不再多出一块方角黑遮罩（四个角在圆角卡片外露成暗影），只留编辑卡片本身。
 
 ## 内部
+- 发布校验：CI 发版前按本次实际上传的安装包重算更新清单里的 SHA256，发布后回读 GitHub Release 资产摘要并与清单核对；`release-github.ps1` 创建 Release 前检查清单与同目录安装包一致、创建后回读核对，避免本地与 CI 打包产物哈希混用导致更新校验失败。
 - 构建脚本：测试包打包后自动生成 TEST-NOTES.md 和 test-snapshot.json（scripts/test-notes.ps1）；TEST-NOTES.md 优先使用精简版 `release-notes.md` 文案（与正式更新弹窗同一份，明细为空时才回落对外条目），按上一个测试包快照对比新增句子，只读 changelog/unreleased，不改正式更新说明与 update.json；CI 测试预发布一并上传对应文档与快照。
 - 安装包瘦身：内置 go2rtc 改为仅含主程序用到模块的精简构建（体积约减半，接口与补丁不变，版本戳加 min1 覆盖旧 exe）；恢复发布清单裁剪目标 StripDebugAndNonWindowsRuntimeFiles，去掉调试/诊断运行时、非 Windows 平台程序集与引用闭包里未用到的托管库（mscordaccore/mscordbi/DiaSymReader/createdump/clrgc/clrgcexp、Avalonia.X11/FreeDesktop/Native、Tmds.DBus.Protocol、Microsoft.VisualBasic.Core、System.Linq.AsyncEnumerable、Dataflow、Formats.Tar、msquic、Avalonia.DesignerSupport、WebView2 WPF/WinForms、NAudio Midi/Asio 及 WebView2 文档 XML）。

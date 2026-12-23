@@ -103,6 +103,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         _pickHoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _pickHoverTimer.Tick += (_, _) => SyncPickHover();
         _pickHoverTimer.Start();
+        ApplyDetailMode();
     }
 
     public DataCardVm ViewModel => _vm;
@@ -835,7 +836,22 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         _pickHover = inside;
         Card.Classes.Set("pick-hover", inside);
         // 预览小标也跟着这张卡的实际悬停走：平时不占位，鼠标压到卡上才露出来。
-        _vm.IsHovered = inside;
+        _vm.IsHovered = inside || AppSettingsStore.DesktopCardDetailsAlways;
+    }
+
+    /// <summary>「详细信息展示情况」切到一直显示时立刻露出全部内容，切回鼠标移入时收起。</summary>
+    public void RefreshDetailMode()
+    {
+        ApplyDetailMode();
+        _pickHover = null;
+        SyncPickHover();
+    }
+
+    private void ApplyDetailMode()
+    {
+        var always = AppSettingsStore.DesktopCardDetailsAlways;
+        Card.Classes.Set("detail-always", always);
+        _vm.IsHovered = always || _pickHover == true;
     }
 
     /// <summary>卡面坐标命中的下拉：按每个下拉的可见矩形算，不依赖 PointerEvent.Source。

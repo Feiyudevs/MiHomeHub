@@ -1389,6 +1389,7 @@ public partial class MainWindow : SurfaceWindow
         // 3D Home 是开发模式入口：入口隐藏时即便有别的路径触发也不进
         if (Vm?.DeveloperEntriesVisible != true) return;
         if (FloorPlanHost is not { } host || FloorPlanWorkspace is not { } workspace) return;
+        Vm?.DismissHome3DNewDot();
         Vm?.CloseOverlaysCommand.Execute(null);
         host.IsVisible = true;
         // 3D 里的灯 / 设备圆点读的是设备缓存：进页先补一拍真机回读，
@@ -1422,6 +1423,8 @@ public partial class MainWindow : SurfaceWindow
     {
         try
         {
+            // 未登录没有账号方案目录，不去恢复上个会话的户型生成任务
+            if (Vm?.IsLoggedIn != true || !AccountScopedData.HasAccount) return;
             if (FloorPlanJobStore.Default.Load() is null) return;
             if (IsFloorPlanOpen)
             {

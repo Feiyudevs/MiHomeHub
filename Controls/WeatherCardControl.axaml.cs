@@ -84,6 +84,18 @@ public partial class WeatherCardControl : UserControl
         set => SetValue(CompactProperty, value);
     }
 
+    /// <summary>「详细信息展示情况」选了「一直显示」：不靠鼠标移入也露出顶栏按钮、刻度与指标区。</summary>
+    public static readonly StyledProperty<bool> DetailsAlwaysProperty =
+        AvaloniaProperty.Register<WeatherCardControl, bool>(nameof(DetailsAlways));
+
+    public bool DetailsAlways
+    {
+        get => GetValue(DetailsAlwaysProperty);
+        set => SetValue(DetailsAlwaysProperty, value);
+    }
+
+    private bool DetailsVisible => _hover || DetailsAlways;
+
     // 7 列格子引用；构造时建好，之后只改文本 / 位置
     private readonly TextBlock?[] _dayLabel = new TextBlock[7];
     private readonly TextBlock?[] _iconLabel = new TextBlock[7];
@@ -183,6 +195,7 @@ public partial class WeatherCardControl : UserControl
         RebuildPalette();
         ApplyPlaceholder();
         ApplyView();
+        ApplyDetailMode();
         ActualThemeVariantChanged += (_, _) => RebuildPalette();
         AttachedToVisualTree += (_, _) => RebuildPalette();
     }
@@ -204,7 +217,13 @@ public partial class WeatherCardControl : UserControl
     {
         if (_hover == on) return;
         _hover = on;
-        if (Compact) ApplyMetricsState(on);
+        if (Compact) ApplyMetricsState(DetailsVisible);
+    }
+
+    private void ApplyDetailMode()
+    {
+        if (RootCard is not null) RootCard.Classes.Set("detail-always", DetailsAlways);
+        if (Compact && MetricsGrid is not null && _density < 2) ApplyMetricsState(DetailsVisible);
     }
 
     /// <summary>
@@ -246,7 +265,7 @@ public partial class WeatherCardControl : UserControl
             MetricsGrid.IsVisible = show;
             if (show)
             {
-                if (Compact) ApplyMetricsState(_hover);
+                if (Compact) ApplyMetricsState(DetailsVisible);
                 else
                 {
                     MetricsGrid.Height = double.NaN;
@@ -312,7 +331,7 @@ public partial class WeatherCardControl : UserControl
                 if (MetricsGrid.DesiredSize.Height > 1)
                     _metricsHeight = Math.Ceiling(MetricsGrid.DesiredSize.Height);
                 MetricsGrid.Height = height;
-                if (Compact) ApplyMetricsState(_hover);
+                if (Compact) ApplyMetricsState(DetailsVisible);
             });
         }
     }
@@ -353,6 +372,7 @@ public partial class WeatherCardControl : UserControl
         UpdatedTextProperty.Changed.AddClassHandler<WeatherCardControl>((c, _) => c.ApplyTexts());
         TodayViewProperty.Changed.AddClassHandler<WeatherCardControl>((c, _) => c.ApplyView());
         CompactProperty.Changed.AddClassHandler<WeatherCardControl>((c, _) => c.ApplyCompact());
+        DetailsAlwaysProperty.Changed.AddClassHandler<WeatherCardControl>((c, _) => c.ApplyDetailMode());
     }
 
     /// <summary>
@@ -389,7 +409,7 @@ public partial class WeatherCardControl : UserControl
         }
         if (compact)
         {
-            ApplyMetricsState(_hover);
+            ApplyMetricsState(DetailsVisible);
             EnsureMetricsTransitions();
         }
         // 版式切换不改变「放不放得下」的判定，指标区的显隐仍按当前档位来

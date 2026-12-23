@@ -743,6 +743,8 @@ public static class DesktopHost
     private static void ShowAllCore()
     {
         if (_main == null) return;
+        // 未登录 / 切号中的过渡帧：账号数据已清空，不能再按旧布局补默认数据卡并写盘
+        if (!AccountScopedData.HasAccount || !_main.IsLoggedIn) return;
         // 隐私锁定锁着时任何入口都不许把卡片放回桌面（双击、快捷键、登录恢复都会走到这里）
         if (PrivacyLock.IsLocked) return;
         if (!DesktopOwner.IsOwner)
@@ -777,7 +779,8 @@ public static class DesktopHost
             // 副屏没就绪时会把监控卡永久搬到主屏并落盘，用户看到的就是每次启动位置都在变。
             // 换过屏 / 分辨率变小这类真的看不见的情况，窗口自己的借屏逻辑也会兜住。
             // 数据卡关闭只收起窗口、保留配置；下次启动也不该自己冒出来
-            if (model.IsData && !model.Shown) continue;
+            // 开发模式关闭时，标了 DeveloperOnly 的新功能卡（如电网）即使配置里开着也不上桌
+            if (model.IsData && (!model.Shown || !DataCardCatalog.IsAvailable(model.Metric))) continue;
             if (Groups.Any(g => g.Model.Id == model.Id)) continue;
             pending.Enqueue(model);
         }
@@ -974,9 +977,29 @@ public static class DesktopHost
     /// 总开关关着（设置里关掉、托盘或双击桌面收起的都算）时保持收起，不该被一次登录顶回来。
     /// 设备分区的内容会由主视图模型在设备到手后经 <see cref="SyncDevices"/> 重绑。
     /// </summary>
+    /// <summary>
+    /// 切号 / 退出登录后重读当前账号的桌面布局：先收起旧窗口，再按账号目录里的配置重建内存布局，
+    /// 未登录时读到的是「关闭 + 无分组」，桌面不会残留上个账号的卡片；登录后由 RestoreAfterLogin 放回。
+    /// </summary>
+    public static void ReloadForAccount()
+    {
+        if (!_initialized) return;
+        HideAll();
+        _showQueue = null;
+        _borrowSpots.Clear();
+        _borrowStamp = "";
+        _layout = DesktopGroupStore.Load();
+        ApplyCardSizeForScreen();
+        NormalizeLayoutOnce();
+        NormalizeCardWidths();
+        NotifyGroupsChanged();
+        DesktopDoubleClickHook.Sync();
+        DataCardStateChanged?.Invoke();
+    }
+
     public static void RestoreAfterLogin()
     {
-        if (_main == null || !WidgetsVisible) return;
+        if (_main == null || !AccountScopedData.HasAccount || !_main.IsLoggedIn || !WidgetsVisible) return;
         ShowAll();
         NotifyGroupsChanged();
     }
@@ -1133,7 +1156,7 @@ public static class DesktopHost
         foreach (var key in DefaultDataCardKeys)
         {
             var def = DataCardCatalog.Find(key);
-            if (def is null) continue;
+            if (def is null || !DataCardCatalog.IsAvailable(key)) continue;
             var (x, y) = NextCardSpot(def);
             _layout.Groups.Add(new DesktopGroupModel
             {
@@ -2078,14 +2101,33 @@ public static class DesktopHost
 
     // ================= 数据卡 =================
 
-    /// <summary>数据卡指标清单（设置页按这个顺序铺「添加」按钮）。</summary>
-    public static IReadOnlyList<DataCardDef> DataCards => DataCardCatalog.All;
+    /// <summary>数据卡指标清单（设置页按这个顺序铺「添加」按钮；开发者模式关闭时自动过滤新功能卡）。</summary>
+    public static IReadOnlyList<DataCardDef> DataCards => DataCardCatalog.Available;
 
-    /// <summary>某个指标的数据卡当前在不在桌面上（配置存在且 Shown=true）。</summary>
+    /// <summary>某个指标的数据卡当前在不在桌面上（配置存在且 Shown=true；开发模式关闭时隐藏的新功能卡不算）。</summary>
     public static bool IsDataCardShown(string key)
     {
+        if (!DataCardCatalog.IsAvailable(key)) return false;
         var model = _layout.Groups.FirstOrDefault(g => g.IsData && g.Metric == key);
         return model is { Shown: true };
+    }
+
+    /// <summary>开发模式切换后同步桌面数据卡：关掉时收起新功能卡（保留配置），重新打开时按配置放回。</summary>
+    public static void RefreshDeveloperFeatures()
+    {
+        if (_main == null) return;
+        var removed = false;
+        foreach (var vm in Groups.OfType<DataCardVm>().Where(vm => !DataCardCatalog.IsAvailable(vm.MetricKey)).ToList())
+        {
+            if (Windows.Remove(vm.Model.Id, out var win)) RetireWindow(win);
+            Groups.Remove(vm);
+            vm.Detach();
+            CloseGroupDialogs(vm);
+            removed = true;
+        }
+        if (removed) NotifyGroupsChanged();
+        if (DeveloperFeatures.Visible && _layout.Enabled) ShowAll();
+        NotifyDataCardStateChanged();
     }
 
     public static DataCardVm? FindDataCard(string key)
@@ -2103,7 +2145,7 @@ public static class DesktopHost
     {
         if (_main == null) return null;
         var def = DataCardCatalog.Find(key);
-        if (def is null) return null;
+        if (def is null || !DataCardCatalog.IsAvailable(key)) return null;
 
         var model = _layout.Groups.FirstOrDefault(g => g.IsData && g.Metric == key);
         if (model is null)
@@ -2639,6 +2681,14 @@ public static class DesktopHost
     {
         if (Windows.Count == 0) return;
         foreach (var win in Windows.Values) win.ReapplyAppearance();
+    }
+
+    /// <summary>「详细信息展示情况」切换后立即刷新在显示的桌面数据卡，不用等下一次悬停。</summary>
+    public static void RefreshDataCardDetails()
+    {
+        if (Windows.Count == 0) return;
+        foreach (var win in Windows.Values)
+            if (win is MiHomeHub.Views.DataCardWindow card) card.RefreshDetailMode();
     }
 
     /// <summary>

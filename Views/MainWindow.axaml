@@ -110,14 +110,23 @@
                             ToolTip.Tip="{Binding HomeChipTip}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <!-- 登录后显示账号头像；没取到头像（未登录 / 网络失败）回落成与侧栏同一份细线房子。
-                                 20 px 见方：胶囊内高 30，上下各 5，左侧同为 5，四边对齐；房子图标居中于同一方框 -->
+                                 20 px 见方：胶囊内高 30，上下各 5，左侧同为 5，四边对齐。
+                                 图标按 24 栅格整体 Viewbox 缩放（不让 Path 自己 Stretch），再上提约 0.9 栅格单位做视觉居中，和旁边文字齐平 -->
                             <Panel Width="20" Height="20" VerticalAlignment="Center">
-                                <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.6"
-                                      StrokeLineCap="Round" StrokeJoin="Round"
-                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                      Data="{x:Static svc:NavIcons.HouseLine}"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                                      IsVisible="{Binding !HasAccountAvatar}" />
+                                <Viewbox Width="19" Height="19"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                         IsVisible="{Binding !HasAccountAvatar}">
+                                    <Panel Width="24" Height="24">
+                                        <Path StrokeThickness="1.6"
+                                              StrokeLineCap="Round" StrokeJoin="Round"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              Data="{x:Static svc:NavIcons.HouseLine}">
+                                            <Path.RenderTransform>
+                                                <TranslateTransform Y="-0.9" />
+                                            </Path.RenderTransform>
+                                        </Path>
+                                    </Panel>
+                                </Viewbox>
                                 <Border CornerRadius="10" ClipToBounds="True"
                                         IsVisible="{Binding HasAccountAvatar}">
                                     <Image Source="{Binding AccountAvatar}" Stretch="UniformToFill" />
@@ -330,6 +339,7 @@
                         Command="{Binding OpenAiChatCommand}" ToolTip.Tip="AI 小爱管家 · Ctrl+K">
                     <Grid>
                         <Border Classes="CapTint Ai" />
+                        <Ellipse Classes="FeatureDot" IsVisible="{Binding ShowAiButlerNewDot}" />
                         <StackPanel Orientation="Horizontal" Spacing="6"
                                     HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Path Width="13" Height="13" Stretch="Uniform"
@@ -349,6 +359,7 @@
                         ToolTip.Tip="3D 户型总览">
                     <Grid>
                         <Border Classes="CapTint Home3D" />
+                        <Ellipse Classes="FeatureDot" IsVisible="{Binding ShowHome3DNewDot}" />
                         <StackPanel Orientation="Horizontal" Spacing="6"
                                     HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Viewbox Width="15" Height="15" VerticalAlignment="Center">
@@ -442,7 +453,7 @@
                         <Button Classes="NavRow" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=3}" Tag="hotkey"
                                 Content="快捷键" Click="OnGotoHotkeys" />
                         <!-- 第三方：格力 / 美的 / 石头这类局域网直连设备单开一页，不混在房间清单里 -->
-                        <Button Classes="NavRow dev" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=4}" Tag="thirdparty"
+                        <Button Classes="NavRow dev" Classes.featuredot="{Binding ShowThirdPartyNewDot}" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=4}" Tag="thirdparty"
                                 IsVisible="{Binding DeveloperEntriesVisible}"
                                 Content="第三方" Click="OnGotoThirdParty" />
                     </StackPanel>

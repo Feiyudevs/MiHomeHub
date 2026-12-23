@@ -26,6 +26,7 @@ public partial class MainViewModel
         AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
                       () => LoadScenesAsync(),
                       (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
+        DismissAiButlerNewDot();
         AiChatHost.Open(AiChat);
     }
 
@@ -35,11 +36,26 @@ public partial class MainViewModel
     /// </summary>
     public void OpenFloorPlanAiChat()
     {
+        if (!DeveloperEntriesVisible) return;
         AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
                       () => LoadScenesAsync(),
                       (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
         AiChat.StartFloorPlanConversation();
         AiChatHost.Open(AiChat);
+    }
+
+    /// <summary>系统入口「语音输入法」（多步快捷键里用到）：小爱同学面板开着时开关它的语音输入，否则拉起小爱管家并开关一次收音。</summary>
+    public void ToggleVoiceInputFromEntry()
+    {
+        if (!DeveloperEntriesVisible) return;
+        if (IsVoiceOpen || IsVoicePopupOpen)
+        {
+            _ = ToggleVoiceDictationAsync();
+            return;
+        }
+
+        OpenAiChat();
+        AiChat.ToggleHotkeyDictation();
     }
 
     /// <summary>
@@ -48,6 +64,7 @@ public partial class MainViewModel
     /// </summary>
     public void AskAiAboutDevice(MijiaDevice device)
     {
+        if (!DeveloperEntriesVisible) return;
         Log($"【AI】设备详情页问 AI：{device.Name}");
         OpenAiChat();
         var where = string.IsNullOrWhiteSpace(device.RoomName) ? "" : $"（{device.RoomName}）";
@@ -65,6 +82,7 @@ public partial class MainViewModel
     [RelayCommand]
     private void OpenAiSettings()
     {
+        if (!DeveloperEntriesVisible) return;
         // 打开设置会把分栏复位到「通用」，所以先开门再切到 AI
         IsSettingsOpen = true;
         SettingsTab = 5;

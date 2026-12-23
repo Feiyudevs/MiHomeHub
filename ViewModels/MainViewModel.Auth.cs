@@ -86,14 +86,17 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>取消在途的扫码长轮询 / 换 token；关掉登录抽屉时打断，避免命令一直占着。</summary>
     private CancellationTokenSource? _authCts;
+    /// <summary>当前这轮扫码流程的令牌副本：CTS 释放后仍能判断某个异步结果是不是已经被新一轮顶替。</summary>
+    private CancellationToken _authToken;
 
     private CancellationToken BeginAuth()
     {
         _authCts?.Cancel();
         _authCts?.Dispose();
         _authCts = new CancellationTokenSource();
+        _authToken = _authCts.Token;
         _authBusy = true;
-        return _authCts.Token;
+        return _authToken;
     }
 
     private void CancelAuth()
@@ -103,7 +106,28 @@ public partial class MainViewModel : ObservableObject
         try { _authCts?.Dispose(); }
         catch { }
         _authCts = null;
+        _authToken = default;
         _authBusy = false;
+    }
+
+    /// <summary>这一轮扫码流程是否还是最新的（刷新 / 关面板后旧流程的回包直接作废）。</summary>
+    private bool IsAuthCurrent(CancellationToken ct) => _authBusy && _authToken == ct;
+
+    /// <summary>二维码按钮文案：还没出码是「获取二维码」，出过码后变成「刷新二维码」。</summary>
+    public string QrActionText => QrImage is not null ? "刷新二维码" : "获取二维码";
+
+    partial void OnQrImageChanged(Bitmap? value) => OnPropertyChanged(nameof(QrActionText));
+
+    /// <summary>登录面板一打开就自动取码，用户不用再点一下按钮；关掉时收掉长轮询并释放二维码位图。</summary>
+    partial void OnIsLoginOpenChanged(bool value)
+    {
+        if (!value)
+        {
+            CancelAuth();
+            ClearQrImage();
+            return;
+        }
+        if (!_authBusy) _ = QrLoginAsync();
     }
 
     /// <summary>清空并释放二维码位图；Skia 像素在原生堆，光置 null 不 Dispose 会一直占内存。</summary>
@@ -115,8 +139,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 登录入口：只打开登录面板并露出可点的按钮，不自动发网络请求。
-    /// 此前一进来就生成二维码、长轮询又占住命令，关掉后再点会点不动。
+    /// 登录入口：打开登录面板并自动取码（见 <see cref="OnIsLoginOpenChanged"/>）。
     /// </summary>
     [RelayCommand]
     private void Login()
@@ -125,13 +148,10 @@ public partial class MainViewModel : ObservableObject
         RememberCurrentAccount();
         IsHomeOpen = false;
         IsSettingsOpen = false;
+        var wasOpen = IsLoginOpen;
         IsLoginOpen = true;
-        ClearQrImage();
-        QrHint = _auth.HasValidAuth()
-            ? "扫码后切换为另一个米家账号，当前账号会留在本机账号列表里"
-            : TempLogin
-                ? "勾了仅本次生效：扫码后不保存，关闭应用需重新登录"
-                : "点击获取二维码，用米家 App 扫码登录";
+        // 面板本来就开着（没触发 IsLoginOpen 变更）时手动再来一轮
+        if (wasOpen) _ = QrLoginAsync();
     }
 
     /// <summary>
@@ -158,33 +178,31 @@ public partial class MainViewModel : ObservableObject
         }
         finally
         {
-            if (_authCts is null || _authCts.Token == ct) _authBusy = false;
+            if (_authToken == ct) _authBusy = false;
         }
 
         if (_auth.HasValidAuth()) return;
-        IsLoginOpen = true;
         QrHint = "登录已失效，请重新扫码登录";
+        IsLoginOpen = true;
     }
 
-    /// <summary>开始扫码（登录抽屉里唯一入口）。</summary>
+    /// <summary>获取 / 刷新二维码并等待扫码（登录面板里唯一入口）。</summary>
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task QrLoginAsync()
     {
         IsSettingsOpen = false;
         IsLoginOpen = true;
-        if (_authBusy)
-        {
-            QrHint = "正在登录，请稍候…";
-            return;
-        }
 
         // 扫码前记着现在是谁：扫完 uid 变了说明换了个账号，界面数据要整批重来
         var beforeUid = _auth.Auth.UserId;
+        // 重新取码（刷新 / 重试）先顶掉上一轮长轮询：旧流程的回包靠 IsAuthCurrent 丢弃，不会冲掉新码状态
         var ct = BeginAuth();
+        ClearQrImage();
         QrHint = "正在获取二维码…";
         try
         {
             var data = await _auth.GetQrLoginDataAsync(ct);
+            if (!IsAuthCurrent(ct)) return;
             if (data == null)
             {
                 QrHint = ct.IsCancellationRequested ? "已取消" : "获取二维码失败，请重试";
@@ -207,11 +225,12 @@ public partial class MainViewModel : ObservableObject
             Log("二维码已生成，等待扫码…");
 
             var ok = await _auth.WaitForScanAsync(data.Value.lp, ct);
-            if (ct.IsCancellationRequested)
+            if (!IsAuthCurrent(ct)) return;
+            // 凭证其实已经换到（只是长轮询回来的状态有偏差）时按成功处理，别把用户留在失败提示上
+            if (!ok && _auth.HasValidAuth())
             {
-                QrHint = "已取消";
-                ClearQrImage();
-                return;
+                Log($"扫码返回失败但凭证已就绪，按成功处理：{_auth.LastScanError}");
+                ok = true;
             }
             if (ok)
             {
@@ -237,17 +256,20 @@ public partial class MainViewModel : ObservableObject
         }
         catch (OperationCanceledException)
         {
+            // 被新一轮刷新或关面板打断的旧流程什么都不该改
+            if (!IsAuthCurrent(ct)) return;
             QrHint = "已取消";
             ClearQrImage();
         }
         catch (Exception ex)
         {
+            if (!IsAuthCurrent(ct)) return;
             QrHint = $"登录出错：{ex.Message}";
             Log($"错误：{ex.Message}");
         }
         finally
         {
-            if (_authCts is null || _authCts.Token == ct) _authBusy = false;
+            if (_authToken == ct) _authBusy = false;
         }
     }
 
@@ -282,6 +304,11 @@ public partial class MainViewModel : ObservableObject
         // 先按当前账号删缓存文件与账号记录，再清凭证（缓存路径靠 ActiveUid 定位）
         if (!string.IsNullOrEmpty(uid) && MijiaAuth.PersistToDisk) AccountStore.Remove(uid);
         DeviceCacheStore.Clear();
+        // 账号级数据（快捷键 / 定时联动 / 桌面布局 / 3D 方案）跟着账号一起删：先让排队中的旧写入作废 / 落完
+        HotkeyStore.AbortPendingWrites();
+        DesktopGroupStore.Flush();
+        AccountScopedData.DeleteAccount(uid);
+        AccountScopedData.DeleteGuest();
         AccountStore.ActiveUid = "";
         _auth.Logout();
         // 临时登录开关跟着复位：退出后回到「默认保存」的常态
@@ -488,6 +515,13 @@ public partial class MainViewModel : ObservableObject
         foreach (var d in _allDevices)
             d.Icon = null;
         _allDevices.Clear();
+        // 派生列表跟着清：否则退出后切一下房间 / 搜一下关键词就会从旧 _cardDevices 把设备重新铺回来
+        foreach (var card in _channelCards.Values) card.DetachChannelCard();
+        _channelCards.Clear();
+        _visibleDevices = new List<MijiaDevice>();
+        _cardDevices = new List<MijiaDevice>();
+        _homeGroupQueue.Clear();
+        StopHomeGroupPump();
         // 其他家庭的数据源设备跟着会话一起清掉，重新登录后再按开关补拉
         _extraSourceDevices.Clear();
         _extraSourcesHomeId = "";
@@ -506,9 +540,22 @@ public partial class MainViewModel : ObservableObject
 
         Devices.Clear();
         OfflineDevices.Clear();
+        HiddenDevices.Clear();
+        HasHiddenDevices = false;
+        HiddenSectionText = "";
+        HiddenSectionExpanded = false;
+        DeletedDevices.Clear();
+        HasDeletedDevices = false;
+        DeletedDevicesHint = "暂无已移除设备";
         HasOfflineDevices = false;
         OfflineSectionText = "";
         OfflineSectionExpanded = true;
+        StatOnDevices.Clear();
+        StatOffDevices.Clear();
+        StatRoomTabs.Clear();
+        HasStatOnDevices = false;
+        HasStatOffDevices = false;
+        HasStatRoomTabs = false;
         HomeGroups.Clear();
         Rooms.Clear();
         SceneItems.Clear();
@@ -605,6 +652,9 @@ public partial class MainViewModel : ObservableObject
         BannerOffline = 0;
         BannerLightOn = 0;
         BannerLightTotal = 0;
+
+        // 快捷键、本地定时 / 联动、桌面组件、3D Home 都是账号级数据：切号换成新账号的，退出回到空态
+        ReloadAccountScopedFeatures();
 
         // 退出登录后立即强制回收：压缩 LOH、执行完整 GC，并请示 Windows 收缩工作集，
         // 让内存立即回落，不再等待 30 秒空闲自动回收或下一次 GC。

@@ -19,6 +19,9 @@ public sealed partial class AlertMessage : ObservableObject
     public DateTime Time { get; init; }
     public HotkeyToastGlyph Glyph { get; init; }
 
+    /// <summary>开发模式专属告警（如 AI 主动巡检）：开发模式关闭时从消息中心一并清掉。</summary>
+    public bool DeveloperOnly { get; init; }
+
     /// <summary>点击后要去的动作（打开设备详情 / 摄像头回看 / 离线清单），没有就不可跳转。</summary>
     public Action? Jump { get; init; }
 
@@ -68,11 +71,12 @@ public static class AlertInbox
     }
 
     /// <summary>记一条告警消息（任意线程可调）。</summary>
-    public static void Add(string head, string body, HotkeyToastGlyph glyph, Action? jump)
+    public static void Add(string head, string body, HotkeyToastGlyph glyph, Action? jump, bool developerOnly = false)
     {
+        if (developerOnly && !DeveloperFeatures.Visible) return;
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Add(head, body, glyph, jump));
+            Dispatcher.UIThread.Post(() => Add(head, body, glyph, jump, developerOnly));
             return;
         }
 
@@ -85,7 +89,8 @@ public static class AlertInbox
             Time = now,
             TimeText = now.ToString("HH:mm"),
             Glyph = glyph,
-            Jump = jump
+            Jump = jump,
+            DeveloperOnly = developerOnly
         };
         Items.Insert(0, item);
         while (Items.Count > MaxItems) Items.RemoveAt(Items.Count - 1);
@@ -122,6 +127,20 @@ public static class AlertInbox
         if (Items.Count == 0) return;
         Items.Clear();
         Changed?.Invoke();
+    }
+
+    /// <summary>开发模式关闭：把只属于开发功能的告警消息（如 AI 巡检）从消息中心移除。</summary>
+    public static void RemoveDeveloperOnly()
+    {
+        if (DeveloperFeatures.Visible || Items.Count == 0) return;
+        var removed = false;
+        for (var i = Items.Count - 1; i >= 0; i--)
+        {
+            if (!Items[i].DeveloperOnly) continue;
+            Items.RemoveAt(i);
+            removed = true;
+        }
+        if (removed) Changed?.Invoke();
     }
 
     /// <summary>点消息本体：能跳转的先标已读再执行跳转动作。</summary>

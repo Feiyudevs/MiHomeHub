@@ -10,7 +10,9 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using MiHomeHub.Converters;
 using MiHomeHub.Models;
+using MiHomeHub.Services;
 using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.ViewModels;
@@ -29,6 +31,9 @@ public enum TargetPickerMode
 
     /// <summary>户型设备点位绑定真机：只选设备、可多选，确定后带回 did 列表。</summary>
     MultipleDevices,
+
+    /// <summary>搜图换图标：从设备 / 房间 / 场景里单选一个要换图标的对象。</summary>
+    IconTarget,
 }
 
 /// <summary>
@@ -41,6 +46,9 @@ public enum TargetPickerMode
 public partial class TargetPickerVm : ObservableObject
 {
     private const string NoRoom = "未分配房间";
+
+    /// <summary>搜图换图标选对象时，房间目标单独成组的标题。</summary>
+    private const string IconTargetRoomGroupTitle = "房间";
 
     /// <summary>场景组的标题，同时也是筛选条上那枚胶囊的文案。</summary>
     public const string SceneGroupTitle = "场景";
@@ -86,6 +94,7 @@ public partial class TargetPickerVm : ObservableObject
     public string ConfirmText => _mode switch
     {
         TargetPickerMode.SingleDevice => "确定",
+        TargetPickerMode.IconTarget => "设为图标对象",
         TargetPickerMode.MultipleDevices => "绑定所选",
         _ => "确定，带回所选",
     };
@@ -100,6 +109,7 @@ public partial class TargetPickerVm : ObservableObject
     public string EmptyText => _mode switch
     {
         TargetPickerMode.MultipleTargets => "没有匹配的设备、场景或系统入口",
+        TargetPickerMode.IconTarget => "没有匹配的设备、房间或场景",
         _ => _active?.IsScene == true ? $"没有匹配的{_active.Title}" : "没有匹配的设备",
     };
 
@@ -114,6 +124,14 @@ public partial class TargetPickerVm : ObservableObject
         ? "搜索设备或房间…"
         : "搜索设备、场景或房间…";
 
+    /// <summary>搜索框占位文案：各模式按能搜到的对象来写。</summary>
+    public string SearchPlaceholder => _mode switch
+    {
+        TargetPickerMode.MultipleDevices => "搜索设备或房间…",
+        TargetPickerMode.IconTarget => "搜索设备、房间或场景…",
+        _ => "搜索设备、场景或系统入口…",
+    };
+
     /// <summary>底部「取消 / 确定」在需要二次确认的模式出现。</summary>
     public bool ShowConfirm => _mode != TargetPickerMode.ImmediateCommit;
 
@@ -121,7 +139,7 @@ public partial class TargetPickerVm : ObservableObject
     {
         // 一台都不选也允许确定：这就是「解绑所有真机」，和取消（不改）区分开
         TargetPickerMode.MultipleDevices => true,
-        TargetPickerMode.SingleDevice => SelectedItem != null,
+        TargetPickerMode.SingleDevice or TargetPickerMode.IconTarget => SelectedItem != null,
         _ => _order.Count > 0,
     };
 
@@ -130,7 +148,7 @@ public partial class TargetPickerVm : ObservableObject
         get
         {
             if (_mode == TargetPickerMode.ImmediateCommit) return $"已选 {CountSelection()} 项";
-            if (_mode == TargetPickerMode.SingleDevice)
+            if (_mode is TargetPickerMode.SingleDevice or TargetPickerMode.IconTarget)
                 return SelectedItem == null ? "还没选" : "已选 1 项";
             if (_mode == TargetPickerMode.MultipleDevices)
                 return _order.Count == 0 ? "还没选" : $"已选 {_order.Count} 台";
@@ -222,7 +240,7 @@ public partial class TargetPickerVm : ObservableObject
             _all.Add(new PickerItem { Scene = s, IsIn = request.SelectedIds.Contains(s.Scene.SceneId) });
 
         // 内置系统入口：不依赖设备与登录态，永远排在「系统」组里供勾选
-        foreach (var e in HotkeySystemEntries.All)
+        foreach (var e in HotkeySystemEntries.Available)
         {
             _all.Add(new PickerItem
             {
@@ -289,6 +307,47 @@ public partial class TargetPickerVm : ObservableObject
         UpdateSubtitle();
     }
 
+    /// <summary>搜图换图标：从设备 / 房间 / 场景里单选一个要设成图标的对象。</summary>
+    public void ConfigureIconTargets(
+        IReadOnlyList<AiIconTarget> targets,
+        AiIconTarget? selected,
+        string emptySubtitle,
+        string footerHint)
+    {
+        _mode = TargetPickerMode.IconTarget;
+        Target = null;
+        _group = null;
+        _all.Clear();
+        _order.Clear();
+        _emptySubtitle = emptySubtitle;
+        FooterHint = footerHint;
+
+        foreach (var t in targets)
+        {
+            _all.Add(new PickerItem
+            {
+                IconTarget = t,
+                IconTargetImage = t.BeforeImage,
+                IconTargetGlyph = GlyphForIconTarget(t),
+                IsIn = selected is not null
+                       && t.Scope == selected.Scope
+                       && string.Equals(t.Key, selected.Key, StringComparison.Ordinal),
+            });
+        }
+
+        Title = "选择设备 / 房间 / 场景";
+        NotifyMode();
+        ApplyFilter();
+        UpdateSubtitle();
+    }
+
+    private static Geometry? GlyphForIconTarget(AiIconTarget target)
+    {
+        if (target.Scope == CustomIconStore.RoomScope) return LookupGeometry("GeoRoom");
+        if (target.Scope == CustomIconStore.SceneScope) return LookupGeometry("GeoScene");
+        return DeviceIconConverter.For(target.IconKey);
+    }
+
     /// <summary>点位绑定带回的 did（按勾选顺序）。</summary>
     public List<string> SelectedDids => _order
         .Select(key => _all.FirstOrDefault(i => KeyOf(i) == key)?.Device?.Did)
@@ -302,6 +361,9 @@ public partial class TargetPickerVm : ObservableObject
     public PickerItem? SelectedItem => _all.FirstOrDefault(i => i.IsIn);
 
     public MijiaDevice? SelectedDevice => _mode == TargetPickerMode.SingleDevice ? SelectedItem?.Device : null;
+
+    /// <summary>搜图换图标模式带回的对象。</summary>
+    public AiIconTarget? SelectedIconTarget => _mode == TargetPickerMode.IconTarget ? SelectedItem?.IconTarget : null;
 
     /// <summary>多选模式带回的控制卡片（默认动作：设备切换 / 场景执行 / 自动化开启）。</summary>
     public List<HotkeyStep> SelectedSteps
@@ -373,6 +435,11 @@ public partial class TargetPickerVm : ObservableObject
                 UpdateSubtitle();
                 break;
 
+            case TargetPickerMode.IconTarget:
+                foreach (var i in _all) i.IsIn = ReferenceEquals(i, item);
+                UpdateSubtitle();
+                break;
+
             default:
                 if (item.IsIn)
                 {
@@ -432,6 +499,7 @@ public partial class TargetPickerVm : ObservableObject
         OnPropertyChanged(nameof(SearchHint));
         OnPropertyChanged(nameof(ShowConfirm));
         OnPropertyChanged(nameof(ConfirmText));
+        OnPropertyChanged(nameof(SearchPlaceholder));
         OnPropertyChanged(nameof(EmptyText));
         NotifySelection();
     }
@@ -441,6 +509,7 @@ public partial class TargetPickerVm : ObservableObject
         OnPropertyChanged(nameof(CanConfirm));
         OnPropertyChanged(nameof(SelectionText));
         OnPropertyChanged(nameof(SelectedDevice));
+        OnPropertyChanged(nameof(SelectedIconTarget));
         OnPropertyChanged(nameof(SelectedItem));
     }
 
@@ -471,6 +540,10 @@ public partial class TargetPickerVm : ObservableObject
                 Subtitle = SelectedItem?.Name is { } name ? $"已选「{name}」，点确定继续" : _emptySubtitle;
                 break;
 
+            case TargetPickerMode.IconTarget:
+                Subtitle = SelectedItem?.Name is { } picked ? $"已选「{picked}」，点确定继续" : _emptySubtitle;
+                break;
+
             case TargetPickerMode.MultipleDevices:
                 Subtitle = _order.Count > 0
                     ? $"{_multiSubtitleBase} · 已选 {_order.Count} 台"
@@ -489,6 +562,12 @@ public partial class TargetPickerVm : ObservableObject
 
     private void ApplyFilter()
     {
+        if (_mode == TargetPickerMode.IconTarget)
+        {
+            ApplyIconTargetFilter();
+            return;
+        }
+
         var q = SearchText.Trim();
 
         _rooms.Clear();
@@ -542,13 +621,57 @@ public partial class TargetPickerVm : ObservableObject
         RebuildGroups();
     }
 
+    /// <summary>搜图换图标：设备按房间分组，房间与场景各合成一组，跟着搜索词过滤。</summary>
+    private void ApplyIconTargetFilter()
+    {
+        var q = SearchText.Trim();
+        _rooms.Clear();
+        _thirdPartyGroup = null;
+        _sceneGroup = null;
+        _systemGroup = null;
+
+        var matched = _all
+            .Where(i => i.IconTarget != null)
+            .Where(i => q.Length == 0
+                        || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                        || i.IconTarget!.KindLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
+                        || (i.IconTarget.RoomName ?? "").Contains(q, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        foreach (var g in matched
+                     .Where(i => i.IconTarget!.Scope == CustomIconStore.DeviceScope)
+                     .GroupBy(i => string.IsNullOrWhiteSpace(i.IconTarget!.RoomName) ? NoRoom : i.IconTarget!.RoomName!)
+                     .OrderBy(g => string.Equals(g.Key, NoRoom, StringComparison.Ordinal) ? 1 : 0)
+                     .ThenByDescending(g => g.Count())
+                     .ThenBy(g => g.Key, StringComparer.CurrentCulture))
+        {
+            _rooms.Add(new PickerGroup(g.Key, g.OrderBy(i => i.Name, StringComparer.CurrentCulture)));
+        }
+
+        var rooms = matched
+            .Where(i => i.IconTarget!.Scope == CustomIconStore.RoomScope)
+            .OrderBy(i => i.Name, StringComparer.CurrentCulture)
+            .ToList();
+        if (rooms.Count > 0) _rooms.Add(new PickerGroup(IconTargetRoomGroupTitle, rooms));
+
+        var scenes = matched
+            .Where(i => i.IconTarget!.Scope == CustomIconStore.SceneScope)
+            .OrderBy(i => i.Name, StringComparer.CurrentCulture)
+            .ToList();
+        _sceneGroup = scenes.Count > 0 ? new PickerGroup(SceneGroupTitle, scenes, true) : null;
+
+        _active = null;
+        RebuildTabs();
+        RebuildGroups();
+    }
+
     private void RebuildTabs()
     {
         Tabs.Clear();
         Tabs.Add(new PickerTab(null, "全部", true));
         if (_thirdPartyGroup != null) Tabs.Add(new PickerTab(_thirdPartyGroup, _thirdPartyGroup.Title, false));
         if (_systemGroup != null) Tabs.Add(new PickerTab(_systemGroup, SystemGroupTitle, false));
-        if (_sceneGroup != null) Tabs.Add(new PickerTab(_sceneGroup, SceneGroupTitle, false));
+        if (_sceneGroup != null) Tabs.Add(new PickerTab(_sceneGroup, _sceneGroup.Title, false));
         foreach (var room in _rooms)
             Tabs.Add(new PickerTab(room, room.Title, false));
     }
@@ -644,6 +767,19 @@ public partial class PickerItem : ObservableObject
 
     public bool IsSystem => System != null;
 
+    /// <summary>选对象入口（仅搜图换图标模式）：要设成图标的对象，决定卡片预览与选中结果。</summary>
+    public AiIconTarget? IconTarget { get; init; }
+
+    /// <summary>图标对象当前用的图（真机图 / 自定义图标）；没有就画线稿。</summary>
+    public IImage? IconTargetImage { get; init; }
+
+    /// <summary>图标对象没有现成图片时的兜底线稿。</summary>
+    public Geometry? IconTargetGlyph { get; init; }
+
+    public bool IsIconTarget => IconTarget != null;
+
+    public bool HasIconTargetImage => IconTargetImage != null;
+
     /// <summary>设备头像是网络图：图标与占位几何二选一，场景卡两者都不显示（走场景自带图标）。</summary>
     public bool HasPhoto => Device?.Icon != null;
 
@@ -653,17 +789,19 @@ public partial class PickerItem : ObservableObject
     public bool HasCustomIcon => Device?.HasCustomIcon == true;
 
     /// <summary>卡片名称：按键卡用「键名 · 父设备」，和首页卡片保持一致。</summary>
-    public string Name => System?.Name ?? Scene?.Name ?? Device?.CardName ?? "";
+    public string Name => System?.Name ?? Scene?.Name ?? Device?.CardName ?? IconTarget?.Label ?? "";
 
     /// <summary>设备已离线：卡片右侧摆「离线」角标、名称压暗；场景 / 系统入口没有这个状态。</summary>
     public bool IsOffline => Device is { IsOnline: false };
 
     /// <summary>卡片副标题：设备类别 / 场景 / 系统（房间已经做成分组标题了，副标题再写房间是重复信息）。</summary>
-    public string Category => System != null
-        ? TargetPickerVm.SystemGroupTitle
-        : Scene != null
-            ? TargetPickerVm.SceneGroupTitle
-            : TargetPickerVm.CategoryOf(Device!);
+    public string Category => IconTarget != null
+        ? IconTarget.KindLabel
+        : System != null
+            ? TargetPickerVm.SystemGroupTitle
+            : Scene != null
+                ? TargetPickerVm.SceneGroupTitle
+                : TargetPickerVm.CategoryOf(Device!);
 
     [ObservableProperty] private bool _isIn;
 }

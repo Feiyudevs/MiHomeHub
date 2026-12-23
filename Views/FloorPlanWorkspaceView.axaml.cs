@@ -162,6 +162,28 @@ public partial class FloorPlanWorkspaceView : UserControl
         _editor?.CloseLivePreview();
     }
 
+    /// <summary>
+    /// 切号 / 退出登录：丢掉按旧账号目录加载出来的总览与编辑器，下次进入按新账号的方案目录重建。
+    /// 编辑器先停掉自动保存，避免被移除后把旧账号的文档又写回磁盘。
+    /// </summary>
+    public void ResetForAccountChange()
+    {
+        _stack.Clear();
+        if (_overview is not null)
+        {
+            _overview.ReleaseCaches();
+            Root.Children.Remove(_overview);
+            _overview = null;
+        }
+        if (_editor is not null)
+        {
+            _editor.DiscardForAccountReset();
+            Root.Children.Remove(_editor);
+            _editor = null;
+        }
+        _cachesReleased = false;
+    }
+
     /// <summary>刚释放过缓存：重新显示时要在布局跑完后再补一帧，否则页面会是空的。</summary>
     private bool _cachesReleased;
 

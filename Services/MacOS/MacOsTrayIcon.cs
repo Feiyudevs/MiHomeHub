@@ -46,6 +46,11 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend
     /// <summary>macOS 上右键和左键走同一个动作，不再单独暴露。</summary>
     public event Action? RightClicked { add { } remove { } }
 
+    /// <summary>macOS 状态栏点击不区分单击 / 双击。</summary>
+    public event Action? DoubleClicked { add { } remove { } }
+
+    public Func<bool>? DeferLeftClick { get; set; }
+
     /// <summary>macOS 没有托盘 hover 回调，事件留空实现。</summary>
     public event Action? Hovered { add { } remove { } }
 

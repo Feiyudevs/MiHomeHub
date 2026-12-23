@@ -52,6 +52,7 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     private const ulong FlagControl = 0x00040000;
     private const ulong FlagAlternate = 0x00080000;
     private const ulong FlagCommand = 0x00100000;
+    private const ulong FlagSecondaryFn = 0x00800000;
 
     /// <summary>CGEventSourceStateID：读当前系统级修饰键状态。</summary>
     private const int SourceStateHidSystem = 1;
@@ -61,6 +62,9 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
 
     /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
     public event Action<HotkeyBinding>? Triggered;
+
+    /// <summary>命中过的绑定松开（已在 UI 线程上投递）：语音输入法靠它区分短按与长按。</summary>
+    public event Action<HotkeyBinding>? Released;
 
     /// <summary>录制完成（已在 UI 线程上投递）。</summary>
     public event Action<HotkeyCombo>? Captured;
@@ -87,6 +91,12 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
 
     /// <summary>已吞掉按下事件的主键：对应的抬键也要吞，避免前台程序只收到半次按键。</summary>
     private readonly HashSet<int> _swallowed = new();
+
+    /// <summary>按下时命中的绑定：抬键时按主键找回它并通知松开。</summary>
+    private readonly Dictionary<int, HotkeyBinding> _pressed = new();
+
+    /// <summary>Fn 之前是否处于按下态：Fn 不走 KeyDown，只能从 FlagsChanged 的变化里判断。</summary>
+    private bool _fnDown;
 
     private nint _tap;
 
@@ -198,6 +208,7 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         }
 
         string? error = null;
+        var needFnTap = false;
 
         // 1) 不该在的先注销（绑定被删 / 被停用 / 整体关闭）
         List<string> staleIds;
@@ -225,6 +236,13 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         // 2) 缺的补上、改了组合键的重注册
         foreach (var binding in wanted)
         {
+            // Fn 不走 Carbon（没有对应键码与修饰键）：靠 tap 的 FlagsChanged 收按下 / 松开
+            if (HotkeyKeyMap.IsFnKey(binding.VirtualKey))
+            {
+                needFnTap = true;
+                continue;
+            }
+
             if (!MacOsKeyCodeMap.TryCarbonKeyCode(binding.VirtualKey, out var keyCode))
             {
                 error ??= $"快捷键 {HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey)} 的按键在这台 Mac 上没有对应键码，注册失败";
@@ -276,6 +294,15 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
                 _carbonRegistrations[binding.Id] = new CarbonRegistration { ComboId = comboId, KeyCode = keyCode, Modifiers = modifiers };
                 _carbonBindings[comboId] = binding;
             }
+        }
+
+        // Fn 绑定要 tap 在手才能收到 FlagsChanged；没有辅助功能权限时会失败，提示用户换组合或去授权
+        if (needFnTap && !_tapEnabled)
+        {
+            bool tapReady;
+            lock (Gate) tapReady = EnsureTap();
+            if (!tapReady)
+                error ??= "Fn 键需要「系统设置 → 隐私与安全性 → 辅助功能」授权才能用，可换一个组合键";
         }
 
         lock (Gate) _lastRegistrationError = error;
@@ -448,6 +475,7 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
             _captureModifiers = ModifiersOf(CGEventSourceFlagsState(SourceStateHidSystem));
             _downAt.Clear();
             _swallowed.Clear();
+            _pressed.Clear();
         }
 
         DesktopLog.Write($"hotkey capture start (mods={_captureModifiers}, globalTap={ready})");
@@ -548,7 +576,7 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
                 case CgEventType.KeyUp:
                     return HandleKeyUp(cgEvent);
                 case CgEventType.FlagsChanged:
-                    HandleFlagsChanged();
+                    HandleFlagsChanged(cgEvent);
                     return cgEvent;
                 case CgEventType.TapDisabledByTimeout:
                 case CgEventType.TapDisabledByUserInput:
@@ -618,7 +646,12 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         // 长按只吞键、不再重复触发：否则按住组合键会把按键漏进前台程序
         if (!IsRestarted(keyCode))
         {
-            lock (Gate) _swallowed.Add(keyCode);
+            lock (Gate)
+            {
+                _swallowed.Add(keyCode);
+                _pressed[keyCode] = binding;
+            }
+
             Post(() => Triggered?.Invoke(binding));
         }
 
@@ -628,28 +661,57 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
     private nint HandleKeyUp(nint cgEvent)
     {
         var keyCode = (int)CGEventGetIntegerValueField(cgEvent, CgEventField.KeyboardEventKeycode);
+        HotkeyBinding? released = null;
+        bool swallowed;
         lock (Gate)
         {
             _downAt.Remove(keyCode);
-            // 被吞掉的那次按下，抬键也吞掉，前台程序不会收到「只有抬键」的残影
-            if (_swallowed.Remove(keyCode)) return nint.Zero;
+            if (_pressed.Remove(keyCode, out var held)) released = held;
+            swallowed = _swallowed.Remove(keyCode);
         }
 
-        return cgEvent;
+        if (released is not null) Post(() => Released?.Invoke(released));
+        // 被吞掉的那次按下，抬键也吞掉，前台程序不会收到「只有抬键」的残影
+        return swallowed || released is not null ? nint.Zero : cgEvent;
     }
 
-    /// <summary>修饰键变化：录制时用来实时刷新「已按下的键」提示。</summary>
-    private void HandleFlagsChanged()
+    /// <summary>修饰键变化：录制时刷新「已按下的键」提示；非录制时用来接 Fn 的按下 / 松开。</summary>
+    private void HandleFlagsChanged(nint cgEvent)
     {
-        if (!Capturing) return;
-        var modifiers = ModifiersOf(CGEventSourceFlagsState(SourceStateHidSystem));
-        lock (Gate)
+        if (Capturing)
         {
-            if (!_capturing) return;
-            _captureModifiers = modifiers;
+            var modifiers = ModifiersOf(CGEventSourceFlagsState(SourceStateHidSystem));
+            lock (Gate)
+            {
+                if (!_capturing) return;
+                _captureModifiers = modifiers;
+            }
+
+            PostCaptureProgress();
+            return;
         }
 
-        PostCaptureProgress();
+        var fnDown = (CGEventGetFlags(cgEvent) & FlagSecondaryFn) != 0;
+        HotkeyBinding? fnBinding = null;
+        lock (Gate)
+        {
+            if (fnDown == _fnDown) return;
+            _fnDown = fnDown;
+            if (!_enabled) return;
+            foreach (var binding in _bindings)
+            {
+                if (!binding.Enabled) continue;
+                if (!HotkeyKeyMap.IsFnKey(binding.VirtualKey)) continue;
+                if ((HotkeyModifier)binding.Modifiers != HotkeyModifier.None) continue;
+                fnBinding = binding;
+                break;
+            }
+        }
+
+        if (fnBinding is null) return;
+        var target = fnBinding;
+        if (fnDown) Post(() => Triggered?.Invoke(target));
+        else Post(() => Released?.Invoke(target));
     }
 
     /// <summary>同一主键的连续 KeyDown（系统自动重复）返回 true；正常按下会登记时间戳。</summary>

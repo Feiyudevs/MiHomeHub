@@ -86,7 +86,7 @@ public static class ImageGenClient
             watch.Stop();
 
             if (!response.IsSuccessStatusCode)
-                return new AiTestResult(false, DescribeTestError(response.StatusCode, text), "");
+                return new AiTestResult(false, AiApiError.Describe((int)response.StatusCode, text), "");
 
             var ids = ReadModelIds(text);
             // 预设厂商的模型是目录自带的，列表接口未必全收录；只对自定义接口核对模型名
@@ -143,29 +143,6 @@ public static class ImageGenClient
         {
             return null;
         }
-    }
-
-    /// <summary>测试阶段的错误提示：针对模型列表接口，不套用出图接口的「尺寸不支持」说法。</summary>
-    private static string DescribeTestError(HttpStatusCode statusCode, string body)
-    {
-        var status = (int)statusCode;
-        var hint = status switch
-        {
-            401 or 403 => "密钥被拒绝，检查 API Key",
-            404 => "接口地址无效，检查是否填了完整地址",
-            429 => "请求太频繁或额度用完了",
-            >= 500 => "服务端异常，稍后再试",
-            _ => "",
-        };
-
-        var message = ExtractMessage(body);
-        if (string.IsNullOrWhiteSpace(message))
-            message = body.Length > 240 ? body[..240] : body;
-
-        var text = $"HTTP {status}";
-        if (hint.Length > 0) text += $" · {hint}";
-        if (!string.IsNullOrWhiteSpace(message)) text += $" · {message.Trim()}";
-        return text;
     }
 
     public static Task<ImageGenReply> GenerateAsync(
@@ -849,6 +826,12 @@ public static class ImageGenClient
 
         if (items.Count > 0) return new ImageGenReply(true, items, null);
 
+        // 通义原生口出错时是 200 + {"code":…,"message":…}，交给统一识别器翻成中文原因
+        if (root.ValueKind == JsonValueKind.Object
+            && (root.TryGetProperty("error", out _) || root.TryGetProperty("code", out _))
+            && ReadMessage(root).Length > 0)
+            return ImageGenReply.Fail(AiApiError.DescribeBody(text));
+
         var error = ReadMessage(root);
         if (error.Length == 0) error = fallback;
         return ImageGenReply.Fail(error.Length > 0 ? error : "服务没有返回图片");
@@ -872,7 +855,7 @@ public static class ImageGenClient
         var root = doc.RootElement;
 
         if (root.TryGetProperty("error", out _))
-            return (items, ReadMessage(root));
+            return (items, AiApiError.DescribeBody(text));
 
         if (!root.TryGetProperty("candidates", out var candidates)
             || candidates.ValueKind != JsonValueKind.Array)
@@ -917,6 +900,8 @@ public static class ImageGenClient
             || data.ValueKind != JsonValueKind.Array
             || data.GetArrayLength() == 0)
         {
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out _))
+                return ImageGenReply.Fail(AiApiError.DescribeBody(text));
             var message = ReadMessage(root);
             return ImageGenReply.Fail(message.Length > 0 ? message : "服务没有返回图片");
         }
@@ -985,43 +970,9 @@ public static class ImageGenClient
             ? value.GetString() ?? ""
             : "";
 
-    /// <summary>把服务端错误整理成一句能看懂的话。</summary>
+    /// <summary>把服务端错误整理成一句能看懂的话；绘图场景 400 多半是尺寸或模型不支持。</summary>
     private static string DescribeError(HttpStatusCode statusCode, string body)
-    {
-        var status = (int)statusCode;
-        var hint = status switch
-        {
-            400 => "请求被拒绝，多半是尺寸或模型名不支持",
-            401 or 403 => "密钥被拒绝，检查 API Key",
-            404 => "接口地址或模型不存在",
-            429 => "请求太频繁或额度用完了",
-            >= 500 => "服务端异常，稍后再试",
-            _ => "",
-        };
-
-        var message = ExtractMessage(body);
-        if (string.IsNullOrWhiteSpace(message))
-            message = body.Length > 240 ? body[..240] : body;
-
-        var text = $"HTTP {status}";
-        if (hint.Length > 0) text += $" · {hint}";
-        if (!string.IsNullOrWhiteSpace(message)) text += $" · {message.Trim()}";
-        return text;
-    }
-
-    private static string ExtractMessage(string body)
-    {
-        if (string.IsNullOrWhiteSpace(body)) return "";
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            return ReadMessage(doc.RootElement);
-        }
-        catch (JsonException)
-        {
-            return "";
-        }
-    }
+        => AiApiError.Describe((int)statusCode, body, "检查模型名、尺寸或参数是否受支持");
 
     /// <summary>OpenAI 是 <c>{"error":{"message":…}}</c>，部分国内厂商是 <c>{"message":…}</c> 或 <c>{"code":…,"message":…}</c>。</summary>
     private static string ReadMessage(JsonElement root)

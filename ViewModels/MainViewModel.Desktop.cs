@@ -213,11 +213,35 @@ public partial class MainViewModel : IDeviceCardHost
     /// </summary>
     public bool SupportsCameraLive => true;
 
+    private bool _syncingDesktopWidgetsEnabled;
+
     partial void OnDesktopWidgetsEnabledChanged(bool value)
     {
+        // 切号 / 退出时由 SyncDesktopWidgetsEnabledFromHost 回填，不代表用户操作，不回写桌面配置
+        if (_syncingDesktopWidgetsEnabled) return;
+        if (!AccountScopedData.HasAccount) return;
         DesktopHost.SetEnabled(value);
         Log(value ? "桌面组件已显示" : "桌面组件已收起");
         RestartMediaTrackPolling();
+    }
+
+    /// <summary>账号布局 reload 后把开关属性同步成当前账号配置，不触发 SetEnabled / 写盘。</summary>
+    internal void SyncDesktopWidgetsEnabledFromHost()
+    {
+        var expect = AccountScopedData.HasAccount && DesktopHost.Enabled;
+        _syncingDesktopWidgetsEnabled = true;
+        try
+        {
+            DesktopWidgetsEnabled = expect;
+        }
+        finally
+        {
+            _syncingDesktopWidgetsEnabled = false;
+        }
+        OnPropertyChanged(nameof(DesktopMediaZone));
+        OnPropertyChanged(nameof(DesktopAcZone));
+        OnPropertyChanged(nameof(DesktopCameraZone));
+        OnPropertyChanged(nameof(DesktopLightsZone));
     }
 
     /// <summary>
@@ -291,6 +315,9 @@ public partial class MainViewModel : IDeviceCardHost
 
     /// <summary>分区外观编辑器（背景色 / 浓度 / 毛玻璃），设置页内联复用同一份 VM。</summary>
     public DesktopAppearanceVm DesktopAppearance { get; } = new();
+
+    /// <summary>「详细信息展示情况」选了「一直显示」：桌面与首页数据看板的详细信息都常驻，不用鼠标移入。</summary>
+    public bool CardDetailsAlways => DesktopAppearance.DesktopDetailMode == "always";
 
     // 排列规则（优先屏幕 / 排列方向）跟外观一起收在 DesktopAppearance 里：
     // 设置页与「桌面组件外观」窗共用 DesktopAppearanceVm 那一份实现，这里不再单留一套状态。

@@ -36,6 +36,15 @@ public static class AppSettingsStore
     /// </summary>
     public static bool TrayQuickTwoColumn { get; private set; }
 
+    /// <summary>托盘图标左键单击的行为（默认打开托盘菜单）。</summary>
+    public static string TrayLeftClickActionKey { get; private set; } = TrayClickActions.MenuKey;
+
+    /// <summary>托盘图标左键双击的行为（Windows 专属，默认与单击一致，避免单击等待双击间隔）。</summary>
+    public static string TrayLeftDoubleClickActionKey { get; private set; } = TrayClickActions.MenuKey;
+
+    /// <summary>托盘图标右键单击的行为（Windows 专属）。</summary>
+    public static string TrayRightClickActionKey { get; private set; } = TrayClickActions.MenuKey;
+
     /// <summary>
     /// true = 开机自启拉起的实例也把主界面显示出来；false = 只在托盘里后台跑（默认）。
     /// 手动打开（双击图标、Dock 或开始菜单）永远显示主界面。
@@ -96,6 +105,9 @@ public static class AppSettingsStore
 
     /// <summary>鼠标移入折叠的桌面分区时自动展开；移出后自动收起。</summary>
     public static bool HoverExpandEnabled { get; private set; } = true;
+
+    /// <summary>桌面数据卡的详细信息（时间 / 来源下拉、右侧详细读数）是否一直显示；false = 鼠标移入才显示。</summary>
+    public static bool DesktopCardDetailsAlways { get; private set; }
 
     /// <summary>
     /// 开发模式：关于页版本号连点 5 次开启 / 关闭，开启时显示第三方、3D Home 等开发入口。
@@ -819,6 +831,12 @@ public static class AppSettingsStore
             // 双列是可选档，缺键 / 写坏都回落单列
             if (root.TryGetProperty("trayQuickTwoColumn", out var tq))
                 TrayQuickTwoColumn = tq.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("trayLeftClickAction", out var tlc) && tlc.ValueKind == JsonValueKind.String)
+                TrayLeftClickActionKey = TrayClickActions.Normalize(tlc.GetString(), TrayLeftClickActionKey);
+            if (root.TryGetProperty("trayLeftDoubleClickAction", out var tld) && tld.ValueKind == JsonValueKind.String)
+                TrayLeftDoubleClickActionKey = TrayClickActions.Normalize(tld.GetString(), TrayClickActions.MenuKey);
+            if (root.TryGetProperty("trayRightClickAction", out var trc) && trc.ValueKind == JsonValueKind.String)
+                TrayRightClickActionKey = TrayClickActions.Normalize(trc.GetString(), TrayClickActions.MenuKey);
             // 老配置迁移：旧版「启动后显示主界面」选过 true 的人本来就想看到窗口，
             // 换到开机自启口径后照样给他显示；其余（含没选过的）一律按新默认「开机时进托盘」。
             if (root.TryGetProperty("showOnAutostart", out var so))
@@ -846,6 +864,8 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("hoverExpand", out var he))
                 HoverExpandEnabled = he.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("desktopCardDetailsAlways", out var dcda))
+                DesktopCardDetailsAlways = dcda.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("developerMode", out var dev))
                 DeveloperMode = dev.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("arrangeScreenSig", out var asg) && asg.ValueKind == JsonValueKind.String)
@@ -1317,6 +1337,33 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>托盘图标左键单击的行为（存解析后的稳定 key）。</summary>
+    public static void SetTrayLeftClickAction(string key)
+    {
+        var value = TrayClickActions.Normalize(key, TrayClickActions.MenuKey);
+        if (TrayLeftClickActionKey == value) return;
+        TrayLeftClickActionKey = value;
+        Save();
+    }
+
+    /// <summary>托盘图标左键双击的行为（Windows 专属）。</summary>
+    public static void SetTrayLeftDoubleClickAction(string key)
+    {
+        var value = TrayClickActions.Normalize(key, TrayClickActions.MenuKey);
+        if (TrayLeftDoubleClickActionKey == value) return;
+        TrayLeftDoubleClickActionKey = value;
+        Save();
+    }
+
+    /// <summary>托盘图标右键单击的行为（Windows 专属）。</summary>
+    public static void SetTrayRightClickAction(string key)
+    {
+        var value = TrayClickActions.Normalize(key, TrayClickActions.MenuKey);
+        if (TrayRightClickActionKey == value) return;
+        TrayRightClickActionKey = value;
+        Save();
+    }
+
     public static void SetDefaultSpeakerDid(string did)
     {
         DefaultSpeakerDid = did;
@@ -1662,6 +1709,13 @@ public static class AppSettingsStore
     public static void SetHoverExpandEnabled(bool on)
     {
         HoverExpandEnabled = on;
+        Save();
+    }
+
+    public static void SetDesktopCardDetailsAlways(bool on)
+    {
+        if (DesktopCardDetailsAlways == on) return;
+        DesktopCardDetailsAlways = on;
         Save();
     }
 
@@ -2478,6 +2532,9 @@ public static class AppSettingsStore
             closeToTray = CloseToTray,
             showTrayQuick = ShowTrayQuick,
             trayQuickTwoColumn = TrayQuickTwoColumn,
+            trayLeftClickAction = TrayLeftClickActionKey,
+            trayLeftDoubleClickAction = TrayLeftDoubleClickActionKey,
+            trayRightClickAction = TrayRightClickActionKey,
             showOnAutostart = ShowOnAutostart,
             defaultSpeakerDid = DefaultSpeakerDid,
             voiceReplyMode = VoiceReplyModeKey,
@@ -2488,6 +2545,7 @@ public static class AppSettingsStore
             doubleClickDesktopToggles = DoubleClickDesktopToggles,
             desktopToggleHotkey = DesktopToggleHotkey,
             hoverExpand = HoverExpandEnabled,
+            desktopCardDetailsAlways = DesktopCardDetailsAlways,
             developerMode = DeveloperMode,
             arrangeScreenSig = ArrangeScreenSig,
             arrangeLeftToRight = ArrangeLeftToRight,

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Serialization;
 
 namespace MiHomeHub.Services.Profile;
@@ -34,6 +35,9 @@ public sealed class UserDataCategoryInfo
     public required string Title { get; init; }
 
     public required string Hint { get; init; }
+
+    /// <summary>开发模式专属数据类别（3D 户型、水电燃气账单）：开发模式关闭时备份选项与包内容一起隐藏。</summary>
+    public bool DeveloperOnly { get; init; }
 
     public static IReadOnlyList<UserDataCategoryInfo> All { get; } = new[]
     {
@@ -92,6 +96,7 @@ public sealed class UserDataCategoryInfo
             Key = "floorplan",
             Title = "3D 户型",
             Hint = "默认户型与另存的全部方案，含房间、墙体、家具、设备点位与门",
+            DeveloperOnly = true,
         },
         new UserDataCategoryInfo
         {
@@ -99,8 +104,19 @@ public sealed class UserDataCategoryInfo
             Key = "utilities",
             Title = "水电燃气账单",
             Hint = "手动记的账单、户号与已接入的缴费账户；登录态与快照缓存不带走，换机后重新授权即可",
+            DeveloperOnly = true,
         },
     };
+
+    /// <summary>当前开发模式下可见的数据类别：关闭开发模式时自动隐藏 3D 户型与水电燃气。</summary>
+    public static IReadOnlyList<UserDataCategoryInfo> Available =>
+        DeveloperFeatures.Visible ? All : All.Where(info => !info.DeveloperOnly).ToList();
+
+    public static bool IsAvailable(UserDataCategory category)
+    {
+        var info = All.FirstOrDefault(i => i.Category == category);
+        return info != null && DeveloperFeatures.IsAvailable(info.DeveloperOnly);
+    }
 }
 
 /// <summary>

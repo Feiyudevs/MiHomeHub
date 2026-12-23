@@ -239,7 +239,7 @@
                                          Foreground="{DynamicResource TextBrush}"
                                          CaretBrush="{DynamicResource AccentBrush}"
                                          Text="{Binding SearchText, Mode=TwoWay}" />
-                                <TextBlock Text="搜索设备、场景或系统入口…" FontSize="13" FontWeight="Normal"
+                                <TextBlock Text="{Binding SearchPlaceholder}" FontSize="13" FontWeight="Normal"
                                            Margin="9,0,0,0"
                                            VerticalAlignment="Center"
                                            Foreground="{DynamicResource Text3Brush}"
@@ -297,6 +297,18 @@
                                                 CommandParameter="{Binding}">
                                             <Grid ColumnDefinitions="Auto,*,Auto">
                                                 <Panel Width="32" Height="32" VerticalAlignment="Center">
+                                                    <!-- 搜图换图标选对象：有现成图标就铺图，没有就画兜底线稿 -->
+                                                    <Panel IsVisible="{Binding IsIconTarget}">
+                                                        <ctl:RoundedImage Width="32" Height="32" CornerRadius="8"
+                                                                          IsHitTestVisible="False"
+                                                                          IsVisible="{Binding HasIconTargetImage}"
+                                                                          Source="{Binding IconTargetImage}" />
+                                                        <Path Classes="PickIc" Width="18" Height="18" Stretch="Uniform"
+                                                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                              VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                              Data="{Binding IconTargetGlyph}"
+                                                              IsVisible="{Binding !HasIconTargetImage}" />
+                                                    </Panel>
                                                     <Panel IsVisible="{Binding !HasCustomIcon}">
                                                         <Border IsVisible="{Binding HasGlyph}">
                                                             <Path Classes="PickIc" Width="18" Height="18" Stretch="Uniform"

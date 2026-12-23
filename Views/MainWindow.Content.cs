@@ -385,6 +385,13 @@ public partial class MainWindow
             CloseFloorPlan();
             return;
         }
+        // 登录 / 切号 / 退出：关掉 3D Home 并按当前账号目录重建总览与编辑器，别让上个账号的方案留在窗口里
+        if (e.PropertyName == nameof(MainViewModel.AccountSessionVersion))
+        {
+            CloseFloorPlan();
+            FloorPlanWorkspace?.ResetForAccountChange();
+            return;
+        }
         // 切页（含键盘 1/2/3）：滑块滑过去，同时让新页里的列表卡片逐张移入
         if (e.PropertyName == nameof(MainViewModel.SelectedNavIndex))
         {

@@ -24,7 +24,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.TrendCard:pointerover ctl|OptionPicker.TrendPick, Border.TrendCard.pick-open ctl|OptionPicker.TrendPick">
+        <Style Selector="Border.TrendCard:pointerover ctl|OptionPicker.TrendPick, Border.TrendCard.pick-open ctl|OptionPicker.TrendPick, StackPanel.detail-always Border.TrendCard ctl|OptionPicker.TrendPick">
             <Setter Property="Opacity" Value="1" />
         </Style>
         <!-- 卡片角上的下拉只是辅助入口：触发器文字压到第三档灰，浮层展开时才不抢读数；
@@ -42,7 +42,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.AirCard:pointerover ctl|OptionPicker.TrendPick, Border.AirCard.pick-open ctl|OptionPicker.TrendPick">
+        <Style Selector="Border.AirCard:pointerover ctl|OptionPicker.TrendPick, Border.AirCard.pick-open ctl|OptionPicker.TrendPick, StackPanel.detail-always Border.AirCard ctl|OptionPicker.TrendPick">
             <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="Border.AirCard ctl|OptionPicker.TrendPick TextBlock.Cur">
@@ -56,7 +56,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.AirCard:pointerover Border.AirGrade, Border.AirCard.pick-open Border.AirGrade">
+        <Style Selector="Border.AirCard:pointerover Border.AirGrade, Border.AirCard.pick-open Border.AirGrade, StackPanel.detail-always Border.AirCard Border.AirGrade">
             <Setter Property="Opacity" Value="0" />
         </Style>
         <!-- 「数据看板」「快捷场景」段落标题前的小图标：24 网格塞进 Viewbox 再缩到 15，
@@ -195,7 +195,7 @@
         </Style>
         <!-- 示例读数一直铺着，卡上不写「示例数据」这类多余的字；
              「预览」小标只在鼠标移入卡片时浮出来，点一下看说明 -->
-        <Style Selector="Border.AirCard:pointerover Button.TrendPreviewTag">
+        <Style Selector="Border.AirCard:pointerover Button.TrendPreviewTag, StackPanel.detail-always Border.AirCard Button.TrendPreviewTag">
             <Setter Property="Opacity" Value="1" />
             <Setter Property="IsHitTestVisible" Value="True" />
         </Style>
@@ -943,6 +943,7 @@
                                         CityName="{Binding WeatherCity}"
                                         UpdatedText="{Binding WeatherCardUpdatedText}"
                                         Compact="True"
+                                        DetailsAlways="{Binding CardDetailsAlways}"
                                         ChangeCityRequested="OnWeatherCardChangeCity" />
             </Border>
         </DataTemplate>
@@ -1002,6 +1003,7 @@
          底部留白只在滚到末尾时露出来，静止时不占版面 -->
     <!-- 拖拽排序挂在这一层：整个页面一个引擎，房间之间的卡片可以互相拖 -->
     <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20"
+                Classes.detail-always="{Binding CardDetailsAlways}"
                 ctl:CardDragSort.Enabled="True">
         <!-- Hero：透明底；左侧问候+概览按钮，右侧统计卡+环境概览。
              左列 Auto、右列 *：统计卡整行占宽更大，反过来写会把问候语挤到裁字，右侧也就没有换行的余量。

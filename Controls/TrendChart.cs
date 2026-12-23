@@ -1659,6 +1659,8 @@ public class TrendChart : Control, ICustomHitTest
         if (unit == "%") return $"{v:0}{unit}";
         // 用水按吨：一格通常只有几升到几十升，小数点后留三位才看得出差别
         if (unit is "吨" or "m³") return $"{v:0.###}{unit}";
+        // 用电（电网 / 用电卡按天合计）与电网数据同口径，保留两位小数
+        if (unit == "度") return $"{v:0.00}{unit}";
         if (Math.Abs(v) < 1) return $"{v:0.###}{unit}";
         return $"{v:0.#}{unit}";
     }

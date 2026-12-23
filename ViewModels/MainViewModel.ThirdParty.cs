@@ -788,8 +788,8 @@ public partial class MainViewModel
     }
 
     public bool HasThirdPartyDevices => ThirdPartyDeviceItems.Count > 0;
-    /// <summary>「扫描」按钮能不能点：接入关着或正在扫时都不该再发广播。</summary>
-    public bool CanScanThirdParty => ThirdPartyEnabled && !ThirdPartyScanning;
+    /// <summary>「扫描」按钮能不能点：接入关着、开发模式关闭或正在扫时都不该再发广播。</summary>
+    public bool CanScanThirdParty => DeveloperEntriesVisible && ThirdPartyEnabled && !ThirdPartyScanning;
 
     public string ThirdPartyScanButtonText => ThirdPartyScanning ? "扫描中…" : "扫描局域网";
 
@@ -864,7 +864,7 @@ public partial class MainViewModel
 
     private async Task ScanThirdPartyInternalAsync(bool force, string? homeId = null, bool fromSettings = true)
     {
-        if (_client is null || !ThirdPartyEnabled) return;
+        if (_client is null || !DeveloperEntriesVisible || !ThirdPartyEnabled) return;
         homeId ??= SelectedHome?.Id;
         if (string.IsNullOrEmpty(homeId) || !ThirdPartyHub.Instance.Enabled) return;
 
@@ -878,6 +878,7 @@ public partial class MainViewModel
         try
         {
             // 等锁期间刚有一轮非强制扫描扫完的话，这次强制刷新已经过时，照常再扫一次即可
+            if (!DeveloperEntriesVisible) return;
             if (!force && Environment.TickCount64 - _lastThirdPartyScanAt < ThirdPartyRescanIntervalMs) return;
 
             ThirdPartyScanning = true;
@@ -887,6 +888,8 @@ public partial class MainViewModel
             {
                 // 扫描要 3 秒，放后台跑；回包只更新品牌客户端内部设备表
                 var found = await ThirdPartyHub.Instance.DiscoverAllAsync(CancellationToken.None);
+                // 扫描期间开发者模式被关掉：结果只留在 Hub 内部缓存，不投影到任何界面
+                if (!DeveloperEntriesVisible) return;
                 if (force)
                 {
                     Log($"第三方扫描：{found} 台（格力 / 美的 / 石头 / 涂鸦 / 海尔）");
@@ -898,6 +901,7 @@ public partial class MainViewModel
                 var projectedNow = new List<MijiaDevice>();
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
+                    if (!DeveloperEntriesVisible) return;
                     RefreshThirdPartyRows();
                     ThirdPartyPendingCount = ThirdPartyHub.Instance.PendingCount();
 
@@ -961,6 +965,7 @@ public partial class MainViewModel
     /// </summary>
     private List<MijiaDevice> ApplyThirdPartyProjection(string homeId)
     {
+        if (!DeveloperEntriesVisible) return new List<MijiaDevice>();
         // 投影必须在 UI 线程上建：同一个 did 复用旧实例，SetDisplayName 会触发绑定更新
         var projected = ThirdPartyHub.Instance.BuildProjection(homeId);
         var cloud = _allDevices.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
@@ -977,6 +982,7 @@ public partial class MainViewModel
     /// <summary>「发现新设备」里点「添加」：确认接入并立刻投影成设备卡。</summary>
     public async Task ApproveThirdPartyDeviceAsync(ThirdPartyPendingInfo item)
     {
+        if (!DeveloperEntriesVisible) return;
         var room = string.IsNullOrWhiteSpace(item.Room) ? "" : item.Room.Trim();
         var did = $"{item.Brand}:{item.Id}";
         var assigned = room.Length > 0
@@ -1189,7 +1195,7 @@ public partial class MainViewModel
     /// 接入关着或还没登录（没有客户端）时不转圈，直接走空态，免得永远转下去。
     /// </summary>
     public bool ShowThirdPartyPageLoading =>
-        _client is not null && ThirdPartyEnabled && ThirdPartyHub.Instance.Enabled
+        DeveloperEntriesVisible && _client is not null && ThirdPartyEnabled && ThirdPartyHub.Instance.Enabled
         && (ThirdPartyScanning || !_thirdPartyScanSettled)
         && !HasThirdPartyPageDevices && !HasThirdPartyPageOfflineDevices;
 
@@ -1244,7 +1250,7 @@ public partial class MainViewModel
     {
         void Apply()
         {
-            if (_client is null) return;
+            if (_client is null || !DeveloperEntriesVisible) return;
             ApplyFilter();
             RebuildHomeGroups();
             UpdateStats();
@@ -1258,6 +1264,7 @@ public partial class MainViewModel
     [RelayCommand]
     private void OpenThirdPartySettings()
     {
+        if (!DeveloperEntriesVisible) return;
         // 上次关弹窗时教程可能还开着，重新打开先回到页签内容
         IsTuyaGuideOpen = false;
         if (MideaSwitchingAccount) CancelMideaAccountSwitch();
@@ -1272,5 +1279,40 @@ public partial class MainViewModel
     {
         IsTuyaGuideOpen = false;
         IsThirdPartySetupOpen = false;
+    }
+
+    /// <summary>
+    /// 开发模式切换后第三方相关界面随之隐藏 / 恢复：关掉时摘掉已投影的第三方设备并关闭弹窗，
+    /// 重新打开时用 Hub 缓存把设备补回列表再重新扫描；不改第三方接入配置本身。
+    /// </summary>
+    private void ApplyDeveloperVisibilityToThirdParty(bool visible)
+    {
+        if (!visible)
+        {
+            IsTuyaGuideOpen = false;
+            IsThirdPartySetupOpen = false;
+            ThirdPartyScanning = false;
+            _thirdPartyKnownCount = 0;
+            ThirdPartyPendingCount = 0;
+            ThirdPartyDeviceItems.Clear();
+            ThirdPartyPendingItems.Clear();
+            _allDevices = _allDevices.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
+            OnPropertyChanged(nameof(HasThirdPartyDevices));
+            OnPropertyChanged(nameof(HasThirdPartyPendingItems));
+            OnPropertyChanged(nameof(CanScanThirdParty));
+            RebuildVisibleDevices();
+            RebuildHomeGroups();
+            ApplyFilter();
+            UpdateStats();
+            RefreshThirdPartyPage();
+            return;
+        }
+
+        if (_client is null || !ThirdPartyEnabled || !ThirdPartyHub.Instance.Enabled || string.IsNullOrEmpty(SelectedHome?.Id)) return;
+        var projected = ApplyThirdPartyProjection(SelectedHome.Id);
+        _thirdPartyKnownCount = projected.Count;
+        ThirdPartyPendingCount = ThirdPartyHub.Instance.PendingCount();
+        RefreshThirdPartyRows();
+        _ = ScanThirdPartyInternalAsync(force: true);
     }
 }
