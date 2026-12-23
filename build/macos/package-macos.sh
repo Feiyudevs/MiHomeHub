@@ -11,6 +11,8 @@
 #   --sign-identity <name>      签名身份；默认 "-"（ad-hoc 临时签名，免开发者账号）
 #   --configuration <cfg>       Release（默认）| Debug
 #   --channel <name>            更新清单通道（默认 stable，与 update.json 一致）
+#   --stage <name>              测试包预发布阶段 alpha|beta|rc（--channel test 时生效，默认 beta）
+#   --test-no <n>               测试包序号（不传则自动取同阶段下一个：beta.1 → beta.2）
 #   --notarize                  开启公证（需要 --notary-profile，且 .app 与 .dmg 分别公证+staple）
 #   --notary-profile <profile>  xcrun notarytool 使用的钥匙串配置名
 #   --public-build              纯开源包：清空包内后台地址与 app_id，也不带本机覆盖（无后台、无统计）
@@ -39,12 +41,14 @@ OUTPUT_DIR=""
 SIGN_IDENTITY="-"
 CONFIGURATION="Release"
 CHANNEL="stable"
+STAGE="beta"
+TEST_NO=""
 NOTARIZE=0
 NOTARY_PROFILE=""
 PUBLIC_BUILD=0
 SKIP_PUBLISH=0
 
-usage() { sed -n '2,27p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,29p' "${BASH_SOURCE[0]}"; }
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -54,6 +58,8 @@ while [[ $# -gt 0 ]]; do
 		--sign-identity)  SIGN_IDENTITY="${2:?--sign-identity 需要一个签名身份}"; shift 2 ;;
 		--configuration)  CONFIGURATION="${2:?--configuration 需要 Release 或 Debug}"; shift 2 ;;
 		--channel)        CHANNEL="${2:?--channel 需要一个值}"; shift 2 ;;
+		--stage)          STAGE="${2:?--stage 需要一个值}"; shift 2 ;;
+		--test-no)        TEST_NO="${2:?--test-no 需要一个值}"; shift 2 ;;
 		--notary-profile) NOTARY_PROFILE="${2:?--notary-profile 需要一个钥匙串配置名}"; shift 2 ;;
 		--notarize)       NOTARIZE=1; shift ;;
 		--public-build)   PUBLIC_BUILD=1; shift ;;
@@ -92,6 +98,26 @@ fi
 [[ -n "$VERSION" ]] || fail "读不到版本号（MiHomeHub.csproj 里没有 <Version>），请用 --version 指定"
 [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || fail "版本号非法：${VERSION}（需要 major.minor.patch）"
 
+# 测试包按 SemVer 预发布写版本号：1.1.6-alpha.1 < 1.1.6-beta.1 < 1.1.6-rc.1 < 1.1.6，
+# 与 Windows 的 publish-sc.ps1 / csproj 规则一致。稳定包直接用 <Version>。
+if [[ "$CHANNEL" == "test" ]]; then
+	case "$STAGE" in
+		alpha|beta|rc) ;;
+		*) fail "--stage 只能是 alpha / beta / rc：${STAGE}" ;;
+	esac
+	if [[ -z "$TEST_NO" ]]; then
+		# 不给序号就接着同阶段已有的最大号往后排（beta.1 → beta.2）
+		# 用 [0-9][0-9]* 而不是 \+：macOS 自带的 BSD sed 基础正则不认 \+
+		last="$(ls -1 "$ROOT_DIR/publish/release" 2>/dev/null \
+			| sed -n "s|^${VERSION}-${STAGE}\.\([0-9][0-9]*\)$|\1|p" | sort -n | tail -n 1)"
+		TEST_NO="$(( ${last:-0} + 1 ))"
+	fi
+	[[ "$TEST_NO" =~ ^[0-9]+$ && "$TEST_NO" -ge 1 ]] || fail "--test-no 需要正整数：${TEST_NO}"
+	EFFECTIVE_VERSION="$VERSION-$STAGE.$TEST_NO"
+else
+	EFFECTIVE_VERSION="$VERSION"
+fi
+
 case "$RID" in
 	osx-arm64|osx-x64) ;;
 	*) fail "不支持的 RID：${RID}（只支持 osx-arm64 / osx-x64）" ;;
@@ -104,7 +130,7 @@ else
 	ASM_VERSION="$VERSION.0"
 fi
 
-OUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/publish/release/$VERSION}"
+OUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/publish/release/$EFFECTIVE_VERSION}"
 PUBLISH_DIR="$ROOT_DIR/publish/macos-$RID"
 # 发布用独立的中间/编译输出目录：
 # 同一个工作树里如果先跑过 `dotnet build -r <rid>`（框架依赖产物），再跑自包含 publish，
@@ -115,14 +141,18 @@ PUBLISH_OBJ_DIR="$ROOT_DIR/publish/obj-macos-$RID/"
 PUBLISH_BIN_DIR="$ROOT_DIR/publish/bin-macos-$RID/"
 STAGE_DIR="$ROOT_DIR/publish/macos-stage/$RID"
 APP_DIR="$STAGE_DIR/$APP_NAME.app"
-DMG_NAME="$APP_NAME-Setup-$VERSION-$RID.dmg"
+DMG_NAME="$APP_NAME-Setup-$EFFECTIVE_VERSION-$RID.dmg"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 MANIFEST_NAME="update-macos-$RID.json"
 SUMS_NAME="SHA256SUMS-macos-$RID.txt"
 
 echo "MiHomeHub macOS 打包"
 echo "  RID            $RID"
-echo "  版本           $VERSION"
+VERSION_LABEL="$EFFECTIVE_VERSION"
+if [[ "$CHANNEL" == "test" ]]; then
+	VERSION_LABEL="${EFFECTIVE_VERSION}（测试通道 · 基准 ${VERSION}）"
+fi
+echo "  版本           $VERSION_LABEL"
 echo "  配置           $CONFIGURATION"
 echo "  签名身份       $SIGN_IDENTITY"
 echo "  公证           $([[ "$NOTARIZE" -eq 1 ]] && echo "开启（profile=${NOTARY_PROFILE}）" || echo "关闭")"
@@ -156,7 +186,9 @@ else
 		-p:Version="$VERSION" \
 		-p:AssemblyVersion="$ASM_VERSION" \
 		-p:FileVersion="$ASM_VERSION" \
-		-p:InformationalVersion="$VERSION"
+		-p:BuildChannel="$CHANNEL" \
+		-p:BuildStage="$STAGE" \
+		-p:BuildTestNo="${TEST_NO:-1}"
 fi
 
 [[ -x "$PUBLISH_DIR/$APP_NAME" ]] || fail "发布产物里没有可执行文件：$PUBLISH_DIR/$APP_NAME"
@@ -241,7 +273,7 @@ codesign --verify --deep --strict --verbose=1 "$APP_DIR"
 # ---------------------------------------------------------------- 公证（.app）
 if [[ "$NOTARIZE" -eq 1 ]]; then
 	info "公证 .app"
-	APP_ZIP="$STAGE_DIR/$APP_NAME-$VERSION-$RID-notarize.zip"
+	APP_ZIP="$STAGE_DIR/$APP_NAME-$EFFECTIVE_VERSION-$RID-notarize.zip"
 	rm -f "$APP_ZIP"
 	ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$APP_ZIP"
 	xcrun notarytool submit "$APP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
@@ -266,7 +298,7 @@ BG_SOURCE="$ROOT_DIR/build/macos/dmg-background.png"
 mkdir -p "$DMG_STAGE/.background"
 cp "$BG_SOURCE" "$DMG_STAGE/.background/background.png"
 
-DMG_VOL="$APP_NAME $VERSION"
+DMG_VOL="$APP_NAME $EFFECTIVE_VERSION"
 DMG_RW="$STAGE_DIR/$DMG_NAME-rw.dmg"
 rm -f "$DMG_PATH" "$DMG_RW"
 hdiutil create -volname "$DMG_VOL" -srcfolder "$DMG_STAGE" -ov -format UDRW "$DMG_RW" >/dev/null
@@ -330,7 +362,8 @@ NOTES=""
 # macOS 的更新说明来自 changelog：封存时脚本会写出 build/macos/notes-<version>.txt
 # （只含 macOS + 共用条目）。这台机器和 CI 都不依赖 pwsh，读仓库里的快照即可。
 # 安装说明单独放在 install-note-macos.md，两者拼成最终 notes。
-MAC_CHANGE_FILE="$ROOT_DIR/build/macos/notes-$VERSION.txt"
+MAC_CHANGE_FILE="$ROOT_DIR/build/macos/notes-$EFFECTIVE_VERSION.txt"
+[[ -f "$MAC_CHANGE_FILE" ]] || MAC_CHANGE_FILE="$ROOT_DIR/build/macos/notes-$VERSION.txt"
 MAC_INSTALL_FILE="$ROOT_DIR/build/macos/install-note-macos.md"
 if [[ -f "$MAC_CHANGE_FILE" ]]; then
 	NOTES="$(cat "$MAC_CHANGE_FILE")"
@@ -365,7 +398,7 @@ fi
 
 MANIFEST_PATH="$OUT_DIR/$MANIFEST_NAME"
 if command -v python3 >/dev/null 2>&1; then
-	python3 - "$MANIFEST_PATH" "$VERSION" "$DMG_NAME" "$DMG_SHA" "$NOTES" "$CHANNEL" <<'PY'
+	python3 - "$MANIFEST_PATH" "$EFFECTIVE_VERSION" "$DMG_NAME" "$DMG_SHA" "$NOTES" "$CHANNEL" <<'PY'
 import json, sys
 out, version, setup, sha, notes, channel = sys.argv[1:7]
 manifest = {
@@ -385,7 +418,7 @@ else
 	echo "提示：没有 python3，更新清单的 notes 留空。"
 	cat > "$MANIFEST_PATH" <<EOF
 {
-    "version": "$VERSION",
+    "version": "$EFFECTIVE_VERSION",
     "setup": "$DMG_NAME",
     "sha256": "$DMG_SHA",
     "notes": "",

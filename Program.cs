@@ -75,7 +75,9 @@ internal sealed class Program
         // Avalonia.Native 的渲染计时器（CVDisplayLink）建不起来，平台初始化会直接抛
         // “Avalonia.Native was not able to start the RenderTimer”（-6661），
         // 应用在窗口创建之前就退出——用户看到的就是「双击 app 什么都没有」。
+        // 唤醒后要等显示器真正回到活动状态再初始化，不然唤醒刚发出就建计时器照样失败。
         MacOsDisplayWake.BeginStartupWake();
+        MacOsDisplayWake.WaitForActiveDisplay(5000);
 
         // 必须在这里就排释放线程，不能放在 StartWithClassicDesktopLifetime 的 finally：
         // 那个调用会一直阻塞到应用退出，finally 里的释放等于永远不执行，
@@ -101,27 +103,57 @@ internal sealed class Program
         StartAvaloniaWithRenderTimerRetry(args);
     }
 
+    /// <summary>进程级重启计数：Avalonia 一个进程只能 Setup 一次，重试只能换新进程。</summary>
+    private const string StartupRetryEnv = "MIHOMEHUB_STARTUP_RETRY";
+    private const int MaxStartupAttempts = 5;
+
     /// <summary>
-    /// 启动 Avalonia。显示器还在睡眠时渲染计时器会起不来（CVDisplayLink 返回 -6661），
-    /// 这时唤醒显示器再重试，而不是带着未处理异常直接退出。
+    /// 启动 Avalonia。显示器还在睡眠时渲染计时器会起不来（CVDisplayLink 返回 -6661）。
+    /// Avalonia 的 AppBuilder.Setup 在一个进程里只能调用一次（失败也会留下「已调用」的静态标记），
+    /// 在同一进程里新建 builder 再试只会抛「Setup was already called on one of AppBuilder instances」，
+    /// 所以这里只能唤醒显示器、放掉单实例锁，拉一个全新进程重试。
     /// </summary>
     private static void StartAvaloniaWithRenderTimerRetry(string[] args)
     {
-        const int maxAttempts = 10;
-        for (var attempt = 1; ; attempt++)
+        try
         {
-            try
-            {
-                BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
-                return;
-            }
-            catch (InvalidOperationException ex) when (attempt < maxAttempts && IsRenderTimerFailure(ex))
-            {
-                MacOsDisplayWake.BeginStartupWake();
-                Console.Error.WriteLine(
-                    $"[startup] 渲染计时器启动失败（显示器可能处于睡眠），第 {attempt}/{maxAttempts} 次重试：{ex.Message}");
-                Thread.Sleep(800);
-            }
+            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        }
+        catch (InvalidOperationException ex) when (OperatingSystem.IsMacOS() && IsRenderTimerFailure(ex))
+        {
+            var attempt = int.TryParse(Environment.GetEnvironmentVariable(StartupRetryEnv), out var n) ? n : 0;
+            attempt++;
+            RuntimeDiagnostics.Note($"[startup] 渲染计时器启动失败（第 {attempt}/{MaxStartupAttempts} 次）：{ex.Message}");
+            if (attempt >= MaxStartupAttempts || !TryRelaunchAfterRenderTimerFailure(args, attempt))
+                throw;
+            // 拉起新进程后本进程直接结束，唤醒断言随进程退出由系统回收
+        }
+    }
+
+    private static bool TryRelaunchAfterRenderTimerFailure(string[] args, int attempt)
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe)) return false;
+
+            // 必须先放掉单实例锁：新进程做 TryAcquire 时本进程还拿着锁，会被当成「已有实例」直接退出
+            SingleInstance.Release();
+
+            var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
+            foreach (var arg in args) psi.ArgumentList.Add(arg);
+            psi.Environment[StartupRetryEnv] = attempt.ToString();
+            using var child = System.Diagnostics.Process.Start(psi);
+            if (child is null) return false;
+
+            Console.Error.WriteLine(
+                $"[startup] 渲染计时器启动失败（显示器可能处于睡眠），第 {attempt}/{MaxStartupAttempts} 次重试：已拉起新进程");
+            return true;
+        }
+        catch (Exception relaunchError)
+        {
+            RuntimeDiagnostics.Note($"[startup] 重试拉起新进程失败：{relaunchError.GetType().Name}: {relaunchError.Message}");
+            return false;
         }
     }
 
