@@ -1471,6 +1471,107 @@
                                IsVisible="{Binding !DrawerDevice.RouterSchema.HasInfoValue}" />
                 </StackPanel>
             </Border>
+            <!-- 接入设备：手机 App 里的「当前接入 N 台」。清单来自云端 device_list，
+                 在线在前、离线在后并压暗；点一台展开 IP / MAC / 型号这些详情 -->
+            <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasRouterClients}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock Text="接入设备" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            <Border Classes="PropValuePill">
+                                <TextBlock Text="{Binding DrawerDevice.RouterClients.SummaryText}" />
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Classes="SegBtn" Height="26" Padding="9,0" Content="刷新"
+                                    ToolTip.Tip="重新读取家里连了哪几台设备"
+                                    Command="{Binding RefreshRouterClientsCommand}" />
+                            <Button Classes="SegBtn" Height="26" Padding="9,0"
+                                    Command="{Binding ToggleRouterClientsCommand}"
+                                    Content="{Binding DrawerDevice.RouterClients.ToggleText}" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Classes="Hint" TextWrapping="Wrap"
+                               Text="{Binding DrawerDevice.RouterClients.NoteText}"
+                               IsVisible="{Binding DrawerDevice.RouterClients.HasNote}" />
+                    <ItemsControl ItemsSource="{Binding DrawerDevice.RouterClients.Items}"
+                                  IsVisible="{Binding DrawerDevice.RouterClients.IsExpanded}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:RouterClientVm">
+                                <Border Classes="DrSubCard" Padding="10,8" Opacity="{Binding RowOpacity}">
+                                    <StackPanel Spacing="8">
+                                        <Button Padding="0" Background="Transparent" BorderThickness="0"
+                                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                                ToolTip.Tip="{Binding DetailHint}"
+                                                Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleRouterClientCommand}"
+                                                CommandParameter="{Binding}">
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                                <Border Width="30" Height="30" CornerRadius="9"
+                                                        Background="{DynamicResource SubCardBrush}"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Initial}" FontSize="13"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Text2Brush}"
+                                                               HorizontalAlignment="Center"
+                                                               VerticalAlignment="Center" />
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <TextBlock Text="{Binding Name}" FontSize="12.5"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource TextBrush}"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center" />
+                                                        <Border Classes="PropValuePill" IsVisible="{Binding Is24G}">
+                                                            <TextBlock Text="2.4G" />
+                                                        </Border>
+                                                        <Border Classes="PropValuePill" IsVisible="{Binding Is5G}">
+                                                            <TextBlock Text="5G" />
+                                                        </Border>
+                                                        <Border Classes="PropValuePill" IsVisible="{Binding IsWired}">
+                                                            <TextBlock Text="有线" />
+                                                        </Border>
+                                                        <Border Classes="PropValuePill" IsVisible="{Binding !IsOnline}">
+                                                            <TextBlock Text="离线" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Classes="Hint" TextTrimming="CharacterEllipsis"
+                                                               Text="{Binding MetaText}"
+                                                               IsVisible="{Binding HasMeta}" />
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="2" Classes="Hint" Text="{Binding DetailHint}"
+                                                           VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Button>
+                                        <ItemsControl ItemsSource="{Binding Details}"
+                                                      IsVisible="{Binding IsExpanded}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="m:RouterClientDetail">
+                                                    <Grid ColumnDefinitions="86,*" Margin="0,2,0,0">
+                                                        <TextBlock Classes="Hint" Text="{Binding Label}" />
+                                                        <TextBlock Grid.Column="1" Text="{Binding Value}"
+                                                                   FontSize="12"
+                                                                   Foreground="{DynamicResource Text2Brush}"
+                                                                   TextWrapping="Wrap" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Classes="Hint" Text="路由器暂未返回接入设备清单"
+                               IsVisible="{Binding DrawerDevice.RouterClients.IsEmpty}" />
+                </StackPanel>
+            </Border>
             <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                     IsVisible="{Binding DrawerDevice.RouterSchema.HasSwitches}"
                     IsEnabled="{Binding DrawerDevice.IsOnline}">
