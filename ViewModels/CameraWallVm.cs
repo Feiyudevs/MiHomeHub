@@ -32,9 +32,16 @@ public partial class CameraWallVm : ObservableObject
     private readonly MainViewModel _main;
     private bool _disposed;
 
+    /// <summary>同时开着几扇大屏。画质是进程级的，得等最后一扇关掉才恢复成「最高」。</summary>
+    private static int _openWalls;
+
     public CameraWallVm(MainViewModel main)
     {
         _main = main;
+        // 进大屏先按流畅（子码流）出画：一屏十几路同时要主码流，起播慢、也吃带宽。
+        // 关掉最后一扇大屏时（Dispose）再恢复成「最高」，单路窗和桌面卡不受影响。
+        Interlocked.Increment(ref _openWalls);
+        CameraGo2Rtc.SetQualityMode(CameraGo2Rtc.CameraQualityMode.Smooth);
         Rebuild();
         _main.DevicesReloaded += OnDevicesReloaded;
         _main.AllHomesSourcesChanged += OnAllHomesSourcesChanged;
@@ -160,6 +167,82 @@ public partial class CameraWallVm : ObservableObject
 
     // ===== 全部播放 / 全部停止 =====
 
+    /// <summary>
+    /// 大屏画质：默认流畅（子码流，起播快、省带宽），用户想看细节再点成「最高」。
+    /// 每次进大屏都从流畅起，不记上次的选择 —— 大屏的默认体验就该是先看到画面。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(QualityLabel))]
+    [NotifyPropertyChangedFor(nameof(QualityTip))]
+    [NotifyPropertyChangedFor(nameof(BestQuality))]
+    private bool _smoothQuality = true;
+
+    /// <summary>格子里画质菜单勾「最高」的那一枚。</summary>
+    public bool BestQuality => !SmoothQuality;
+
+    public string QualityLabel => SmoothQuality ? "画质 流畅" : "画质 最高";
+
+    public string QualityTip => SmoothQuality
+        ? "现在按子码流出画（省带宽、起播快），点一下切最高画质"
+        : "现在按主码流出画，点一下切回流畅";
+
+    /// <summary>切换画质：改画面源档位，再把正在播的那几路按新档重开。</summary>
+    partial void OnSmoothQualityChanged(bool value) => _ = ApplyQualityAsync(value);
+
+    /// <summary>顶栏那颗画质键：流畅 ⇄ 最高。</summary>
+    [RelayCommand]
+    private void ToggleQuality()
+    {
+        CloseQualityMenus();
+        SmoothQuality = !SmoothQuality;
+    }
+
+    /// <summary>某一格点了画幅：只在这一格里开菜单，别的格子收起。</summary>
+    private void ToggleQualityMenuFor(CameraWallTileVm tile)
+    {
+        foreach (var other in Tiles)
+            if (!ReferenceEquals(other, tile)) other.IsQualityMenuOpen = false;
+        tile.IsQualityMenuOpen = !tile.IsQualityMenuOpen;
+    }
+
+    private void CloseQualityMenus()
+    {
+        foreach (var tile in Tiles) tile.IsQualityMenuOpen = false;
+    }
+
+    /// <summary>
+    /// 格子底栏点分辨率弹的菜单：直接指定「流畅 / 最高」，已经在这一档就不重开会话。
+    /// 画质是整屏一起走的，点哪一格的都改同一份。
+    /// </summary>
+    [RelayCommand]
+    private void SetQuality(string? mode)
+    {
+        CloseQualityMenus();
+        var smooth = !string.Equals(mode, "best", StringComparison.OrdinalIgnoreCase);
+        if (SmoothQuality == smooth) return;
+        SmoothQuality = smooth;
+    }
+
+    private async Task ApplyQualityAsync(bool smooth)
+    {
+        if (_disposed) return;
+        var mode = smooth ? CameraGo2Rtc.CameraQualityMode.Smooth : CameraGo2Rtc.CameraQualityMode.Best;
+        var changed = CameraGo2Rtc.SetQualityMode(mode);
+        if (changed.Count == 0) return;
+
+        _main.Log($"监控大屏：切到{(smooth ? "流畅" : "最高")}画质，重开 {changed.Count} 路画面");
+        foreach (var tile in Tiles.ToList())
+        {
+            if (_disposed || tile.IsYielded || !tile.IsStreamingNow) continue;
+            if (!changed.Contains(tile.StreamName)) continue;
+            tile.StopCameraLive();
+            // 停和开之间留一点给解码器收尾，同一路立刻重开容易拿到上一轮的会话
+            await Task.Delay(150);
+            if (_disposed || tile.IsYielded || tile.IsUserStopped) continue;
+            await tile.StartCameraLive();
+        }
+    }
+
     /// <summary>还有能拉起来的格子：「全部播放」键可点。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStopAll))]
@@ -236,9 +319,19 @@ public partial class CameraWallVm : ObservableObject
 
         HasTiles = false;
         Subtitle = "";
+
+        // 大屏的「流畅」只管大屏：最后一扇关掉后，单路窗 / 桌面监控卡回到按实测择优的「最高」。
+        // 还开着另一扇的话保持原样，别把人家刚切好的画质翻回去。
+        if (Interlocked.Decrement(ref _openWalls) <= 0)
+        {
+            Interlocked.Exchange(ref _openWalls, 0);
+            CameraGo2Rtc.SetQualityMode(CameraGo2Rtc.CameraQualityMode.Best);
+        }
     }
 
     private readonly CameraWallRemoteStarts _remoteStarts = new();
+    /// <summary>每路流这次进大屏的握手优先级：数越小越先握手，失败会被降到队尾。</summary>
+    private readonly Dictionary<string, long> _startPriority = new(StringComparer.Ordinal);
     private DispatcherTimer? _networkSettled;
 
     private void OnNetworkAddressChanged(object? sender, EventArgs args)
@@ -556,6 +649,62 @@ public partial class CameraWallVm : ObservableObject
         }
     }
 
+    private long PriorityOf(string key) => _startPriority.TryGetValue(key, out var value) ? value : 500;
+
+    /// <summary>
+    /// 这一路大概多快能出画：同网段直连最快，上次实测出画越慢越往后排；
+    /// 双摄第二镜头再往后退一大截——它和第一颗镜头抢的是同一台机的云端会话，
+    /// 抢在前面只会把两台都拖住。
+    /// </summary>
+    private long StartPriority(MijiaDevice camera, bool second)
+    {
+        long priority;
+        if (CameraGo2Rtc.OnSameLan(camera.LocalIp))
+        {
+            priority = 10;
+        }
+        else
+        {
+            var (route, _) = CameraRouteMemory.Lookup(camera.Did, camera.LocalIp);
+            var lastMs = CameraRouteMemory.LastMs(camera.Did);
+            priority = route switch
+            {
+                CameraLiveRoute.Lan or CameraLiveRoute.QuickLan => 20,
+                null => 60,
+                _ => 100 + Math.Min(120, lastMs / 1_000) * 5,
+            };
+        }
+
+        if (second) priority += 1_000;
+        return priority;
+    }
+
+    /// <summary>这一路在远端会话上被拒 / 没有中继候选：把它的重试排到队尾，别再压着别人。</summary>
+    private void DemoteStart(string key)
+    {
+        if (PriorityOf(key) >= 5_000) return;
+        _startPriority[key] = 5_000;
+        _main.Log($"监控大屏：「{Tiles.FirstOrDefault(t => t.SettingsKey == key)?.Name}」这轮先排在后面，让别的先试");
+    }
+
+    /// <summary>有一路连不上腾出了名额：把排队的格子按优先级拉起来一路。</summary>
+    private static bool IsRemoteSessionRefused(string? error)
+        => !string.IsNullOrEmpty(error)
+           && (error.Contains("did not join", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("no candidates", StringComparison.OrdinalIgnoreCase));
+
+    private void StartQueuedTile()
+    {
+        if (_disposed || !HasFreeSlot()) return;
+        var next = Tiles
+            .Where(t => t.IsQueued && !t.IsYielded && t.Device.IsOnline && !t.IsUserStopped)
+            .OrderBy(t => PriorityOf(t.SettingsKey))
+            .FirstOrDefault();
+        if (next == null) return;
+        _main.Log($"监控大屏：名额空出来了，「{next.Name}」先开播");
+        next.PlayFromWall();
+    }
+
     private CameraWallTileVm CreateTile(MijiaDevice camera, bool second)
     {
         var key = CameraGo2Rtc.StreamName(camera.Did, second);
@@ -566,7 +715,9 @@ public partial class CameraWallVm : ObservableObject
         var autoStart = HasFreeSlot();
 
         var home = _main.CameraWallAllHomes ? _main.HomeLabelOf(camera) : "";
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait, home, ToggleWallSplit);
+        _startPriority[key] = StartPriority(camera, second);
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart,
+            token => _remoteStarts.Wait(token, () => PriorityOf(key)), home, ToggleWallSplit, ToggleQualityMenuFor);
         tile.HasFreeSlot = HasFreeSlot;
         tile.PropertyChanged += OnTileChanged;
         // 新铺出来的这一路，可能正好有人在独立窗里看着：先让位，别解第二路
@@ -591,9 +742,12 @@ public partial class CameraWallVm : ObservableObject
         // 有在线格子因为取流失败停在提示上：顺手对一次防火墙（有没有放行、有没有被安全软件拦）。
         // 离线格子不算，那和防火墙无关。
         if (e.PropertyName is nameof(CameraWallTileVm.ShowFailure)
-            && sender is CameraWallTileVm { ShowFailure: true, IsOnline: true })
+            && sender is CameraWallTileVm { ShowFailure: true, IsOnline: true } failed)
         {
             OnTileLocalFailure();
+            // 云端会话被拒 / 没有中继候选：这一路的重试排到队尾，把名额和握手让给还没试过的格子
+            if (IsRemoteSessionRefused(failed.CameraLiveError)) DemoteStart(failed.SettingsKey);
+            StartQueuedTile();
         }
 
         // 失败的那几格自己恢复了：失败时挂出来的放行提示没用了，收回
@@ -645,28 +799,69 @@ public partial class CameraWallVm : ObservableObject
     }
 }
 
-/// <summary>同一屏的首次远程握手至少隔 1.5 秒。等待期间可取消，取消的格子不预占后续时间。</summary>
+/// <summary>
+/// 同一屏的首次远程握手排队发：按「预计出画速度」排，不按版面顺序。
+/// 局域网可达、上次出画快的先握手，走中继、上次很慢的往后放；
+/// 中间某一路失败会被调用方降级，它的重试自动排到队尾，让还没试过的格子先来。
+/// 相邻两次握手至少隔 <see cref="GapMs"/>；等待期间可取消，取消的格子不预占后续时间。
+/// </summary>
 internal sealed class CameraWallRemoteStarts
 {
+    private const int GapMs = 600;
     private readonly object _gate = new();
+    private readonly List<(long Priority, long Seq)> _waiting = new();
     private long _nextStart;
+    private long _seq;
 
-    internal int TryStart(long now)
+    /// <param name="priority">每次判定都重新读：失败降级后排队位置立刻往后挪。</param>
+    internal void Wait(CancellationToken token, Func<long> priority)
     {
+        var ticket = default((long Priority, long Seq));
         lock (_gate)
         {
-            if (now < _nextStart) return (int)(_nextStart - now);
-            _nextStart = now + 1_500;
-            return 0;
+            ticket = (priority(), _seq++);
+            _waiting.Add(ticket);
         }
-    }
 
-    internal void Wait(CancellationToken token)
-    {
-        while (!token.IsCancellationRequested)
+        try
         {
-            var remaining = TryStart(Environment.TickCount64);
-            if (remaining == 0 || !CameraReconnect.Wait(remaining, token)) return;
+            while (!token.IsCancellationRequested)
+            {
+                var wait = 40;
+                lock (_gate)
+                {
+                    var mine = (priority(), ticket.Seq);
+                    var index = _waiting.IndexOf(ticket);
+                    if (index >= 0) _waiting[index] = mine;
+                    ticket = mine;
+
+                    var first = true;
+                    foreach (var other in _waiting)
+                    {
+                        if (other.Seq == ticket.Seq) continue;
+                        if (other.Priority < ticket.Priority
+                            || (other.Priority == ticket.Priority && other.Seq < ticket.Seq))
+                        {
+                            first = false;
+                            break;
+                        }
+                    }
+
+                    var now = Environment.TickCount64;
+                    if (first && now >= _nextStart)
+                    {
+                        _nextStart = now + GapMs;
+                        return;
+                    }
+                    if (first) wait = (int)(_nextStart - now);
+                }
+
+                if (!CameraReconnect.Wait(Math.Clamp(wait, 10, 200), token)) return;
+            }
+        }
+        finally
+        {
+            lock (_gate) _waiting.Remove(ticket);
         }
     }
 }

@@ -1532,6 +1532,16 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// <summary>详情页是否出路由器专用区（有常用开关或连接信息才出）。</summary>
     [JsonIgnore] public bool HasRouterPanel => IsRouter && RouterSchema is { Valid: true };
 
+    /// <summary>
+    /// 路由器详情里的「接入设备」清单（云端 device_list）。不是路由器时为空；
+    /// 面板本身带摘要与展开状态，数据按需读取，不跟着设备缓存落盘。
+    /// </summary>
+    [property: JsonIgnore] [ObservableProperty] private RouterClientsPanel? _routerClients;
+
+    partial void OnRouterClientsChanged(RouterClientsPanel? value) => OnPropertyChanged(nameof(HasRouterClients));
+
+    [JsonIgnore] public bool HasRouterClients => IsRouter && RouterClients != null;
+
     /// <summary>路由器最近一次读到的下载速度（KB/s，固件原值，未乘倍率）：改倍率时用它重排文字。</summary>
     [JsonIgnore] public double? DownloadKbps { get; set; }
 
@@ -5647,8 +5657,12 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     }
 
     /// <summary>按规格重建路由器常用开关与连接信息；不是路由器时清空。</summary>
-    private void ApplyRouter(DeviceSpec spec) =>
+    private void ApplyRouter(DeviceSpec spec)
+    {
         RouterSchema = MiHomeHub.Models.RouterSchema.Build(this, spec);
+        // 接入设备清单不依赖规格：同一账号下不同型号的路由器都走同一组云端接口
+        RouterClients = IsRouter ? RouterClients ?? new RouterClientsPanel() : null;
+    }
 
     /// <summary>
     /// 按规格重建晾衣架的升降参数：电机指令的 siid/piid 与升 / 降 / 停取值，

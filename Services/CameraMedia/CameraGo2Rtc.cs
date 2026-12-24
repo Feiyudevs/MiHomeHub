@@ -1647,7 +1647,50 @@ public static class CameraGo2Rtc
         EnsureQualityLoadedLocked();
         var key = HistoryName(entry);
         return new CameraQualitySession(entry.Model, ProfileQualities().GetValueOrDefault(entry.Model), entry.Battery,
-            Quality.GetValueOrDefault(key), key == entry.Did ? QualityByModel.GetValueOrDefault(entry.Model) : default, initial);
+            Quality.GetValueOrDefault(key), key == entry.Did ? QualityByModel.GetValueOrDefault(entry.Model) : default, initial,
+            _qualityMode == CameraQualityMode.Smooth);
+    }
+
+    /// <summary>监控画面取流画质：流畅 = 子码流先出画，最高 = 按实测择优主码流。</summary>
+    public enum CameraQualityMode
+    {
+        Smooth,
+        Best,
+    }
+
+    private static CameraQualityMode _qualityMode = CameraQualityMode.Best;
+
+    /// <summary>当前取流画质。单路窗、桌面监控卡默认「最高」，监控大屏自己会切成「流畅」。</summary>
+    public static CameraQualityMode QualityMode
+    {
+        get
+        {
+            lock (Gate) return _qualityMode;
+        }
+    }
+
+    /// <summary>
+    /// 切换取流画质。这里只换默认档与丢会话，**不动画面源里已登记的流**：
+    /// 别处（单路窗、桌面监控卡、另一个大屏）可能正播着同一路，替流会把它们的画面一起打断。
+    /// 真正换档由调用方重开自己的那几路完成 —— 重开时 OpenAsync 照新档位重新登记。
+    /// 返回需要重开的流名。
+    /// </summary>
+    public static IReadOnlyList<string> SetQualityMode(CameraQualityMode mode)
+    {
+        lock (Gate)
+        {
+            if (_qualityMode == mode) return Array.Empty<string>();
+            _qualityMode = mode;
+            EnsureQualityLoadedLocked();
+            // 没人在看的会话直接丢：下次打开就按新档起。
+            // 还挂着观看者的留到它们停掉为止（EndQuality 会摘掉），绝不在这里半路换档。
+            foreach (var (name, session) in LiveQuality.ToArray())
+            {
+                if (session.Viewers == 0) LiveQuality.Remove(name);
+            }
+
+            return Streams.Where(pair => pair.Value.QualityProbe).Select(pair => pair.Key).ToArray();
+        }
     }
 
     public static string QualityFor(string streamName)
@@ -1720,7 +1763,9 @@ public static class CameraGo2Rtc
             var previousBest = session.Best;
             var retryAt = session.RetryAt;
             var reopen = session.Observe(revision, width, height, now, timedOut, Register);
-            if (session.Settled && (!wasSettled || session.Best.Area > previousBest.Area)
+            // 流畅档不是择优结果：子码流也可能正好是 720p，不能让这一档把「历史最佳」写低，
+            // 否则用户下次切「最高」会从子码流重新往上爬。
+            if (!session.Smooth && session.Settled && (!wasSettled || session.Best.Area > previousBest.Area)
                 && session.Best.Area >= CameraQualitySample.Hd)
             {
                 var key = HistoryName(entry);

@@ -26,10 +26,12 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     private bool _resumeAfterYield;
     private bool _disposed;
     private readonly Action<CameraWallTileVm>? _toggleSplit;
+    private readonly Action<CameraWallTileVm>? _toggleQualityMenu;
 
     public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped,
         bool secondLens = false, bool autoStart = true, Action<CancellationToken>? beforeRemoteOpen = null,
-        string homeLabel = "", Action<CameraWallTileVm>? toggleSplit = null)
+        string homeLabel = "", Action<CameraWallTileVm>? toggleSplit = null,
+        Action<CameraWallTileVm>? toggleQualityMenu = null)
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
         // 大屏一格 / 托盘预览面积小：界面刷新与解码转帧都压到约 15 帧，多路同看时省 CPU；放大成独立窗仍是完整帧率
@@ -37,6 +39,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         HomeLabel = homeLabel ?? "";
         BeforeRemoteOpen = beforeRemoteOpen;
         _toggleSplit = toggleSplit;
+        _toggleQualityMenu = toggleQualityMenu;
         _isWallSplit = CameraGo2Rtc.WallSplit(device);
         // 拆两格时主镜头那格固定播镜头 1：不跟设备的全局镜头选择，和第二颗镜头那格互不相干
         SecondLens = secondLens;
@@ -210,6 +213,17 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     /// <summary>拆两格 / 合并，由大屏宿主落盘并重铺格子。</summary>
     [RelayCommand]
     private void ToggleSplit() => _toggleSplit?.Invoke(this);
+
+    /// <summary>
+    /// 这一格底栏画幅点开的「整屏画质」菜单：只在这一格里画，宿主负责把别格关掉。
+    /// 画质本身整屏共用一份，菜单只是挑档位的地方。
+    /// </summary>
+    [ObservableProperty]
+    private bool _isQualityMenuOpen;
+
+    /// <summary>点这一格底栏的画幅：开 / 关这层菜单。</summary>
+    [RelayCommand]
+    private void ToggleQualityMenu() => _toggleQualityMenu?.Invoke(this);
 
     /// <summary>格子右上角的云台开关：真出画面、单摄主镜头才给；第二颗镜头不归云台管。</summary>
     public bool ShowPtzToggle => HasVideo && !SecondLens && !IsYielded;

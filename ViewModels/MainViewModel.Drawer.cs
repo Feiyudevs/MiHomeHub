@@ -2694,6 +2694,8 @@ public partial class MainViewModel : ObservableObject
             await LoadSpecPanelValuesAsync(device);
             // 路由器云端属性常常读不回来：本地 Web 接口能补 WiFi 名称与局域网地址，单独跑，不挡抽屉
             if (device.IsRouter) _ = LoadRouterLocalAsync(device);
+            // 接入设备清单（当前连了哪几台手机 / 电脑）要现拉云端 device_list，同样不挡抽屉
+            if (device.RouterClients != null) _ = LoadRouterClientsAsync(device);
             if (!device.IsOnline) return;
 
             if (device.ShowLightPanel)
