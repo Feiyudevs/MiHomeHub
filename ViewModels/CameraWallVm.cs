@@ -330,6 +330,8 @@ public partial class CameraWallVm : ObservableObject
     }
 
     private readonly CameraWallRemoteStarts _remoteStarts = new();
+    /// <summary>每路流这次进大屏的握手优先级：数越小越先握手，失败会被降到队尾。</summary>
+    private readonly Dictionary<string, long> _startPriority = new(StringComparer.Ordinal);
     private DispatcherTimer? _networkSettled;
 
     private void OnNetworkAddressChanged(object? sender, EventArgs args)
@@ -647,6 +649,62 @@ public partial class CameraWallVm : ObservableObject
         }
     }
 
+    private long PriorityOf(string key) => _startPriority.TryGetValue(key, out var value) ? value : 500;
+
+    /// <summary>
+    /// 这一路大概多快能出画：同网段直连最快，上次实测出画越慢越往后排；
+    /// 双摄第二镜头再往后退一大截——它和第一颗镜头抢的是同一台机的云端会话，
+    /// 抢在前面只会把两台都拖住。
+    /// </summary>
+    private long StartPriority(MijiaDevice camera, bool second)
+    {
+        long priority;
+        if (CameraGo2Rtc.OnSameLan(camera.LocalIp))
+        {
+            priority = 10;
+        }
+        else
+        {
+            var (route, _) = CameraRouteMemory.Lookup(camera.Did, camera.LocalIp);
+            var lastMs = CameraRouteMemory.LastMs(camera.Did);
+            priority = route switch
+            {
+                CameraLiveRoute.Lan or CameraLiveRoute.QuickLan => 20,
+                null => 60,
+                _ => 100 + Math.Min(120, lastMs / 1_000) * 5,
+            };
+        }
+
+        if (second) priority += 1_000;
+        return priority;
+    }
+
+    /// <summary>这一路在远端会话上被拒 / 没有中继候选：把它的重试排到队尾，别再压着别人。</summary>
+    private void DemoteStart(string key)
+    {
+        if (PriorityOf(key) >= 5_000) return;
+        _startPriority[key] = 5_000;
+        _main.Log($"监控大屏：「{Tiles.FirstOrDefault(t => t.SettingsKey == key)?.Name}」这轮先排在后面，让别的先试");
+    }
+
+    /// <summary>有一路连不上腾出了名额：把排队的格子按优先级拉起来一路。</summary>
+    private static bool IsRemoteSessionRefused(string? error)
+        => !string.IsNullOrEmpty(error)
+           && (error.Contains("did not join", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("no candidates", StringComparison.OrdinalIgnoreCase));
+
+    private void StartQueuedTile()
+    {
+        if (_disposed || !HasFreeSlot()) return;
+        var next = Tiles
+            .Where(t => t.IsQueued && !t.IsYielded && t.Device.IsOnline && !t.IsUserStopped)
+            .OrderBy(t => PriorityOf(t.SettingsKey))
+            .FirstOrDefault();
+        if (next == null) return;
+        _main.Log($"监控大屏：名额空出来了，「{next.Name}」先开播");
+        next.PlayFromWall();
+    }
+
     private CameraWallTileVm CreateTile(MijiaDevice camera, bool second)
     {
         var key = CameraGo2Rtc.StreamName(camera.Did, second);
@@ -657,7 +715,9 @@ public partial class CameraWallVm : ObservableObject
         var autoStart = HasFreeSlot();
 
         var home = _main.CameraWallAllHomes ? _main.HomeLabelOf(camera) : "";
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait, home, ToggleWallSplit, ToggleQualityMenuFor);
+        _startPriority[key] = StartPriority(camera, second);
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart,
+            token => _remoteStarts.Wait(token, () => PriorityOf(key)), home, ToggleWallSplit, ToggleQualityMenuFor);
         tile.HasFreeSlot = HasFreeSlot;
         tile.PropertyChanged += OnTileChanged;
         // 新铺出来的这一路，可能正好有人在独立窗里看着：先让位，别解第二路
@@ -682,9 +742,12 @@ public partial class CameraWallVm : ObservableObject
         // 有在线格子因为取流失败停在提示上：顺手对一次防火墙（有没有放行、有没有被安全软件拦）。
         // 离线格子不算，那和防火墙无关。
         if (e.PropertyName is nameof(CameraWallTileVm.ShowFailure)
-            && sender is CameraWallTileVm { ShowFailure: true, IsOnline: true })
+            && sender is CameraWallTileVm { ShowFailure: true, IsOnline: true } failed)
         {
             OnTileLocalFailure();
+            // 云端会话被拒 / 没有中继候选：这一路的重试排到队尾，把名额和握手让给还没试过的格子
+            if (IsRemoteSessionRefused(failed.CameraLiveError)) DemoteStart(failed.SettingsKey);
+            StartQueuedTile();
         }
 
         // 失败的那几格自己恢复了：失败时挂出来的放行提示没用了，收回
@@ -737,31 +800,68 @@ public partial class CameraWallVm : ObservableObject
 }
 
 /// <summary>
-/// 同一屏的首次远程握手排个队：隔 0.6 秒发一次。一屏六路时排队本身就占好几秒，
-/// 原来 1.5 秒的间隔让最后几格还没开始握手就已经等掉六七秒，起播明显更慢。
-/// 等待期间可取消，取消的格子不预占后续时间。
+/// 同一屏的首次远程握手排队发：按「预计出画速度」排，不按版面顺序。
+/// 局域网可达、上次出画快的先握手，走中继、上次很慢的往后放；
+/// 中间某一路失败会被调用方降级，它的重试自动排到队尾，让还没试过的格子先来。
+/// 相邻两次握手至少隔 <see cref="GapMs"/>；等待期间可取消，取消的格子不预占后续时间。
 /// </summary>
 internal sealed class CameraWallRemoteStarts
 {
+    private const int GapMs = 600;
     private readonly object _gate = new();
+    private readonly List<(long Priority, long Seq)> _waiting = new();
     private long _nextStart;
+    private long _seq;
 
-    internal int TryStart(long now)
+    /// <param name="priority">每次判定都重新读：失败降级后排队位置立刻往后挪。</param>
+    internal void Wait(CancellationToken token, Func<long> priority)
     {
+        var ticket = default((long Priority, long Seq));
         lock (_gate)
         {
-            if (now < _nextStart) return (int)(_nextStart - now);
-            _nextStart = now + 600;
-            return 0;
+            ticket = (priority(), _seq++);
+            _waiting.Add(ticket);
         }
-    }
 
-    internal void Wait(CancellationToken token)
-    {
-        while (!token.IsCancellationRequested)
+        try
         {
-            var remaining = TryStart(Environment.TickCount64);
-            if (remaining == 0 || !CameraReconnect.Wait(remaining, token)) return;
+            while (!token.IsCancellationRequested)
+            {
+                var wait = 40;
+                lock (_gate)
+                {
+                    var mine = (priority(), ticket.Seq);
+                    var index = _waiting.IndexOf(ticket);
+                    if (index >= 0) _waiting[index] = mine;
+                    ticket = mine;
+
+                    var first = true;
+                    foreach (var other in _waiting)
+                    {
+                        if (other.Seq == ticket.Seq) continue;
+                        if (other.Priority < ticket.Priority
+                            || (other.Priority == ticket.Priority && other.Seq < ticket.Seq))
+                        {
+                            first = false;
+                            break;
+                        }
+                    }
+
+                    var now = Environment.TickCount64;
+                    if (first && now >= _nextStart)
+                    {
+                        _nextStart = now + GapMs;
+                        return;
+                    }
+                    if (first) wait = (int)(_nextStart - now);
+                }
+
+                if (!CameraReconnect.Wait(Math.Clamp(wait, 10, 200), token)) return;
+            }
+        }
+        finally
+        {
+            lock (_gate) _waiting.Remove(ticket);
         }
     }
 }

@@ -46,6 +46,21 @@ internal static class CameraRouteMemory
         }
     }
 
+    /// <summary>同一网络这台上次真正出画面花了多久（毫秒）；没记录返回 0。</summary>
+    internal static long LastMs(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return 0;
+        var net = CameraGo2Rtc.NetSignature();
+        if (net.Length == 0) return 0;
+        lock (Gate)
+        {
+            var map = LoadLocked();
+            if (!map.TryGetValue((net, did), out var entry)) return 0;
+            var age = Now() - entry.At;
+            return age < 0 || age > RouteTtlMs ? 0 : entry.Ms;
+        }
+    }
+
     /// <summary>记下这一次真正出画面的线路。仅记实际结果，不因为一次尝试失败就改掉偏好。</summary>
     internal static void Remember(string did, string? localIp, CameraLiveRoute actual, long elapsedMs)
     {
