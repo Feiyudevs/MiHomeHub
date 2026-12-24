@@ -32,9 +32,16 @@ public partial class CameraWallVm : ObservableObject
     private readonly MainViewModel _main;
     private bool _disposed;
 
+    /// <summary>同时开着几扇大屏。画质是进程级的，得等最后一扇关掉才恢复成「最高」。</summary>
+    private static int _openWalls;
+
     public CameraWallVm(MainViewModel main)
     {
         _main = main;
+        // 进大屏先按流畅（子码流）出画：一屏十几路同时要主码流，起播慢、也吃带宽。
+        // 关掉最后一扇大屏时（Dispose）再恢复成「最高」，单路窗和桌面卡不受影响。
+        Interlocked.Increment(ref _openWalls);
+        CameraGo2Rtc.SetQualityMode(CameraGo2Rtc.CameraQualityMode.Smooth);
         Rebuild();
         _main.DevicesReloaded += OnDevicesReloaded;
         _main.AllHomesSourcesChanged += OnAllHomesSourcesChanged;
@@ -160,6 +167,82 @@ public partial class CameraWallVm : ObservableObject
 
     // ===== 全部播放 / 全部停止 =====
 
+    /// <summary>
+    /// 大屏画质：默认流畅（子码流，起播快、省带宽），用户想看细节再点成「最高」。
+    /// 每次进大屏都从流畅起，不记上次的选择 —— 大屏的默认体验就该是先看到画面。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(QualityLabel))]
+    [NotifyPropertyChangedFor(nameof(QualityTip))]
+    [NotifyPropertyChangedFor(nameof(BestQuality))]
+    private bool _smoothQuality = true;
+
+    /// <summary>格子里画质菜单勾「最高」的那一枚。</summary>
+    public bool BestQuality => !SmoothQuality;
+
+    public string QualityLabel => SmoothQuality ? "画质 流畅" : "画质 最高";
+
+    public string QualityTip => SmoothQuality
+        ? "现在按子码流出画（省带宽、起播快），点一下切最高画质"
+        : "现在按主码流出画，点一下切回流畅";
+
+    /// <summary>切换画质：改画面源档位，再把正在播的那几路按新档重开。</summary>
+    partial void OnSmoothQualityChanged(bool value) => _ = ApplyQualityAsync(value);
+
+    /// <summary>顶栏那颗画质键：流畅 ⇄ 最高。</summary>
+    [RelayCommand]
+    private void ToggleQuality()
+    {
+        CloseQualityMenus();
+        SmoothQuality = !SmoothQuality;
+    }
+
+    /// <summary>某一格点了画幅：只在这一格里开菜单，别的格子收起。</summary>
+    private void ToggleQualityMenuFor(CameraWallTileVm tile)
+    {
+        foreach (var other in Tiles)
+            if (!ReferenceEquals(other, tile)) other.IsQualityMenuOpen = false;
+        tile.IsQualityMenuOpen = !tile.IsQualityMenuOpen;
+    }
+
+    private void CloseQualityMenus()
+    {
+        foreach (var tile in Tiles) tile.IsQualityMenuOpen = false;
+    }
+
+    /// <summary>
+    /// 格子底栏点分辨率弹的菜单：直接指定「流畅 / 最高」，已经在这一档就不重开会话。
+    /// 画质是整屏一起走的，点哪一格的都改同一份。
+    /// </summary>
+    [RelayCommand]
+    private void SetQuality(string? mode)
+    {
+        CloseQualityMenus();
+        var smooth = !string.Equals(mode, "best", StringComparison.OrdinalIgnoreCase);
+        if (SmoothQuality == smooth) return;
+        SmoothQuality = smooth;
+    }
+
+    private async Task ApplyQualityAsync(bool smooth)
+    {
+        if (_disposed) return;
+        var mode = smooth ? CameraGo2Rtc.CameraQualityMode.Smooth : CameraGo2Rtc.CameraQualityMode.Best;
+        var changed = CameraGo2Rtc.SetQualityMode(mode);
+        if (changed.Count == 0) return;
+
+        _main.Log($"监控大屏：切到{(smooth ? "流畅" : "最高")}画质，重开 {changed.Count} 路画面");
+        foreach (var tile in Tiles.ToList())
+        {
+            if (_disposed || tile.IsYielded || !tile.IsStreamingNow) continue;
+            if (!changed.Contains(tile.StreamName)) continue;
+            tile.StopCameraLive();
+            // 停和开之间留一点给解码器收尾，同一路立刻重开容易拿到上一轮的会话
+            await Task.Delay(150);
+            if (_disposed || tile.IsYielded || tile.IsUserStopped) continue;
+            await tile.StartCameraLive();
+        }
+    }
+
     /// <summary>还有能拉起来的格子：「全部播放」键可点。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStopAll))]
@@ -236,6 +319,14 @@ public partial class CameraWallVm : ObservableObject
 
         HasTiles = false;
         Subtitle = "";
+
+        // 大屏的「流畅」只管大屏：最后一扇关掉后，单路窗 / 桌面监控卡回到按实测择优的「最高」。
+        // 还开着另一扇的话保持原样，别把人家刚切好的画质翻回去。
+        if (Interlocked.Decrement(ref _openWalls) <= 0)
+        {
+            Interlocked.Exchange(ref _openWalls, 0);
+            CameraGo2Rtc.SetQualityMode(CameraGo2Rtc.CameraQualityMode.Best);
+        }
     }
 
     private readonly CameraWallRemoteStarts _remoteStarts = new();
@@ -566,7 +657,7 @@ public partial class CameraWallVm : ObservableObject
         var autoStart = HasFreeSlot();
 
         var home = _main.CameraWallAllHomes ? _main.HomeLabelOf(camera) : "";
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait, home, ToggleWallSplit);
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait, home, ToggleWallSplit, ToggleQualityMenuFor);
         tile.HasFreeSlot = HasFreeSlot;
         tile.PropertyChanged += OnTileChanged;
         // 新铺出来的这一路，可能正好有人在独立窗里看着：先让位，别解第二路
@@ -645,7 +736,11 @@ public partial class CameraWallVm : ObservableObject
     }
 }
 
-/// <summary>同一屏的首次远程握手至少隔 1.5 秒。等待期间可取消，取消的格子不预占后续时间。</summary>
+/// <summary>
+/// 同一屏的首次远程握手排个队：隔 0.6 秒发一次。一屏六路时排队本身就占好几秒，
+/// 原来 1.5 秒的间隔让最后几格还没开始握手就已经等掉六七秒，起播明显更慢。
+/// 等待期间可取消，取消的格子不预占后续时间。
+/// </summary>
 internal sealed class CameraWallRemoteStarts
 {
     private readonly object _gate = new();
@@ -656,7 +751,7 @@ internal sealed class CameraWallRemoteStarts
         lock (_gate)
         {
             if (now < _nextStart) return (int)(_nextStart - now);
-            _nextStart = now + 1_500;
+            _nextStart = now + 600;
             return 0;
         }
     }

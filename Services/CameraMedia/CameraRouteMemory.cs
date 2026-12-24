@@ -20,7 +20,7 @@ internal static class CameraRouteMemory
     private static readonly object Gate = new();
     private static Dictionary<(string Net, string Did), Entry>? _entries;
     private static readonly long RouteTtlMs = (long)TimeSpan.FromDays(7).TotalMilliseconds;
-    private static readonly long SkipLanTtlMs = (long)TimeSpan.FromHours(12).TotalMilliseconds;
+    private static readonly long SkipLanTtlMs = (long)TimeSpan.FromHours(3).TotalMilliseconds;
 
     private static string FilePath => Path.Combine(Path.Combine(AppPaths.Dir, "camera"), "routes.json");
 
